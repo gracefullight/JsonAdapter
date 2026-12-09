@@ -16,7 +16,7 @@ export interface JaParams {
   /** ask the backend to decode the payload */
   decode?: boolean;
   /** use the custom query type (getDBCust) on get */
-  type?: 'custom' | string;
+  type?: 'custom' | (string & {});
   [key: string]: unknown;
 }
 
@@ -92,7 +92,7 @@ declare const promise: {
    * inspects the end() callback arguments.
    * Returns a success flag, or the parsed data set when parsing is true.
    */
-  result(args: ArrayLike<unknown>, parsing?: boolean): unknown;
+  result(args: ArrayLike<unknown>, parsing?: boolean): boolean | unknown[];
   /** overrides the collected promise array with hand-rolled requests */
   set(promises: unknown[]): void;
 };
