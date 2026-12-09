@@ -108,6 +108,21 @@ describe('deferred compatibility wrapper', () => {
     expect(seen).toHaveBeenCalledTimes(1);
   });
 
+  it('passes the error triple to .catch and reports a rejected state', async () => {
+    const request = db.get({ host: 'h', name: 'n', param: [] });
+    const failure = new Promise((resolve) => {
+      request.catch((response, status, cause) => resolve({ response, status, cause }));
+    });
+    fetchMock.responses[0].resolve(jsonResponse({ message: 'boom' }, 500));
+
+    await expect(failure).resolves.toMatchObject({
+      response: { ok: false, status: 500 },
+      status: 'error',
+      cause: null,
+    });
+    expect(request.state()).toBe('rejected');
+  });
+
   it('combines several requests like $.when', async () => {
     const first = db.get({ host: 'h', name: 'a', param: [] });
     const second = db.get({ host: 'h', name: 'b', param: [] });
