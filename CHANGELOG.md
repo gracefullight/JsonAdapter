@@ -1,0 +1,104 @@
+# Changelog
+
+## 2.0.0
+
+Not released yet: this is the work on the `modernize` branch, shipped through
+pull request #1.
+
+### Added
+
+* `src/index.js`: the 2.0 client as an ESM module with named exports
+  (`get`, `post`, `put`, `delete`, `filter`, `debug`, `log`, `promise`, `file`,
+  `fill`, `format`), replacing the single hand-written browser file.
+* Rollup builds: `dist/json-adapter.esm.mjs` (ESM) and `dist/json-adapter.umd.cjs`
+  (UMD, global `db`), plus `main`, `module`, `browser`, `unpkg`, `jsdelivr`,
+  `exports` and `files` in `package.json` pointing at them.
+* `types/index.d.ts`: TypeScript declarations for the public API, including the
+  deferred's `.done/.fail/.always`, `.then/.catch/.finally`, `state()` and
+  `promise()`.
+* `buildQueryParam`, a `$.param`-compatible serializer, so `GET` query strings
+  (`ja_param[]`, `ja_filter[0][column]`) keep their 1.x shape without jQuery.
+* `wrap`, `tap`, `whenAll`, `jaError`, `toArgs` and `toErrorArgs`: the small
+  compatibility layer that keeps jQuery-style deferred callbacks on native
+  promises.
+* Test suite (`test/`) on vitest with jsdom, a shared fetch spy, and
+  `helpers.js`/`setup.js`.
+* Tooling: eslint flat config, `.editorconfig`, `.gitattributes`, npm scripts
+  (`lint`, `test`, `build`) and the CI workflow on Node.js 22 and 24.
+* `README.ko.md` (the Korean documentation) and this file.
+
+### Changed
+
+* jQuery is gone. Requests go through `fetch`, form handling through
+  `document.querySelectorAll`, uploads through `FormData` and the iframe fallback
+  through DOM APIs.
+* Requests return a promise-based deferred instead of a `$.ajax` jqXHR. The
+  third argument of a handler is a fetch `Response`.
+* `db.promise.end()` combines the collected requests with `whenAll` instead of
+  `$.when`; single-request sessions stay unwrapped.
+* Failure payloads are tagged (`jaError`) so `.fail`/`.always` keep the
+  `(response, status, cause)` shape: HTTP errors are
+  `(response, 'error', null)`, unparsable bodies are
+  `(response, 'parsererror', null)`, network failures are
+  `(null, 'error', <Error>)`.
+* `db.filter` normalizes the sign with `String(sign)` before matching the array
+  signs.
+* `db.fill` compares the input `type` case-insensitively and matches radio and
+  checkbox values against the stringified data value.
+* `db.file.upload` reads the input with `document.getElementById` instead of
+  `$('#' + target)`.
+* `package.json` entry points moved from `json_adapter.js` to the generated
+  `dist/` builds, and `json_adapter.js` stays in the package as the legacy build.
+
+### Fixed
+
+* `db.filter` no longer throws when the sign is not a string (1.x called
+  `toLowerCase()` on it directly).
+* `db.fill` recognizes `type="RADIO"` / `type="Checkbox"`; 1.x compared the
+  attribute case-sensitively and left those controls unfilled.
+* Array-shaped payloads are no longer mistaken for a deferred's argument list:
+  internal results carry a `jaArgs` marker, so a handler receives
+  `(arrayPayload, 'success', response)` instead of the payload spread across the
+  arguments.
+* A rejection with no `.fail`/`.catch` handler is ignored instead of surfacing as
+  an unhandled promise rejection, the way jQuery deferreds behaved.
+* `db.file.upload` no longer depends on jQuery event normalization
+  (`e.originalEvent`) to reach the selected file.
+* Query serialization, `db.promise` sessions and `db.format.innerJoin` were
+  pinned with tests while the request layer was replaced.
+
+### Breaking
+
+* jQuery is neither loaded nor required. Pages that relied on the adapter
+  bringing jQuery, or on jQuery being available because the adapter was loaded,
+  must load it themselves.
+* Deferreds are not jQuery deferreds: `.pipe`, `.progress`, `.resolve`,
+  `.reject`, `$.Deferred`, `$.when` and the `$.ajax` hooks
+  (`$.ajaxSetup`, prefilters, `xhrFields`, `dataType`, `beforeSend`) are gone.
+* `.then` follows this wrapper's argument-spread convention, not jQuery 3
+  promise semantics.
+* Handlers receive a fetch `Response` instead of a jqXHR: `response.ok`,
+  `response.status`, `response.headers` replace `jqXHR.status` and
+  `jqXHR.responseText`.
+* An environment with `fetch` and native `Promise` is required. Internet
+  Explorer 11 is no longer supported.
+* The published entry points are `dist/json-adapter.esm.mjs` and
+  `dist/json-adapter.umd.cjs` rather than `json_adapter.js`.
+* Working on the repository requires Node.js 22.12 or newer.
+
+## 1.2
+
+* `options.host` connects to a specific database (`ja_host`).
+
+## 1.1.1
+
+* `db.fill` accepts per-field callbacks for `textarea`.
+
+## 1.1
+
+* `db.format.innerJoin` merges two query results on a shared column.
+
+## 1.0
+
+* Initial release: `db.get/post/put/delete`, `db.filter`, `db.promise`,
+  `db.file.upload`, `db.fill`, `db.debug`, `db.log` on top of jQuery.
