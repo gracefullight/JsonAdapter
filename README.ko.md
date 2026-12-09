@@ -477,10 +477,11 @@ ja_filter[0][format]=
 | .NET (`CS/`) | 일반적인 쿼리 호출 기능 |
 | JSP (`JSP/`) | 일반적인 쿼리 호출 기능 |
 
-어댑터 구현 자체는 이 패키지에 **포함되지 않습니다**. `PHP/`, `ASP/`, `JSP/`,
-`CS/` 폴더는 placeholder만 들고 있습니다. 어댑터 디렉터리에 직접 만든
-`json_adapter.php`(업로드는 `upload.php`)를 배포하거나, 다른 언어로 쓴 백엔드에서
-그 경로를 rewrite하세요. 이 저장소에서 버전 관리하는 것은 클라이언트와 요청 규격뿐입니다.
+PHP 어댑터는 이 저장소에 포함되어 있습니다. 요청 규격과 모든 어댑터가 따르는
+보안 규칙은 [docs/backend-contract.md](docs/backend-contract.md)에서, PHP 어댑터
+설치는 [PHP/README.md](PHP/README.md)에서 확인하세요. .NET(`CS/`), JSP,
+Classic ASP 어댑터는 준비 중입니다. 이 저장소가 버전 관리하는 것은 클라이언트,
+요청 규격, PHP 어댑터입니다.
 
 ## 브라우저 지원
 
@@ -501,7 +502,9 @@ ja_filter[0][format]=
 | `types/index.d.ts` | public API에 대한 TypeScript declarations (UMD 빌드가 만드는 전역 `db` 포함) |
 | `json_adapter.js` | **legacy JsonAdapter 1.2**, jQuery 기반 빌드. jQuery를 유지해야 하는 페이지용으로 남겨 뒀습니다 (1.x 이후 lint 수준 편집만 적용) |
 | `test/` | vitest 스위트 (`npm test`) |
-| `PHP/`, `ASP/`, `JSP/`, `CS/` | backend adapter placeholder 폴더 |
+| `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, 테스트) |
+| `ASP/`, `JSP/`, `CS/` | 준비 중인 backend adapter placeholder 폴더 |
+| `docs/backend-contract.md` | 어댑터가 구현하는 요청 규격과 보안 규칙 |
 | `CHANGELOG.md` | 릴리스 노트 |
 
 npm 패키지에는 `dist/`, `types/`, legacy `json_adapter.js`, `README.md`,

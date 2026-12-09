@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Added
+
+* `docs/backend-contract.md`: the wire format and the security contract the
+  backend adapters implement, written so the .NET, JSP and Classic ASP
+  adapters can be built from it alone.
+* `PHP/`: the PHP backend adapter (`json_adapter.php`, `upload.php`) — PHP
+  8.2+, PDO with prepared statements, queries run only from a per-host
+  allowlist, validated filters behind a `{filters}` marker, bounded paging,
+  a mandatory auth hook for writes and uploads, and a server-owned upload
+  policy (extensions, content-detected MIME types, real size, dimensions,
+  configured folders, server-generated names). No framework and no Composer
+  runtime dependency; PHPUnit (Composer dev dependency) covers the contract
+  against SQLite in `PHP/tests/`.
+* CI: a `php` job running the PHPUnit suite on PHP 8.2 and 8.4 through
+  `shivammathur/setup-php`. The existing Node job is unchanged.
+
 ### Changed
 
 * Linting and formatting moved from ESLint to Biome: `eslint.config.mjs` is
