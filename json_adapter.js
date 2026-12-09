@@ -9,7 +9,7 @@
  */
 if (typeof jQuery === 'undefined') {
   throw new Error('JsonAdatper requires jQuery');
-};
+}
 (function (global, factory) {
   if (typeof define === 'function' && define.amd) {
     define(['exports', 'jquery'], factory);
@@ -285,7 +285,7 @@ if (typeof jQuery === 'undefined') {
       }
     },
 
-    delete: function (file, callback) {
+    delete: function (file, _callback) {
       if (file) {
         // uploatPath에 delete와 post 메소드로 구분해 처리하는 로직을 만들고 싶음
         // $.ajax({

@@ -1,0 +1,49 @@
+{
+  "name": "json-adapter",
+  "version": "1.2.0",
+  "description": "Query your database from the frontend with a single JavaScript file. Backend adapters for PHP, Classic ASP, JSP and .NET.",
+  "license": "Apache-2.0",
+  "author": "Eunkwang Shin <11773683+gracefullight@users.noreply.github.com>",
+  "homepage": "https://github.com/gracefullight/JsonAdapter#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gracefullight/JsonAdapter.git"
+  },
+  "bugs": {
+    "url": "https://github.com/gracefullight/JsonAdapter/issues"
+  },
+  "keywords": [
+    "json",
+    "adapter",
+    "database",
+    "query",
+    "jquery",
+    "php",
+    "asp",
+    "jsp",
+    "dotnet"
+  ],
+  "main": "json_adapter.js",
+  "files": [
+    "json_adapter.js",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "lint": "eslint .",
+    "test": "vitest run",
+    "build": "rollup -c"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@rollup/plugin-commonjs": "^29.1.0",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "jsdom": "^31.0.1",
+    "rollup": "^4.70.2",
+    "vitest": "^5.1.2"
+  }
+}
