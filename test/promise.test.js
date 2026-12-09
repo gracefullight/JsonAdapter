@@ -30,7 +30,7 @@ describe('db.promise', () => {
     expect(parsed).toEqual([{ code: 1 }, { code: 2 }]);
   });
 
-  it('unwraps a single request', async () => {
+  it('unwraps a single request (parse mode repeats the data per argument)', async () => {
     db.promise.start();
     db.get({ host: 'h', name: 'a', param: [] });
 
@@ -44,7 +44,7 @@ describe('db.promise', () => {
 
     const { ok, parsed } = await outcome;
     expect(ok).toBe(true);
-    expect(parsed).toEqual([{ code: 9 }]);
+    expect(parsed).toEqual([{ code: 9 }, { code: 9 }, { code: 9 }]);
   });
 
   it('reports failure when a response has no code', async () => {

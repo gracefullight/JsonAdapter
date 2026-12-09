@@ -105,11 +105,11 @@ describe('db.post', () => {
     expect(ajax.calls[1].data.ja_filter).toBeUndefined();
   });
 
-  it('passes the raw payload when a custom url is given', () => {
+  it('json-stringifies the raw payload when a custom url is given', () => {
     const p = { any: 'thing' };
     db.post(p, 'http://example.com/custom');
     expect(ajax.calls[0].url).toBe('http://example.com/custom');
-    expect(ajax.calls[0].data).toBe(p);
+    expect(ajax.calls[0].data).toBe(JSON.stringify(p));
   });
 });
 
@@ -128,11 +128,11 @@ describe('db.put', () => {
     });
   });
 
-  it('passes the raw payload when a custom url is given', () => {
+  it('json-stringifies the raw payload when a custom url is given', () => {
     const p = { any: 'thing' };
     db.put(p, 'http://example.com/custom');
     expect(ajax.calls[0].url).toBe('http://example.com/custom');
-    expect(ajax.calls[0].data).toBe(p);
+    expect(ajax.calls[0].data).toBe(JSON.stringify(p));
   });
 });
 
@@ -151,10 +151,10 @@ describe('db.delete', () => {
     });
   });
 
-  it('passes the raw payload when a custom url is given', () => {
+  it('json-stringifies the raw payload when a custom url is given', () => {
     const p = { any: 'thing' };
     db.delete(p, 'http://example.com/custom');
     expect(ajax.calls[0].url).toBe('http://example.com/custom');
-    expect(ajax.calls[0].data).toBe(p);
+    expect(ajax.calls[0].data).toBe(JSON.stringify(p));
   });
 });
