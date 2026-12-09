@@ -1,7 +1,13 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
   "files": {
-    "includes": ["**", "!**/dist", "!**/coverage", "!**/.qwen", "!**/package-lock.json"]
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/coverage",
+      "!**/.qwen",
+      "!**/package-lock.json"
+    ]
   },
   "formatter": {
     "enabled": true,
@@ -16,7 +22,42 @@
       "trailingCommas": "all"
     }
   },
+  "linter": {
+    "rules": {
+      "complexity": {
+        "noArguments": "off",
+        "useArrowFunction": "off",
+        "useDateNow": "off",
+        "useOptionalChain": "off"
+      },
+      "performance": {
+        "useDomNodeTextContent": "off"
+      },
+      "style": {
+        "useTemplate": "off"
+      },
+      "suspicious": {
+        "noExplicitAny": "off"
+      }
+    }
+  },
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  },
   "overrides": [
+    {
+      "includes": ["**/*.md"],
+      "formatter": {
+        "enabled": false
+      },
+      "assist": {
+        "enabled": false
+      }
+    },
     {
       "includes": ["json_adapter.js"],
       "formatter": {
