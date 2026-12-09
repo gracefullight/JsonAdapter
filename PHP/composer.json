@@ -1,0 +1,14 @@
+{
+  "name": "gracefullight/json-adapter-php",
+  "description": "PHP backend adapter for JsonAdapter",
+  "license": "Apache-2.0",
+  "require": {
+    "php": ">=8.2",
+    "ext-pdo": "*",
+    "ext-fileinfo": "*",
+    "ext-json": "*"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^11.5"
+  }
+}
