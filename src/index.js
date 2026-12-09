@@ -462,11 +462,11 @@ function request(method, params, url) {
           throw jaError(response, 'parsererror', null);
         })
         .then(function (data) {
-          return [data, 'success', response];
+          return { jaArgs: [data, 'success', response] };
         });
     })
     .catch(function (error) {
-      if (error && error.jaArgs) {
+      if (error && Array.isArray(error.jaArgs)) {
         throw error;
       }
       throw jaError(null, 'error', error);
@@ -504,13 +504,13 @@ function wrap(native) {
       return wrap(
         native.then(
           onOk
-            ? function (args) {
-                return onOk.apply(undefined, args);
+            ? function (value) {
+                return onOk.apply(undefined, toArgs(value));
               }
             : undefined,
           onErr
-            ? function (args) {
-                return onErr.apply(undefined, args);
+            ? function (reason) {
+                return onErr.apply(undefined, toErrorArgs(reason));
               }
             : undefined,
         ),
@@ -568,13 +568,13 @@ function wrap(native) {
 function tap(native, onOk, onErr) {
   native.then(
     onOk
-      ? function (args) {
-          return onOk.apply(undefined, args);
+      ? function (value) {
+          return onOk.apply(undefined, toArgs(value));
         }
       : undefined,
     onErr
-      ? function (args) {
-          return onErr.apply(undefined, args);
+      ? function (reason) {
+          return onErr.apply(undefined, toErrorArgs(reason));
         }
       : undefined,
   ).catch(function (error) {
@@ -607,11 +607,11 @@ function whenAll(thenables) {
       var failed = false;
       natives.forEach(function (native, index) {
         native.then(
-          function (args) {
+          function (value) {
             if (failed) {
               return;
             }
-            settled[index] = args;
+            settled[index] = toArgs(value);
             remaining -= 1;
             if (remaining === 0) {
               resolve(settled);
@@ -638,9 +638,35 @@ function toNativeArgs(thenable) {
   if (thenable && thenable.__jaNative) {
     return thenable.__jaNative;
   }
-  return Promise.resolve(thenable).then(function (value) {
-    return Array.isArray(value) ? value : [value];
-  });
+  return Promise.resolve(thenable).then(toArgs);
+}
+
+/**
+ * toArgs normalizes a settled success value into the (data, status,
+ * response) argument array of a deferred callback. Internal request
+ * promises carry a jaArgs marker so array-shaped payloads are not
+ * mistaken for argument arrays; plain thenable results become their
+ * own arguments.
+ */
+function toArgs(value) {
+  if (value && Array.isArray(value.jaArgs)) {
+    return value.jaArgs;
+  }
+  if (Array.isArray(value)) {
+    return value;
+  }
+  return [value, 'success', undefined];
+}
+
+/**
+ * toErrorArgs normalizes a rejection reason into the (response, status,
+ * cause) argument array of a deferred callback.
+ */
+function toErrorArgs(reason) {
+  if (reason && Array.isArray(reason.jaArgs)) {
+    return reason.jaArgs;
+  }
+  return [null, 'error', reason];
 }
 
 /**
