@@ -7,7 +7,14 @@ export default [
   },
   js.configs.recommended,
   {
-    files: ['src/**/*.js', 'src/**/*.mjs', 'scripts/**/*.mjs', '*.config.js', '*.config.mjs'],
+    files: [
+      'src/**/*.js',
+      'src/**/*.mjs',
+      'scripts/**/*.mjs',
+      'test/**/*.js',
+      '*.config.js',
+      '*.config.mjs',
+    ],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'module',
