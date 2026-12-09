@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+* Linting and formatting moved from ESLint to Biome: `eslint.config.mjs` is
+  gone, replaced by `biome.json` with `@biomejs/biome` 2.6.10 as an exact
+  devDependency. `npm run lint` runs `biome check` and `npm run format` runs
+  `biome check --write`. The legacy `json_adapter.js` stays outside the
+  formatter and linter so it is not rewritten.
+* Development runs on Node.js 26 through mise (`mise.toml`), and git hooks
+  run through hk (`hk.pkl`): Biome on pre-commit, `npm test` on pre-push,
+  `mise run check` / `mise run fix` for the whole tree. The hooks install
+  with `mise install && mise run hooks`.
+* CI is a single job on Node 26 provisioned by `jdx/mise-action`: it runs
+  `hk check --all`, `npm test` and `npm run build` on `actions/checkout` v7.
+  The Node.js 22/24 matrix is gone.
+
 ## 2.0.0
 
 Not released yet: this is the work on the `modernize` branch, shipped through
