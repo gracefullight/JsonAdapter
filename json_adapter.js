@@ -235,7 +235,7 @@ if (typeof jQuery === 'undefined') {
               });
           });
         } else {
-          $('#' + option.target).on('change', function (e) {
+          $('#' + option.target).on('change', function (_e) {
             var $input = $(this);
             var t = new Date().getTime();
 
