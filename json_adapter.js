@@ -9,7 +9,7 @@
  */
 if (typeof jQuery === 'undefined') {
   throw new Error('JsonAdatper requires jQuery');
-};
+}
 (function (global, factory) {
   if (typeof define === 'function' && define.amd) {
     define(['exports', 'jquery'], factory);
@@ -24,7 +24,8 @@ if (typeof jQuery === 'undefined') {
   var path = adapterPath() + '/json_adapter.php';
   var uploadPath = adapterPath() + '/upload.php';
   var promiseMode = false,
-    promiseArray = [];
+    promiseArray = [],
+    promiseCount = 0;
   var filterArray = [];
 
   var html5UploadPossible = window.FormData ? true : false;
@@ -40,6 +41,9 @@ if (typeof jQuery === 'undefined') {
       ja_filter: (filterArray.length > 0 ? filterArray : undefined)
     };
     params = url ? p : params;
+    if (!url && filterArray.length > 0) {
+      filterArray = [];
+    }
     return server('get', params, url);
   };
 
@@ -63,6 +67,9 @@ if (typeof jQuery === 'undefined') {
       ja_filter: (filterArray.length > 0 ? filterArray : undefined)
     };
     params = url ? p : params;
+    if (!url && filterArray.length > 0) {
+      filterArray = [];
+    }
     return server('put', params, url);
   };
 
@@ -75,6 +82,9 @@ if (typeof jQuery === 'undefined') {
       ja_filter: (filterArray.length > 0 ? filterArray : undefined)
     };
     params = url ? p : params;
+    if (!url && filterArray.length > 0) {
+      filterArray = [];
+    }
     return server('delete', params, url);
   };
 
@@ -86,6 +96,7 @@ if (typeof jQuery === 'undefined') {
     start: function () {
       promiseMode = true;
       promiseArray = [];
+      promiseCount = 0;
     },
     /**
      * [end 프로미스 완료]
@@ -93,8 +104,11 @@ if (typeof jQuery === 'undefined') {
      */
     end: function () {
       promiseMode = false;
+      var pending = promiseArray;
+      promiseArray = [];
+      promiseCount = pending.length;
       // $.when.apply($, promiseArray) 가 가능한지 테스트 필요
-      return $.when.apply(undefined, promiseArray);
+      return $.when.apply(undefined, pending);
     },
     /**
      * [result 프로미스 결과]
@@ -106,13 +120,14 @@ if (typeof jQuery === 'undefined') {
       var parse = (typeof parsing === 'boolean') ? parsing : false;
 
       var successFlag = true;
-      var lengthFlag = promiseArray.length === 1;
+      var lengthFlag = promiseCount === 1;
+      var entries = lengthFlag ? [args] : Array.prototype.slice.call(args);
 
       var resultArr = [];
-      for (var i = 0; i < args.length; i++) {
-        var data = lengthFlag ? args[0] : args[i][0];
-        var status = lengthFlag ? args[1] : args[i][1];
-        var xhr = lengthFlag ? args[2] : args[i][2];
+      for (var i = 0; i < entries.length; i++) {
+        var data = entries[i][0];
+        var status = entries[i][1];
+        var xhr = entries[i][2];
         if (status !== 'success' || !data.code) {
           successFlag = false;
           dbLog('promise error : ' + i);
@@ -121,11 +136,7 @@ if (typeof jQuery === 'undefined') {
         }
 
         if (parse) {
-          if (lengthFlag) {
-            resultArr.push(args[0]);
-          } else {
-            resultArr.push(args[i][0]);
-          }
+          resultArr.push(data);
         }
       }
       return parse ? resultArr : successFlag;
@@ -166,7 +177,7 @@ if (typeof jQuery === 'undefined') {
     filterArray.push({
       column: col,
       sign: sign,
-      value: (val || ""),
+      value: (val === undefined || val === null ? "" : val),
       format: (fmt || "")
     });
   };
@@ -232,10 +243,14 @@ if (typeof jQuery === 'undefined') {
               })
               .then(function (result) {
                 callback(result);
+              })
+              .fail(function (xhr) {
+                dbLog('file upload failed');
+                dbLog(xhr);
               });
           });
         } else {
-          $('#' + option.target).on('change', function (e) {
+          $('#' + option.target).on('change', function (_e) {
             var $input = $(this);
             var t = new Date().getTime();
 
@@ -285,7 +300,7 @@ if (typeof jQuery === 'undefined') {
       }
     },
 
-    delete: function (file, callback) {
+    delete: function (file, _callback) {
       if (file) {
         // uploatPath에 delete와 post 메소드로 구분해 처리하는 로직을 만들고 싶음
         // $.ajax({
@@ -306,13 +321,13 @@ if (typeof jQuery === 'undefined') {
    */
   db.fill = function (obj, opt, bool) {
     Object.keys(obj || {}).forEach(function (key) {
-      var $k = $('[name="' + key + '"]');
+      var $k = $('[name="' + escapeSelectorValue(key) + '"]');
       if ($k.length) {
         switch ($k.get(0).tagName) {
           case 'INPUT':
             var t = $k.attr('type');
             if (t === 'radio' || t === 'checkbox') {
-              $k.filter('[value="' + obj[key] + '"]').prop('checked', true);
+              $k.filter('[value="' + escapeSelectorValue(obj[key]) + '"]').prop('checked', true);
             } else {
               $k.val(obj[key]);
             }
@@ -336,10 +351,10 @@ if (typeof jQuery === 'undefined') {
               if (bool) {
                 opt[key](obj[key]);
               } else {
-                $k.html(opt[key](obj[key]));
+                $k.text(opt[key](obj[key]));
               }
             } else {
-              $k.html(obj[key]);
+              $k.text(obj[key]);
             }
             break;
         }
@@ -360,9 +375,11 @@ if (typeof jQuery === 'undefined') {
     innerJoin: function (left, right, by, select, omit) {
       var together = [],
         length = 0;
+      var selected = null;
       if (select) {
+        selected = {};
         select.forEach(function (x) {
-          select[x] = 1;
+          selected[x] = 1;
         });
       }
 
@@ -370,12 +387,12 @@ if (typeof jQuery === 'undefined') {
         var f = {},
           k;
         for (k in it) {
-          if (!select) {
+          if (!selected) {
             f[k] = 1;
             continue;
           }
 
-          if (omit ? !select[k] : select[k]) {
+          if (omit ? !selected[k] : selected[k]) {
             f[k] = 1;
           }
         }
@@ -383,6 +400,9 @@ if (typeof jQuery === 'undefined') {
       }
 
       function add(it) {
+        if (it[by] === undefined || it[by] === null) {
+          return;
+        }
         var pkey = '.' + it[by],
           pobj = {};
         if (!together[pkey]) {
@@ -408,6 +428,15 @@ if (typeof jQuery === 'undefined') {
       value: v,
       class: 'JA_Dummy' + t
     });
+  }
+
+  /**
+   * [escapeSelectorValue 문자열을 큰따옴표 attribute 셀렉터에 안전하게 넣는다]
+   * @param  {[string]} value [셀렉터에 삽입할 값]
+   * @return {[string]}       [이스케이프된 값]
+   */
+  function escapeSelectorValue(value) {
+    return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   }
 
   /**
@@ -441,10 +470,6 @@ if (typeof jQuery === 'undefined') {
       promiseArray.push(_ajax);
     }
 
-    if (filterArray.length > 0) {
-      filterArray = [];
-    }
-
     return _ajax;
   }
 
@@ -453,12 +478,14 @@ if (typeof jQuery === 'undefined') {
    * @return {[string]} [현재 위치]
    */
   function adapterPath() {
-    var script;
+    var script = '';
     if (document.currentScript) {
       script = document.currentScript.src;
     } else {
       var scripts = document.getElementsByTagName('script');
-      script = scripts[scripts.length - 1].src;
+      if (scripts.length > 0) {
+        script = scripts[scripts.length - 1].src || '';
+      }
     }
     return script.substring(0, script.lastIndexOf('/')) || '/common/adapter';
   }
