@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { vi } from 'vitest';
 import $ from 'jquery';
 
-const SOURCE = readFileSync(new URL('../json_adapter.js', import.meta.url), 'utf8');
+const SOURCE = readFileSync(resolve(process.cwd(), 'json_adapter.js'), 'utf8');
 
 /**
  * Evaluates the adapter source in the jsdom window, like a classic
