@@ -15,7 +15,8 @@ pull request #1.
   `exports` and `files` in `package.json` pointing at them.
 * `types/index.d.ts`: TypeScript declarations for the public API, including the
   deferred's `.done/.fail/.always`, `.then/.catch/.finally`, `state()` and
-  `promise()`.
+  `promise()`, plus `export as namespace db` so TypeScript knows the global `db`
+  the UMD build creates.
 * `buildQueryParam`, a `$.param`-compatible serializer, so `GET` query strings
   (`ja_param[]`, `ja_filter[0][column]`) keep their 1.x shape without jQuery.
 * `wrap`, `tap`, `whenAll`, `jaError`, `toArgs` and `toErrorArgs`: the small

@@ -4,6 +4,8 @@
  * build attaches them to `window.db`.
  */
 
+export as namespace db;
+
 export interface JaParams {
   /** backend host id */
   host?: string | number;

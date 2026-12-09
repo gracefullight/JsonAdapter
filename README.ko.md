@@ -498,7 +498,7 @@ ja_filter[0][format]=
 | `src/index.js` | JsonAdapter 2.0 소스(ESM) — 빌드가 읽는 파일 |
 | `dist/json-adapter.esm.mjs` | ESM 빌드, `npm run build`가 생성 |
 | `dist/json-adapter.umd.js` | UMD 빌드(전역 `db`), `npm run build`가 생성 |
-| `types/index.d.ts` | public API에 대한 TypeScript declarations |
+| `types/index.d.ts` | public API에 대한 TypeScript declarations (UMD 빌드가 만드는 전역 `db` 포함) |
 | `json_adapter.js` | **legacy JsonAdapter 1.2**, jQuery 기반 빌드. jQuery를 유지해야 하는 페이지용으로 남겨 뒀습니다 (1.x 이후 lint 수준 편집만 적용) |
 | `test/` | vitest 스위트 (`npm test`) |
 | `PHP/`, `ASP/`, `JSP/`, `CS/` | backend adapter placeholder 폴더 |
