@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { flush, freshDb, spyAjax } from './helpers.js';
+import { flush, freshDb, jsonResponse, spyFetch } from './helpers.js';
 
 let db;
-let ajax;
+let fetchMock;
 
-beforeEach(() => {
-  db = freshDb();
-  ajax = spyAjax();
+beforeEach(async () => {
+  db = await freshDb();
+  fetchMock = spyFetch();
   document.body.innerHTML = '';
 });
 
@@ -15,7 +15,15 @@ describe('db.file.upload', () => {
     db.file.upload({}, () => {});
     db.file.upload({ target: 'avatar' }, () => {});
     db.file.upload({ folder: '/upload/' }, () => {});
-    expect(ajax.calls).toHaveLength(0);
+    expect(fetchMock.calls).toHaveLength(0);
+  });
+
+  it('does nothing when the target element is missing', () => {
+    db.file.upload({ target: 'missing', folder: '/upload/' }, () => {});
+    document.body.innerHTML = '<input id="avatar" type="file">';
+    db.file.upload({ target: 'missing', folder: '/upload/' }, () => {});
+    document.body.dispatchEvent(new window.Event('change'));
+    expect(fetchMock.calls).toHaveLength(0);
   });
 
   it('uploads the selected file via FormData on change (HTML5)', async () => {
@@ -32,15 +40,12 @@ describe('db.file.upload', () => {
 
     input.dispatchEvent(new window.Event('change'));
 
-    expect(ajax.calls).toHaveLength(1);
-    const settings = ajax.calls[0];
-    expect(settings.url).toBe('http://localhost/js/upload.php');
-    expect(settings.method).toBe('post');
-    expect(settings.dataType).toBe('json');
-    expect(settings.contentType).toBe(false);
-    expect(settings.processData).toBe(false);
+    expect(fetchMock.calls).toHaveLength(1);
+    const { url, options } = fetchMock.calls[0];
+    expect(url).toBe('http://localhost/js/upload.php');
+    expect(options.method).toBe('post');
 
-    const form = settings.data;
+    const form = options.body;
     expect(form).toBeInstanceOf(window.FormData);
     expect(form.get('file')).toBe(file);
     expect(form.get('folder')).toBe('/upload/u/');
@@ -49,7 +54,7 @@ describe('db.file.upload', () => {
     expect(form.get('width')).toBe('300');
     expect(form.get('height')).toBe('400');
 
-    ajax.deferreds[0].resolve({ code: 1, data: 'uploaded' });
+    fetchMock.responses[0].resolve(jsonResponse({ code: 1, data: 'uploaded' }));
     await flush();
     expect(callback).toHaveBeenCalledWith({ code: 1, data: 'uploaded' });
   });
@@ -63,7 +68,7 @@ describe('db.file.upload', () => {
     db.file.upload({ target: 'doc', folder: '/upload/d/' }, () => {});
     input.dispatchEvent(new window.Event('change'));
 
-    const form = ajax.calls[0].data;
+    const form = fetchMock.calls[0].options.body;
     expect(form.get('type')).toBe(null);
     expect(form.get('size')).toBe(null);
     expect(form.get('width')).toBe(null);
@@ -80,7 +85,7 @@ describe('db.file.upload', () => {
     db.file.upload({ target: 'doc', folder: '/upload/d/' }, callback);
     input.dispatchEvent(new window.Event('change'));
 
-    ajax.deferreds[0].reject({}, 'error', new Error('boom'));
+    fetchMock.responses[0].reject(new TypeError('Failed to fetch'));
     await flush();
     expect(callback).not.toHaveBeenCalled();
   });

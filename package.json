@@ -1,6 +1,6 @@
 {
   "name": "json-adapter",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "Query your database from the frontend with a single JavaScript file. Backend adapters for PHP, Classic ASP, JSP and .NET.",
   "license": "Apache-2.0",
   "author": "Eunkwang Shin <11773683+gracefullight@users.noreply.github.com>",
@@ -17,17 +17,34 @@
     "adapter",
     "database",
     "query",
-    "jquery",
+    "fetch",
+    "promise",
     "php",
     "asp",
     "jsp",
     "dotnet"
   ],
-  "main": "json_adapter.js",
+  "main": "dist/json-adapter.umd.cjs",
+  "module": "dist/json-adapter.esm.mjs",
+  "browser": "dist/json-adapter.umd.cjs",
+  "unpkg": "dist/json-adapter.umd.cjs",
+  "jsdelivr": "dist/json-adapter.umd.cjs",
+  "types": "types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./dist/json-adapter.esm.mjs",
+      "require": "./dist/json-adapter.umd.cjs",
+      "default": "./dist/json-adapter.umd.cjs"
+    }
+  },
   "files": [
+    "dist",
     "json_adapter.js",
+    "types",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "lint": "eslint .",
@@ -39,10 +56,8 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@rollup/plugin-commonjs": "^29.1.0",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
-    "jquery": "^4.1.0",
     "jsdom": "^31.0.1",
     "rollup": "^4.70.2",
     "vitest": "^5.1.2"

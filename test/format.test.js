@@ -3,8 +3,8 @@ import { freshDb } from './helpers.js';
 
 let db;
 
-beforeEach(() => {
-  db = freshDb();
+beforeEach(async () => {
+  db = await freshDb();
 });
 
 describe('db.format.innerJoin', () => {

@@ -1,13 +1,30 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { freshDb, spyAjax } from './helpers.js';
+import { freshDb, queryOf, spyFetch } from './helpers.js';
 
 let db;
-let ajax;
+let fetchMock;
 
-beforeEach(() => {
-  db = freshDb();
-  ajax = spyAjax();
+beforeEach(async () => {
+  db = await freshDb();
+  fetchMock = spyFetch();
 });
+
+const filtersOf = (url) => {
+  const query = queryOf(url);
+  const filters = [];
+  let index = 0;
+  while (query.get('ja_filter[' + index + '][column]') !== null) {
+    const arrayValues = query.getAll('ja_filter[' + index + '][value][]');
+    filters.push({
+      column: query.get('ja_filter[' + index + '][column]'),
+      sign: query.get('ja_filter[' + index + '][sign]'),
+      value: arrayValues.length ? arrayValues : query.get('ja_filter[' + index + '][value]'),
+      format: query.get('ja_filter[' + index + '][format]'),
+    });
+    index += 1;
+  }
+  return filters;
+};
 
 describe('db.filter', () => {
   it('returns false when column or sign is missing', () => {
@@ -30,15 +47,15 @@ describe('db.filter', () => {
   it('queues a filter with value and format', () => {
     db.filter('created_at', 'lt', 123, 'DATE');
     db.get({ host: 'h', name: 'n', param: [] });
-    expect(ajax.calls[0].data.ja_filter).toEqual([
-      { column: 'created_at', sign: 'lt', value: 123, format: 'DATE' },
+    expect(filtersOf(fetchMock.calls[0].url)).toEqual([
+      { column: 'created_at', sign: 'lt', value: '123', format: 'DATE' },
     ]);
   });
 
   it('defaults value and format to empty strings', () => {
     db.filter('code', 'notnull');
     db.get({ host: 'h', name: 'n', param: [] });
-    expect(ajax.calls[0].data.ja_filter).toEqual([
+    expect(filtersOf(fetchMock.calls[0].url)).toEqual([
       { column: 'code', sign: 'notnull', value: '', format: '' },
     ]);
   });
@@ -47,9 +64,9 @@ describe('db.filter', () => {
     db.filter('flag', 'eq', 0);
     db.filter('live', 'eq', false);
     db.get({ host: 'h', name: 'n', param: [] });
-    expect(ajax.calls[0].data.ja_filter).toEqual([
-      { column: 'flag', sign: 'eq', value: 0, format: '' },
-      { column: 'live', sign: 'eq', value: false, format: '' },
+    expect(filtersOf(fetchMock.calls[0].url)).toEqual([
+      { column: 'flag', sign: 'eq', value: '0', format: '' },
+      { column: 'live', sign: 'eq', value: 'false', format: '' },
     ]);
   });
 
@@ -58,8 +75,8 @@ describe('db.filter', () => {
     db.filter('name', 'like', 'kim');
     db.filter('role', 'in', ['a', 'b']);
     db.get({ host: 'h', name: 'n', param: [] });
-    expect(ajax.calls[0].data.ja_filter).toEqual([
-      { column: 'age', sign: 'gt', value: 10, format: '' },
+    expect(filtersOf(fetchMock.calls[0].url)).toEqual([
+      { column: 'age', sign: 'gt', value: '10', format: '' },
       { column: 'name', sign: 'like', value: 'kim', format: '' },
       { column: 'role', sign: 'in', value: ['a', 'b'], format: '' },
     ]);
@@ -68,10 +85,10 @@ describe('db.filter', () => {
   it('keeps the queue when a request goes to a custom url', () => {
     db.filter('age', 'gt', 10);
     db.get({ any: 'thing' }, 'http://example.com/custom');
-    expect(ajax.calls[0].data.ja_filter).toBeUndefined();
+    expect(queryOf(fetchMock.calls[0].url).get('ja_filter[0][column]')).toBe(null);
     db.get({ host: 'h', name: 'n', param: [] });
-    expect(ajax.calls[1].data.ja_filter).toEqual([
-      { column: 'age', sign: 'gt', value: 10, format: '' },
+    expect(filtersOf(fetchMock.calls[1].url)).toEqual([
+      { column: 'age', sign: 'gt', value: '10', format: '' },
     ]);
   });
 });

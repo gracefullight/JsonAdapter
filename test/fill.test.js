@@ -3,8 +3,8 @@ import { freshDb } from './helpers.js';
 
 let db;
 
-beforeEach(() => {
-  db = freshDb();
+beforeEach(async () => {
+  db = await freshDb();
   document.body.innerHTML = [
     '<input name="title" type="text">',
     '<input name="active" type="radio" value="1">',
@@ -31,10 +31,24 @@ describe('db.fill', () => {
     expect(byName('bio').value).toBe('line');
   });
 
+  it('sets every element sharing a name', () => {
+    document.body.innerHTML = '<input name="duo" type="text"><input name="duo" type="text">';
+    db.fill({ duo: 'same' });
+    const duo = document.querySelectorAll('[name="duo"]');
+    expect(duo[0].value).toBe('same');
+    expect(duo[1].value).toBe('same');
+  });
+
   it('checks the matching radio and checkbox', () => {
     db.fill({ active: '0', tags: 'css' });
     expect(checkedValues('active')).toEqual(['0']);
     expect(checkedValues('tags')).toEqual(['css']);
+  });
+
+  it('matches radio values by attribute, including numeric zero', () => {
+    document.body.innerHTML = '<input name="level" type="radio" value="0">';
+    db.fill({ level: 0 });
+    expect(document.querySelector('[name="level"]').checked).toBe(true);
   });
 
   it('leaves unmatched radio and checkbox values unchecked', () => {

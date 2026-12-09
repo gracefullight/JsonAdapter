@@ -1,26 +1,22 @@
-import commonjs from '@rollup/plugin-commonjs';
+import { readFileSync } from 'node:fs';
+
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+const banner = `/*! JsonAdapter ${pkg.version} | (c) Eunkwang Shin (GracefulLight) | Apache-2.0 */`;
 
 export default {
-  input: 'json_adapter.js',
-  external: ['jquery'],
-  plugins: [commonjs()],
+  input: 'src/index.js',
   output: [
     {
-      file: 'dist/json-adapter.cjs.js',
-      format: 'cjs',
-      exports: 'named',
-    },
-    {
-      file: 'dist/json-adapter.esm.js',
+      file: 'dist/json-adapter.esm.mjs',
       format: 'es',
+      banner,
     },
     {
-      file: 'dist/json-adapter.umd.js',
+      file: 'dist/json-adapter.umd.cjs',
       format: 'umd',
       name: 'db',
-      globals: {
-        jquery: 'jQuery',
-      },
+      exports: 'named',
+      banner,
     },
   ],
 };

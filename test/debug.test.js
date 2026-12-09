@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { freshDb, spyAjax } from './helpers.js';
+import { freshDb, spyFetch } from './helpers.js';
 
 let db;
 
-beforeEach(() => {
-  db = freshDb();
-  spyAjax();
+beforeEach(async () => {
+  db = await freshDb();
+  spyFetch();
 });
 
 afterEach(() => {

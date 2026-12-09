@@ -3,7 +3,7 @@ import globals from 'globals';
 
 export default [
   {
-    ignores: ['dist/**', 'coverage/**'],
+    ignores: ['dist/**', 'coverage/**', 'json_adapter.js'],
   },
   js.configs.recommended,
   {
@@ -22,23 +22,6 @@ export default [
         ...globals.browser,
         ...globals.node,
       },
-    },
-  },
-  {
-    files: ['json_adapter.js'],
-    languageOptions: {
-      ecmaVersion: 2022,
-      sourceType: 'script',
-      globals: {
-        ...globals.browser,
-        ...globals.commonjs,
-        jQuery: 'readonly',
-        $: 'readonly',
-        define: 'readonly',
-      },
-    },
-    rules: {
-      'no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
     },
   },
 ];
