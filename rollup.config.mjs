@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 
-const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+const pkg = JSON.parse(
+  readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
+);
 const banner = `/*! JsonAdapter ${pkg.version} | (c) Eunkwang Shin (GracefulLight) | Apache-2.0 */`;
 
 export default {

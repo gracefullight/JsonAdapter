@@ -1,0 +1,24 @@
+amends "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Config.pkl"
+
+// Top-level steps create the `check`, `fix` and `pre-commit` hooks: hk runs
+// `hk check` without fixing, `hk fix` without staging, and pre-commit with
+// fixes applied and staged. `glob = "**/*"` passes every tracked file to
+// Biome, which decides what it supports; --no-errors-on-unmatched keeps
+// markdown, pkl and toml files from turning the step into a failure.
+steps {
+  ["biome"] {
+    glob = "**/*"
+    check = "npx biome check --no-errors-on-unmatched {{files}}"
+    fix = "npx biome check --write --no-errors-on-unmatched {{files}}"
+  }
+}
+
+hooks {
+  ["pre-push"] {
+    steps {
+      ["test"] {
+        check = "npm test"
+      }
+    }
+  }
+}

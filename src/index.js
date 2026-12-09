@@ -85,6 +85,7 @@ function del(p, url) {
   }
   return request('delete', params, url);
 }
+
 export { del as delete };
 
 /**
@@ -99,7 +100,11 @@ export function filter(col, sign, val, fmt) {
     return false;
   }
 
-  if (['btw', 'between', 'in', 'i', 'notin', 'ni'].indexOf(String(sign).toLowerCase()) !== -1) {
+  if (
+    ['btw', 'between', 'in', 'i', 'notin', 'ni'].indexOf(
+      String(sign).toLowerCase(),
+    ) !== -1
+  ) {
     if (!Array.isArray(val)) {
       dbLog('value must be array');
       return false;
@@ -159,10 +164,10 @@ export const promise = {
     var entries = lengthFlag ? [args] : Array.prototype.slice.call(args);
 
     var resultArr = [];
-    for (var i = 0; i < entries.length; i++) {
-      var data = entries[i][0];
-      var status = entries[i][1];
-      var xhr = entries[i][2];
+    for (let i = 0; i < entries.length; i++) {
+      const data = entries[i][0];
+      const status = entries[i][1];
+      const xhr = entries[i][2];
       if (status !== 'success' || !data.code) {
         successFlag = false;
         dbLog('promise error : ' + i);
@@ -196,7 +201,7 @@ export const file = {
    */
   upload: function (option, callback) {
     if (option.folder && option.target) {
-      var input = document.getElementById(option.target);
+      const input = document.getElementById(option.target);
       if (!input) {
         dbLog('upload parameter error');
         return;
@@ -312,7 +317,9 @@ export const file = {
  */
 export function fill(obj, opt, bool) {
   Object.keys(obj || {}).forEach(function (key) {
-    var elements = document.querySelectorAll('[name="' + escapeSelectorValue(key) + '"]');
+    var elements = document.querySelectorAll(
+      '[name="' + escapeSelectorValue(key) + '"]',
+    );
     if (elements.length === 0) {
       return;
     }
@@ -320,7 +327,7 @@ export function fill(obj, opt, bool) {
     var first = elements[0];
     switch (first.tagName) {
       case 'INPUT': {
-        var type = (first.getAttribute('type') || '').toLowerCase();
+        const type = (first.getAttribute('type') || '').toLowerCase();
         if (type === 'radio' || type === 'checkbox') {
           Array.prototype.forEach.call(elements, function (element) {
             if (element.getAttribute('value') === String(obj[key])) {
@@ -436,14 +443,17 @@ function request(method, params, url) {
     method: method,
     headers: {
       'content-type': 'application/json; charset=UTF-8',
-      'x-ja-callfrom': typeof document !== 'undefined' && document.location ? document.location.href : '',
+      'x-ja-callfrom':
+        typeof document !== 'undefined' && document.location
+          ? document.location.href
+          : '',
       'x-ja-calltime': String(Math.round(new Date().getTime() / 1000)),
       'cache-control': 'no-cache',
     },
   };
 
   if (method === 'get') {
-    var query = buildQueryParam(params);
+    const query = buildQueryParam(params);
     if (query) {
       target += (target.indexOf('?') === -1 ? '?' : '&') + query;
     }
@@ -500,6 +510,7 @@ function wrap(native) {
   native.catch(function () {});
 
   var deferred = {
+    // biome-ignore lint/suspicious/noThenProperty: jQuery-style deferred API
     then: function (onOk, onErr) {
       return wrap(
         native.then(
@@ -566,20 +577,22 @@ function wrap(native) {
  * behave like jQuery's (no unhandled rejections).
  */
 function tap(native, onOk, onErr) {
-  native.then(
-    onOk
-      ? function (value) {
-          return onOk.apply(undefined, toArgs(value));
-        }
-      : undefined,
-    onErr
-      ? function (reason) {
-          return onErr.apply(undefined, toErrorArgs(reason));
-        }
-      : undefined,
-  ).catch(function (error) {
-    dbLog(error);
-  });
+  native
+    .then(
+      onOk
+        ? function (value) {
+            return onOk.apply(undefined, toArgs(value));
+          }
+        : undefined,
+      onErr
+        ? function (reason) {
+            return onErr.apply(undefined, toErrorArgs(reason));
+          }
+        : undefined,
+    )
+    .catch(function (error) {
+      dbLog(error);
+    });
 }
 
 /**
@@ -712,7 +725,11 @@ function addQueryPart(key, value, parts) {
     });
     return;
   }
-  parts.push(encodeURIComponent(key) + '=' + (value === null ? '' : encodeURIComponent(value)));
+  parts.push(
+    encodeURIComponent(key) +
+      '=' +
+      (value === null ? '' : encodeURIComponent(value)),
+  );
 }
 
 function setAllValues(elements, value) {
@@ -755,7 +772,7 @@ function adapterPath() {
   if (typeof document !== 'undefined' && document.currentScript) {
     script = document.currentScript.src || '';
   } else if (typeof document !== 'undefined') {
-    var scripts = document.getElementsByTagName('script');
+    const scripts = document.getElementsByTagName('script');
     if (scripts.length > 0) {
       script = scripts[scripts.length - 1].src || '';
     }

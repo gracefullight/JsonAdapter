@@ -494,8 +494,8 @@ Any browser with `fetch` and native `Promise`: current Chrome, Edge, Firefox and
 Safari, and their webviews. Internet Explorer 11 is not supported — use the
 legacy build described below for it.
 
-The package itself runs in the browser. Node.js 22.12 or newer is only needed to
-work on this repository (see [Development](#development)).
+The package itself runs in the browser. Node.js 26 (installed through mise) is
+only needed to work on this repository (see [Development](#development)).
 
 ## Files in this repository
 
@@ -557,6 +557,16 @@ The npm package ships `dist/`, `types/`, the legacy `json_adapter.js`,
 
 ## Development
 
+Development runs on Node.js 26 through [mise](https://mise.jdx.dev/). Install
+the tools and the git hooks once:
+
+``` bash
+mise install
+mise run hooks
+```
+
+Then the usual commands:
+
 ``` bash
 npm ci
 npm run lint
@@ -564,11 +574,12 @@ npm test
 npm run build
 ```
 
-Working on this repository requires Node.js 22.12 or newer — that is what vitest
-and jsdom need, not what the library runs on. The published package declares
-`engines.node` `>=18` and only needs an environment with `fetch`. CI
-(`.github/workflows/ci.yml`) runs lint, the test suite and the build on Node.js
-22 and 24.
+`npm run lint` and `npm run format` are Biome (`biome check`); the same checks
+run on pre-commit through hk (`hk.pkl`). The published package declares
+`engines.node` `>=18` and only needs an environment with `fetch` — Node 26 is
+what this repository develops and tests on, not what the library requires. CI
+(`.github/workflows/ci.yml`) runs the hk checks, the test suite and the build
+on Node 26.
 
 ## License
 

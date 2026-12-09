@@ -30,11 +30,20 @@ describe('db.file.upload', () => {
     document.body.innerHTML = '<input id="avatar" type="file">';
     const input = document.getElementById('avatar');
     const file = new window.File(['hello'], 'me.png', { type: 'image/png' });
-    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    Object.defineProperty(input, 'files', {
+      value: [file],
+      configurable: true,
+    });
 
     const callback = vi.fn();
     db.file.upload(
-      { target: 'avatar', folder: '/upload/u/', type: 'image', size: 10, pixel: [300, 400] },
+      {
+        target: 'avatar',
+        folder: '/upload/u/',
+        type: 'image',
+        size: 10,
+        pixel: [300, 400],
+      },
       callback,
     );
 
@@ -63,7 +72,10 @@ describe('db.file.upload', () => {
     document.body.innerHTML = '<input id="doc" type="file">';
     const input = document.getElementById('doc');
     const file = new window.File(['a'], 'a.txt', { type: 'text/plain' });
-    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    Object.defineProperty(input, 'files', {
+      value: [file],
+      configurable: true,
+    });
 
     db.file.upload({ target: 'doc', folder: '/upload/d/' }, () => {});
     input.dispatchEvent(new window.Event('change'));
@@ -79,7 +91,10 @@ describe('db.file.upload', () => {
     document.body.innerHTML = '<input id="doc" type="file">';
     const input = document.getElementById('doc');
     const file = new window.File(['a'], 'a.txt', { type: 'text/plain' });
-    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    Object.defineProperty(input, 'files', {
+      value: [file],
+      configurable: true,
+    });
 
     const callback = vi.fn();
     db.file.upload({ target: 'doc', folder: '/upload/d/' }, callback);

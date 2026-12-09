@@ -48,7 +48,8 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "lint": "eslint .",
+    "lint": "biome check .",
+    "format": "biome check --write .",
     "test": "vitest run",
     "build": "rollup -c",
     "prepare": "npm run build",
@@ -61,9 +62,7 @@
     "node": ">=18"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
-    "eslint": "^10.16.0",
-    "globals": "^17.15.0",
+    "@biomejs/biome": "2.6.10",
     "jsdom": "^31.0.1",
     "rollup": "^4.70.2",
     "vitest": "^5.1.2"

@@ -488,8 +488,8 @@ ja_filter[0][format]=
 그 webview. Internet Explorer 11은 지원하지 않습니다 — 아래 설명된 legacy 빌드를
 쓰세요.
 
-패키지는 브라우저에서 동작합니다. 이 저장소를 작업할 때만 Node.js 22.12 이상이
-필요합니다([개발](#개발)).
+패키지는 브라우저에서 동작합니다. 이 저장소를 작업할 때만 Node.js 26(mise로
+설치)이 필요합니다([개발](#개발)).
 
 ## 저장소의 파일
 
@@ -549,6 +549,16 @@ npm 패키지에는 `dist/`, `types/`, legacy `json_adapter.js`, `README.md`,
 
 ## 개발
 
+개발은 [mise](https://mise.jdx.dev/)를 통해 Node.js 26에서 이루어집니다. 도구와
+git hook은 한 번만 설치하면 됩니다:
+
+``` bash
+mise install
+mise run hooks
+```
+
+이후에는 평소처럼:
+
 ``` bash
 npm ci
 npm run lint
@@ -556,10 +566,11 @@ npm test
 npm run build
 ```
 
-이 저장소에서 작업할 때는 Node.js 22.12 이상이 필요합니다 — vitest와 jsdom이
-요구하는 것이지 라이브러리가 동작하는 조건이 아닙니다. 배포되는 패키지는
-`engines.node`를 `>=18`로 선언하고 `fetch`만 있으면 동작합니다. CI
-(`.github/workflows/ci.yml`)는 lint, test suite, build를 Node.js 22와 24에서
+`npm run lint`와 `npm run format`은 Biome(`biome check`)이고, 같은 검사가 hk
+(`hk.pkl`)를 통해 pre-commit에서도 돕니다. 배포되는 패키지는 `engines.node`를
+`>=18`로 선언하고 `fetch`만 있으면 동작합니다 — Node 26은 이 저장소를
+개발·테스트하는 버전이지 라이브러리의 요구사항이 아닙니다. CI
+(`.github/workflows/ci.yml`)는 hk 검사, test suite, build를 Node 26에서
 실행합니다.
 
 # TODO
