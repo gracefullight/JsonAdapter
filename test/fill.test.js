@@ -43,9 +43,33 @@ describe('db.fill', () => {
     expect(checkedValues('tags')).toEqual([]);
   });
 
-  it('writes raw html into other elements (current behavior)', () => {
+  it('writes text (not html) into other elements', () => {
     db.fill({ summary: '<b>bold</b>' });
-    expect(byName('summary').innerHTML).toBe('<b>bold</b>');
+    expect(byName('summary').innerHTML).toBe('&lt;b&gt;bold&lt;/b&gt;');
+    expect(byName('summary').querySelector('b')).toBe(null);
+  });
+
+  it('never creates elements from untrusted data', () => {
+    db.fill({
+      summary: '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>',
+    });
+    expect(byName('summary').children).toHaveLength(0);
+    expect(window.__pwned).toBeUndefined();
+  });
+
+  it('matches names containing quotes safely', () => {
+    document.body.innerHTML = '<input name=\'we"ird\' type="text">';
+    db.fill({ 'we"ird': 'ok' });
+    expect(document.querySelector('[name="we\\"ird"]').value).toBe('ok');
+    expect(() => db.fill({ 'x" onmouseover="alert(1)': 'pwned' })).not.toThrow();
+  });
+
+  it('matches values containing quotes safely', () => {
+    document.body.innerHTML = '<input name="code" type="radio" value=\'a"b\'>';
+    db.fill({ code: 'a"b' });
+    expect(document.querySelector('[name="code"]').checked).toBe(true);
+    expect(() => db.fill({ code: 'nope" or "1' })).not.toThrow();
+    expect(document.querySelector('[name="code"]').checked).toBe(true);
   });
 
   it('maps textarea values through a callback', () => {
@@ -62,11 +86,12 @@ describe('db.fill', () => {
     expect(byName('bio').value).toBe('');
   });
 
-  it('maps other elements through a callback as html', () => {
+  it('maps other elements through a callback as text', () => {
     const hook = vi.fn((value) => '<i>' + value + '</i>');
     db.fill({ summary: 'hey' }, { summary: hook });
     expect(hook).toHaveBeenCalledWith('hey');
-    expect(byName('summary').innerHTML).toBe('<i>hey</i>');
+    expect(byName('summary').innerHTML).toBe('&lt;i&gt;hey&lt;/i&gt;');
+    expect(byName('summary').querySelector('i')).toBe(null);
   });
 
   it('leaves unknown names untouched', () => {

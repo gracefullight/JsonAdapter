@@ -43,10 +43,14 @@ describe('db.filter', () => {
     ]);
   });
 
-  it('coerces falsy values to an empty string (current behavior)', () => {
+  it('preserves zero and false values', () => {
     db.filter('flag', 'eq', 0);
+    db.filter('live', 'eq', false);
     db.get({ host: 'h', name: 'n', param: [] });
-    expect(ajax.calls[0].data.ja_filter[0].value).toBe('');
+    expect(ajax.calls[0].data.ja_filter).toEqual([
+      { column: 'flag', sign: 'eq', value: 0, format: '' },
+      { column: 'live', sign: 'eq', value: false, format: '' },
+    ]);
   });
 
   it('accumulates nested filters until the next request consumes them', () => {
@@ -58,6 +62,16 @@ describe('db.filter', () => {
       { column: 'age', sign: 'gt', value: 10, format: '' },
       { column: 'name', sign: 'like', value: 'kim', format: '' },
       { column: 'role', sign: 'in', value: ['a', 'b'], format: '' },
+    ]);
+  });
+
+  it('keeps the queue when a request goes to a custom url', () => {
+    db.filter('age', 'gt', 10);
+    db.get({ any: 'thing' }, 'http://example.com/custom');
+    expect(ajax.calls[0].data.ja_filter).toBeUndefined();
+    db.get({ host: 'h', name: 'n', param: [] });
+    expect(ajax.calls[1].data.ja_filter).toEqual([
+      { column: 'age', sign: 'gt', value: 10, format: '' },
     ]);
   });
 });

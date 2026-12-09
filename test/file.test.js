@@ -69,6 +69,21 @@ describe('db.file.upload', () => {
     expect(form.get('width')).toBe(null);
     expect(form.get('height')).toBe(null);
   });
+
+  it('does not call the callback when the upload fails', async () => {
+    document.body.innerHTML = '<input id="doc" type="file">';
+    const input = document.getElementById('doc');
+    const file = new window.File(['a'], 'a.txt', { type: 'text/plain' });
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+
+    const callback = vi.fn();
+    db.file.upload({ target: 'doc', folder: '/upload/d/' }, callback);
+    input.dispatchEvent(new window.Event('change'));
+
+    ajax.deferreds[0].reject({}, 'error', new Error('boom'));
+    await flush();
+    expect(callback).not.toHaveBeenCalled();
+  });
 });
 
 describe('db.file.delete', () => {

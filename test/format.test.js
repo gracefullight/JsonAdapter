@@ -47,9 +47,23 @@ describe('db.format.innerJoin', () => {
     ]);
   });
 
-  it('merges rows without the join key into a single row (current behavior)', () => {
+  it('excludes rows that do not have the join key', () => {
     const out = Array.from(db.format.innerJoin([{ name: 'x' }, { name: 'y' }], [{ name: 'z' }], 'id'));
-    expect(out).toEqual([{ name: 'z' }]);
+    expect(out).toEqual([]);
+  });
+
+  it('joins on falsy but present key values', () => {
+    const out = Array.from(
+      db.format.innerJoin([{ id: 0, v: 'zero' }], [{ id: 0, w: 'matched' }], 'id'),
+    );
+    expect(out).toEqual([{ id: 0, v: 'zero', w: 'matched' }]);
+  });
+
+  it('does not mutate the select array', () => {
+    const select = ['id', 'age'];
+    db.format.innerJoin(left, right, 'id', select);
+    expect(Object.keys(select).length).toBe(2);
+    expect(select).toEqual(['id', 'age']);
   });
 
   it('returns an empty array for empty input', () => {

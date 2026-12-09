@@ -30,7 +30,7 @@ describe('db.promise', () => {
     expect(parsed).toEqual([{ code: 1 }, { code: 2 }]);
   });
 
-  it('unwraps a single request (parse mode repeats the data per argument)', async () => {
+  it('unwraps a single request', async () => {
     db.promise.start();
     db.get({ host: 'h', name: 'a', param: [] });
 
@@ -44,7 +44,7 @@ describe('db.promise', () => {
 
     const { ok, parsed } = await outcome;
     expect(ok).toBe(true);
-    expect(parsed).toEqual([{ code: 9 }, { code: 9 }, { code: 9 }]);
+    expect(parsed).toEqual([{ code: 9 }]);
   });
 
   it('reports failure when a response has no code', async () => {
@@ -98,5 +98,42 @@ describe('db.promise', () => {
     db.promise.end();
     const afterEnd = db.get({ host: 'h', name: 'c', param: [] });
     expect(afterEnd).toBeDefined();
+  });
+
+  it('does not leak requests from a previous session into the next one', async () => {
+    db.promise.start();
+    db.get({ host: 'h', name: 'a', param: [] });
+    db.get({ host: 'h', name: 'b', param: [] });
+    db.promise.end();
+
+    // second session: the user forgot start(), one request is collected
+    db.get({ host: 'h', name: 'c', param: [] });
+    const outcome = new Promise((resolve) => {
+      db.promise.end().then(function () {
+        resolve(db.promise.result(arguments));
+      });
+    });
+
+    ajax.deferreds[2].resolve({ code: 3 }, 'success', {});
+
+    await expect(outcome).resolves.toBe(true);
+  });
+
+  it('resets the collected count on start', async () => {
+    db.promise.start();
+    db.get({ host: 'h', name: 'a', param: [] });
+    db.promise.end();
+
+    db.promise.start();
+    db.get({ host: 'h', name: 'b', param: [] });
+    const outcome = new Promise((resolve) => {
+      db.promise.end().then(function () {
+        resolve(db.promise.result(arguments, true));
+      });
+    });
+
+    ajax.deferreds[1].resolve({ code: 5 }, 'success', {});
+
+    await expect(outcome).resolves.toEqual([{ code: 5 }]);
   });
 });

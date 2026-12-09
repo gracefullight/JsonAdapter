@@ -97,12 +97,14 @@ describe('db.post', () => {
     expect(body.ja_decode).toBeUndefined();
   });
 
-  it('does not attach queued filters but still clears the queue', () => {
+  it('does not attach queued filters and keeps the queue for later requests', () => {
     db.filter('id', 'eq', 3);
     db.post({ host: 'h', name: 'n', param: [] });
     expect(JSON.parse(ajax.calls[0].data).ja_filter).toBeUndefined();
     db.get({ host: 'h', name: 'n', param: [] });
-    expect(ajax.calls[1].data.ja_filter).toBeUndefined();
+    expect(ajax.calls[1].data.ja_filter).toEqual([
+      { column: 'id', sign: 'eq', value: 3, format: '' },
+    ]);
   });
 
   it('json-stringifies the raw payload when a custom url is given', () => {
