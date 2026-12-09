@@ -24,7 +24,7 @@ pull request #1.
 * Test suite (`test/`) on vitest with jsdom, a shared fetch spy, and
   `helpers.js`/`setup.js`.
 * Tooling: eslint flat config, `.editorconfig`, `.gitattributes`, npm scripts
-  (`lint`, `test`, `build`) and the CI workflow on Node.js 22 and 24.
+  (`lint`, `test`, `build`, `prepare`) and the CI workflow on Node.js 22 and 24.
 * `README.ko.md` (the Korean documentation) and this file.
 
 ### Changed
@@ -49,6 +49,11 @@ pull request #1.
   `$('#' + target)`.
 * `package.json` entry points moved from `json_adapter.js` to the generated
   `dist/` builds, and `json_adapter.js` stays in the package as the legacy build.
+* The package is named `@gracefullight/json-adapter` with
+  `publishConfig.access: public` — the unscoped `json-adapter` name on npm
+  belongs to an unrelated package. It is not published yet; until it is, install
+  it from GitHub with `npm install github:gracefullight/JsonAdapter` (the
+  `prepare` script builds `dist/` during the install).
 
 ### Fixed
 

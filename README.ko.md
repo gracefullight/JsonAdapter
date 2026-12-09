@@ -41,23 +41,33 @@ JsonAdapter 2.0은 jQuery를 요구하지 않습니다. 요청은 `fetch`와 nat
 
 ## 설치
 
+패키지는 아직 npm에 없습니다: 범위 없는 `json-adapter` 이름은 다른 패키지가
+쓰고 있습니다. 배포 전까지는 GitHub에서 설치하세요(설치 중에 빌드가 실행되어
+그 후에는 `dist/`가 있습니다):
+
 ``` bash
-npm install json-adapter
+npm install github:gracefullight/JsonAdapter
+```
+
+배포 후에는:
+
+``` bash
+npm install @gracefullight/json-adapter
 ```
 
 ESM / 번들러:
 
 ``` js
-import * as db from 'json-adapter';
+import * as db from '@gracefullight/json-adapter';
 
 // 필요한 메소드만 가져와도 됩니다
-import { get, filter } from 'json-adapter';
+import { get, filter } from '@gracefullight/json-adapter';
 ```
 
 CommonJS:
 
 ``` js
-const db = require('json-adapter');
+const db = require('@gracefullight/json-adapter');
 ```
 
 스크립트 태그 (번들러 없이). UMD 빌드가 전역 `db`를 노출합니다:

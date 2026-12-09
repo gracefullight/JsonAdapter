@@ -1,5 +1,5 @@
 {
-  "name": "json-adapter",
+  "name": "@gracefullight/json-adapter",
   "version": "2.0.0",
   "description": "Query your database from the frontend with a single JavaScript file. Backend adapters for PHP, Classic ASP, JSP and .NET.",
   "license": "Apache-2.0",
@@ -51,7 +51,11 @@
     "lint": "eslint .",
     "test": "vitest run",
     "build": "rollup -c",
+    "prepare": "npm run build",
     "prepublishOnly": "npm run lint && npm test && npm run build"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "engines": {
     "node": ">=22.12.0"

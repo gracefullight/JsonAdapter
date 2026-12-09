@@ -41,23 +41,33 @@ promises, while the public API keeps its jQuery-style shape.
 
 ## Install
 
+The package is not on npm yet: the unscoped `json-adapter` name belongs to an
+unrelated package. Until it is published, install it from GitHub (the install
+runs the build, so `dist/` exists afterwards):
+
 ``` bash
-npm install json-adapter
+npm install github:gracefullight/JsonAdapter
+```
+
+Once it is published:
+
+``` bash
+npm install @gracefullight/json-adapter
 ```
 
 ESM / bundlers:
 
 ``` js
-import * as db from 'json-adapter';
+import * as db from '@gracefullight/json-adapter';
 
 // or pick the methods you need
-import { get, filter } from 'json-adapter';
+import { get, filter } from '@gracefullight/json-adapter';
 ```
 
 CommonJS:
 
 ``` js
-const db = require('json-adapter');
+const db = require('@gracefullight/json-adapter');
 ```
 
 Script tag (no bundler). The UMD build exposes a global `db`:
