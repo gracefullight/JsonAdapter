@@ -93,7 +93,9 @@ pull request #1.
   Explorer 11 is no longer supported.
 * The published entry points are `dist/json-adapter.esm.mjs` and
   `dist/json-adapter.umd.js` rather than `json_adapter.js`.
-* Working on the repository requires Node.js 22.12 or newer.
+* Working on the repository requires Node.js 22.12 or newer (vitest 5 and jsdom
+  31). The published package only needs `fetch` and declares `engines.node`
+  `>=18`.
 
 ## 1.2
 

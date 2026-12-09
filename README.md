@@ -564,8 +564,11 @@ npm test
 npm run build
 ```
 
-Requires Node.js 22.12 or newer. CI (`.github/workflows/ci.yml`) runs lint, the
-test suite and the build on Node.js 22 and 24.
+Working on this repository requires Node.js 22.12 or newer — that is what vitest
+and jsdom need, not what the library runs on. The published package declares
+`engines.node` `>=18` and only needs an environment with `fetch`. CI
+(`.github/workflows/ci.yml`) runs lint, the test suite and the build on Node.js
+22 and 24.
 
 ## License
 

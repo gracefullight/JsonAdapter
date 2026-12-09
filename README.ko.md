@@ -556,8 +556,11 @@ npm test
 npm run build
 ```
 
-Node.js 22.12 이상이 필요합니다. CI (`.github/workflows/ci.yml`)는 lint, test
-suite, build를 Node.js 22와 24에서 실행합니다.
+이 저장소에서 작업할 때는 Node.js 22.12 이상이 필요합니다 — vitest와 jsdom이
+요구하는 것이지 라이브러리가 동작하는 조건이 아닙니다. 배포되는 패키지는
+`engines.node`를 `>=18`로 선언하고 `fetch`만 있으면 동작합니다. CI
+(`.github/workflows/ci.yml`)는 lint, test suite, build를 Node.js 22와 24에서
+실행합니다.
 
 # TODO
 
