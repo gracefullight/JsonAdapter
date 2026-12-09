@@ -24,7 +24,7 @@ one wire format, and backend adapters for PHP, Classic ASP, JSP and .NET.
 - [Backend adapters](#backend-adapters)
 - [Browser support](#browser-support)
 - [Files in this repository](#files-in-this-repository)
-- [Migrating from the jQuery version](#migrating-from-the-jQuery-version)
+- [Migrating from the jQuery version](#migrating-from-the-jquery-version)
 - [Development](#development)
 
 ## What is this?
