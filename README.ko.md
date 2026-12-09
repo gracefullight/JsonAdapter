@@ -73,7 +73,7 @@ const db = require('@gracefullight/json-adapter');
 스크립트 태그 (번들러 없이). UMD 빌드가 전역 `db`를 노출합니다:
 
 ``` html
-<script src="/common/adapter/json-adapter.umd.cjs"></script>
+<script src="/common/adapter/json-adapter.umd.js"></script>
 <script>
   db.get({ name: 'getUser', param: [1] });
 </script>
@@ -112,7 +112,7 @@ db.get({
 * 업로드: `<JsonAdapter 스크립트가 서빙된 디렉터리>/upload.php`
 
 빌드한 파일을 어댑터와 같은 디렉터리에서 서빙해야 한다는 뜻입니다.
-`/common/adapter/json-adapter.umd.cjs`는 `/common/adapter/json_adapter.php`를
+`/common/adapter/json-adapter.umd.js`는 `/common/adapter/json_adapter.php`를
 호출합니다. `<script>` 요소를 찾지 못하는 경우(로드 후 실행되는 번들 등)에는
 `/common/adapter`가 기본값으로 쓰입니다.
 
@@ -497,7 +497,7 @@ ja_filter[0][format]=
 | --- | --- |
 | `src/index.js` | JsonAdapter 2.0 소스(ESM) — 빌드가 읽는 파일 |
 | `dist/json-adapter.esm.mjs` | ESM 빌드, `npm run build`가 생성 |
-| `dist/json-adapter.umd.cjs` | UMD 빌드(전역 `db`), `npm run build`가 생성 |
+| `dist/json-adapter.umd.js` | UMD 빌드(전역 `db`), `npm run build`가 생성 |
 | `types/index.d.ts` | public API에 대한 TypeScript declarations |
 | `json_adapter.js` | **legacy JsonAdapter 1.2**, jQuery 기반 빌드. jQuery를 유지해야 하는 페이지용으로 남겨 뒀습니다 (1.x 이후 lint 수준 편집만 적용) |
 | `test/` | vitest 스위트 (`npm test`) |
@@ -518,7 +518,7 @@ npm 패키지에는 `dist/`, `types/`, legacy `json_adapter.js`, `README.md`,
    <script src="/common/adapter/json_adapter.js"></script>
 
    <!-- after -->
-   <script src="/common/adapter/json-adapter.umd.cjs"></script>
+   <script src="/common/adapter/json-adapter.umd.js"></script>
    ```
 
    `json_adapter.js`(1.2)는 jQuery를 아직 제거할 수 없는 페이지를 위해 여전히

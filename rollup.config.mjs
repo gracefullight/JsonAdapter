@@ -12,7 +12,7 @@ export default {
       banner,
     },
     {
-      file: 'dist/json-adapter.umd.cjs',
+      file: 'dist/json-adapter.umd.js',
       format: 'umd',
       name: 'db',
       exports: 'named',

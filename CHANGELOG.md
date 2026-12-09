@@ -10,7 +10,7 @@ pull request #1.
 * `src/index.js`: the 2.0 client as an ESM module with named exports
   (`get`, `post`, `put`, `delete`, `filter`, `debug`, `log`, `promise`, `file`,
   `fill`, `format`), replacing the single hand-written browser file.
-* Rollup builds: `dist/json-adapter.esm.mjs` (ESM) and `dist/json-adapter.umd.cjs`
+* Rollup builds: `dist/json-adapter.esm.mjs` (ESM) and `dist/json-adapter.umd.js`
   (UMD, global `db`), plus `main`, `module`, `browser`, `unpkg`, `jsdelivr`,
   `exports` and `files` in `package.json` pointing at them.
 * `types/index.d.ts`: TypeScript declarations for the public API, including the
@@ -71,6 +71,10 @@ pull request #1.
   (`e.originalEvent`) to reach the selected file.
 * Query serialization, `db.promise` sessions and `db.format.innerJoin` were
   pinned with tests while the request layer was replaced.
+* The UMD build is `dist/json-adapter.umd.js`, not `.cjs`: legacy servers
+  (IIS for Classic ASP and .NET, old Apache) do not serve the `.cjs` extension
+  as JavaScript. The package has no `"type": "module"`, so `.js` still loads
+  with `require`.
 
 ### Breaking
 
@@ -88,7 +92,7 @@ pull request #1.
 * An environment with `fetch` and native `Promise` is required. Internet
   Explorer 11 is no longer supported.
 * The published entry points are `dist/json-adapter.esm.mjs` and
-  `dist/json-adapter.umd.cjs` rather than `json_adapter.js`.
+  `dist/json-adapter.umd.js` rather than `json_adapter.js`.
 * Working on the repository requires Node.js 22.12 or newer.
 
 ## 1.2

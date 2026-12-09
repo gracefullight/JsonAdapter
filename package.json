@@ -24,18 +24,18 @@
     "jsp",
     "dotnet"
   ],
-  "main": "dist/json-adapter.umd.cjs",
+  "main": "dist/json-adapter.umd.js",
   "module": "dist/json-adapter.esm.mjs",
-  "browser": "dist/json-adapter.umd.cjs",
-  "unpkg": "dist/json-adapter.umd.cjs",
-  "jsdelivr": "dist/json-adapter.umd.cjs",
+  "browser": "dist/json-adapter.umd.js",
+  "unpkg": "dist/json-adapter.umd.js",
+  "jsdelivr": "dist/json-adapter.umd.js",
   "types": "types/index.d.ts",
   "exports": {
     ".": {
       "types": "./types/index.d.ts",
       "import": "./dist/json-adapter.esm.mjs",
-      "require": "./dist/json-adapter.umd.cjs",
-      "default": "./dist/json-adapter.umd.cjs"
+      "require": "./dist/json-adapter.umd.js",
+      "default": "./dist/json-adapter.umd.js"
     }
   },
   "files": [
