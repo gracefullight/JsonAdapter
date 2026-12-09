@@ -27,7 +27,9 @@ export interface JaDeferred {
     onFulfilled?: ((...args: any[]) => TResult) | null | undefined,
     onRejected?: ((...args: any[]) => TResult) | null | undefined,
   ): JaDeferred;
-  catch(onRejected?: ((...args: any[]) => unknown) | null | undefined): JaDeferred;
+  catch(
+    onRejected?: ((...args: any[]) => unknown) | null | undefined,
+  ): JaDeferred;
   finally(onFinally?: (() => void) | null | undefined): JaDeferred;
   /** jQuery-style success handler; the deferred itself is returned */
   done(callback: (...args: any[]) => unknown): JaDeferred;
@@ -130,4 +132,16 @@ declare const format: {
   ): T[];
 };
 
-export { get, post, put, del as delete, filter, debug, log, promise, file, fill, format };
+export {
+  debug,
+  del as delete,
+  file,
+  fill,
+  filter,
+  format,
+  get,
+  log,
+  post,
+  promise,
+  put,
+};

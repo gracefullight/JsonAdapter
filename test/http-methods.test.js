@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { brokenJsonResponse, freshDb, jsonResponse, queryOf, spyFetch } from './helpers.js';
+import {
+  brokenJsonResponse,
+  freshDb,
+  jsonResponse,
+  queryOf,
+  spyFetch,
+} from './helpers.js';
 
 let db;
 let fetchMock;
@@ -11,7 +17,13 @@ beforeEach(async () => {
 
 describe('db.get', () => {
   it('sends getDBFunc params as a query string to the default adapter path', async () => {
-    db.get({ host: 'mydb', name: 'getUser', param: [1, 2], paging: true, decode: true });
+    db.get({
+      host: 'mydb',
+      name: 'getUser',
+      param: [1, 2],
+      paging: true,
+      decode: true,
+    });
 
     expect(fetchMock.calls).toHaveLength(1);
     const { url, options } = fetchMock.calls[0];
@@ -43,7 +55,9 @@ describe('db.get', () => {
   it('serializes the raw payload when a custom url is given', async () => {
     const p = { any: 'thing', deep: { key: 'v' }, list: [1] };
     db.get(p, 'http://example.com/custom');
-    expect(fetchMock.calls[0].url).toBe('http://example.com/custom?any=thing&deep%5Bkey%5D=v&list%5B%5D=1');
+    expect(fetchMock.calls[0].url).toBe(
+      'http://example.com/custom?any=thing&deep%5Bkey%5D=v&list%5B%5D=1',
+    );
   });
 
   it('appends with & when the custom url already has a query', async () => {
@@ -71,22 +85,32 @@ describe('db.get', () => {
     expect(query.get('ja_filter[0][format]')).toBe('');
 
     db.get({ host: 'h', name: 'n', param: [] });
-    expect(queryOf(fetchMock.calls[1].url).get('ja_filter[0][column]')).toBe(null);
+    expect(queryOf(fetchMock.calls[1].url).get('ja_filter[0][column]')).toBe(
+      null,
+    );
   });
 
   it('returns a thenable resolving with (data, status, response)', async () => {
     const request = db.get({ host: 'h', name: 'n', param: [] });
     const result = new Promise((resolve) => {
-      request.then((data, status, response) => resolve({ data, status, ok: response.ok }));
+      request.then((data, status, response) =>
+        resolve({ data, status, ok: response.ok }),
+      );
     });
     fetchMock.responses[0].resolve(jsonResponse({ code: 1 }));
-    await expect(result).resolves.toEqual({ data: { code: 1 }, status: 'success', ok: true });
+    await expect(result).resolves.toEqual({
+      data: { code: 1 },
+      status: 'success',
+      ok: true,
+    });
   });
 
   it('fails with (response, status, cause) on http errors', async () => {
     const request = db.get({ host: 'h', name: 'n', param: [] });
     const result = new Promise((resolve) => {
-      request.fail((response, status, cause) => resolve({ status, ok: response && response.ok, cause }));
+      request.fail((response, status, cause) =>
+        resolve({ status, ok: response && response.ok, cause }),
+      );
     });
     fetchMock.responses[0].resolve(jsonResponse({ message: 'boom' }, 500));
     const failure = await result;
@@ -107,7 +131,9 @@ describe('db.get', () => {
   it('fails with a network error cause when fetch rejects', async () => {
     const request = db.get({ host: 'h', name: 'n', param: [] });
     const result = new Promise((resolve) => {
-      request.fail((response, status, cause) => resolve({ status, response, message: cause && cause.message }));
+      request.fail((response, status, cause) =>
+        resolve({ status, response, message: cause && cause.message }),
+      );
     });
     fetchMock.responses[0].reject(new TypeError('Failed to fetch'));
     await expect(result).resolves.toEqual({
@@ -124,7 +150,9 @@ describe('db.post', () => {
     const { url, options } = fetchMock.calls[0];
     expect(options.method).toBe('post');
     expect(url).toBe('http://localhost/js/json_adapter.php');
-    expect(options.headers['content-type']).toBe('application/json; charset=UTF-8');
+    expect(options.headers['content-type']).toBe(
+      'application/json; charset=UTF-8',
+    );
     expect(JSON.parse(options.body)).toEqual({
       ja_host: 'h',
       ja_type: 'setDBFunc',
@@ -143,10 +171,14 @@ describe('db.post', () => {
   it('does not attach queued filters and keeps the queue for later requests', async () => {
     db.filter('id', 'eq', 3);
     db.post({ host: 'h', name: 'n', param: [] });
-    expect(JSON.parse(fetchMock.calls[0].options.body).ja_filter).toBeUndefined();
+    expect(
+      JSON.parse(fetchMock.calls[0].options.body).ja_filter,
+    ).toBeUndefined();
 
     db.get({ host: 'h', name: 'n', param: [] });
-    expect(queryOf(fetchMock.calls[1].url).get('ja_filter[0][value]')).toBe('3');
+    expect(queryOf(fetchMock.calls[1].url).get('ja_filter[0][value]')).toBe(
+      '3',
+    );
   });
 
   it('json-stringifies the raw payload when a custom url is given', async () => {
@@ -213,7 +245,9 @@ describe('legacy environment compatibility', () => {
       fetchMock.responses[0].resolve(jsonResponse({ code: 1 }));
       const request = db.get({ host: 'h', name: 'n2', param: [] });
       fetchMock.responses[1].resolve(jsonResponse({ code: 2 }));
-      await expect(new Promise((resolve) => request.done((data) => resolve(data)))).resolves.toEqual({
+      await expect(
+        new Promise((resolve) => request.done((data) => resolve(data))),
+      ).resolves.toEqual({
         code: 2,
       });
     } finally {
@@ -226,6 +260,8 @@ describe('legacy environment compatibility', () => {
     document.head.innerHTML = '';
     db = await freshDb();
     db.get({ host: 'h', name: 'n', param: [] });
-    expect(fetchMock.calls[0].url.indexOf('/common/adapter/json_adapter.php?')).toBe(0);
+    expect(
+      fetchMock.calls[0].url.indexOf('/common/adapter/json_adapter.php?'),
+    ).toBe(0);
   });
 });

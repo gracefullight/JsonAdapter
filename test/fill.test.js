@@ -32,7 +32,8 @@ describe('db.fill', () => {
   });
 
   it('sets every element sharing a name', () => {
-    document.body.innerHTML = '<input name="duo" type="text"><input name="duo" type="text">';
+    document.body.innerHTML =
+      '<input name="duo" type="text"><input name="duo" type="text">';
     db.fill({ duo: 'same' });
     const duo = document.querySelectorAll('[name="duo"]');
     expect(duo[0].value).toBe('same');
@@ -65,7 +66,8 @@ describe('db.fill', () => {
 
   it('never creates elements from untrusted data', () => {
     db.fill({
-      summary: '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>',
+      summary:
+        '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>',
     });
     expect(byName('summary').children).toHaveLength(0);
     expect(window.__pwned).toBeUndefined();
@@ -75,7 +77,9 @@ describe('db.fill', () => {
     document.body.innerHTML = '<input name=\'we"ird\' type="text">';
     db.fill({ 'we"ird': 'ok' });
     expect(document.querySelector('[name="we\\"ird"]').value).toBe('ok');
-    expect(() => db.fill({ 'x" onmouseover="alert(1)': 'pwned' })).not.toThrow();
+    expect(() =>
+      db.fill({ 'x" onmouseover="alert(1)': 'pwned' }),
+    ).not.toThrow();
   });
 
   it('matches values containing quotes safely', () => {

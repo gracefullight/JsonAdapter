@@ -18,7 +18,9 @@ const filtersOf = (url) => {
     filters.push({
       column: query.get('ja_filter[' + index + '][column]'),
       sign: query.get('ja_filter[' + index + '][sign]'),
-      value: arrayValues.length ? arrayValues : query.get('ja_filter[' + index + '][value]'),
+      value: arrayValues.length
+        ? arrayValues
+        : query.get('ja_filter[' + index + '][value]'),
       format: query.get('ja_filter[' + index + '][format]'),
     });
     index += 1;
@@ -85,7 +87,9 @@ describe('db.filter', () => {
   it('keeps the queue when a request goes to a custom url', () => {
     db.filter('age', 'gt', 10);
     db.get({ any: 'thing' }, 'http://example.com/custom');
-    expect(queryOf(fetchMock.calls[0].url).get('ja_filter[0][column]')).toBe(null);
+    expect(queryOf(fetchMock.calls[0].url).get('ja_filter[0][column]')).toBe(
+      null,
+    );
     db.get({ host: 'h', name: 'n', param: [] });
     expect(filtersOf(fetchMock.calls[1].url)).toEqual([
       { column: 'age', sign: 'gt', value: '10', format: '' },

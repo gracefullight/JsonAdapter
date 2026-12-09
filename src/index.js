@@ -100,7 +100,11 @@ export function filter(col, sign, val, fmt) {
     return false;
   }
 
-  if (['btw', 'between', 'in', 'i', 'notin', 'ni'].indexOf(String(sign).toLowerCase()) !== -1) {
+  if (
+    ['btw', 'between', 'in', 'i', 'notin', 'ni'].indexOf(
+      String(sign).toLowerCase(),
+    ) !== -1
+  ) {
     if (!Array.isArray(val)) {
       dbLog('value must be array');
       return false;
@@ -313,7 +317,9 @@ export const file = {
  */
 export function fill(obj, opt, bool) {
   Object.keys(obj || {}).forEach(function (key) {
-    var elements = document.querySelectorAll('[name="' + escapeSelectorValue(key) + '"]');
+    var elements = document.querySelectorAll(
+      '[name="' + escapeSelectorValue(key) + '"]',
+    );
     if (elements.length === 0) {
       return;
     }
@@ -437,7 +443,10 @@ function request(method, params, url) {
     method: method,
     headers: {
       'content-type': 'application/json; charset=UTF-8',
-      'x-ja-callfrom': typeof document !== 'undefined' && document.location ? document.location.href : '',
+      'x-ja-callfrom':
+        typeof document !== 'undefined' && document.location
+          ? document.location.href
+          : '',
       'x-ja-calltime': String(Math.round(new Date().getTime() / 1000)),
       'cache-control': 'no-cache',
     },
@@ -568,20 +577,22 @@ function wrap(native) {
  * behave like jQuery's (no unhandled rejections).
  */
 function tap(native, onOk, onErr) {
-  native.then(
-    onOk
-      ? function (value) {
-          return onOk.apply(undefined, toArgs(value));
-        }
-      : undefined,
-    onErr
-      ? function (reason) {
-          return onErr.apply(undefined, toErrorArgs(reason));
-        }
-      : undefined,
-  ).catch(function (error) {
-    dbLog(error);
-  });
+  native
+    .then(
+      onOk
+        ? function (value) {
+            return onOk.apply(undefined, toArgs(value));
+          }
+        : undefined,
+      onErr
+        ? function (reason) {
+            return onErr.apply(undefined, toErrorArgs(reason));
+          }
+        : undefined,
+    )
+    .catch(function (error) {
+      dbLog(error);
+    });
 }
 
 /**
@@ -714,7 +725,11 @@ function addQueryPart(key, value, parts) {
     });
     return;
   }
-  parts.push(encodeURIComponent(key) + '=' + (value === null ? '' : encodeURIComponent(value)));
+  parts.push(
+    encodeURIComponent(key) +
+      '=' +
+      (value === null ? '' : encodeURIComponent(value)),
+  );
 }
 
 function setAllValues(elements, value) {

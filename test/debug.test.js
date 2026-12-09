@@ -69,6 +69,10 @@ describe('db.debug', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     db.debug(true);
     db.get({ host: 'h', name: 'n', param: [] });
-    expect(log.mock.calls.some((call) => String(call[0]).includes('JsonAdapter::get'))).toBe(true);
+    expect(
+      log.mock.calls.some((call) =>
+        String(call[0]).includes('JsonAdapter::get'),
+      ),
+    ).toBe(true);
   });
 });

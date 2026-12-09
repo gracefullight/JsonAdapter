@@ -34,27 +34,35 @@ describe('db.format.innerJoin', () => {
   });
 
   it('keeps only the selected columns', () => {
-    const out = Array.from(db.format.innerJoin(left, right, 'id', ['id', 'age']));
+    const out = Array.from(
+      db.format.innerJoin(left, right, 'id', ['id', 'age']),
+    );
     expect(out).toEqual([{ id: 1, age: 30 }, { id: 2 }, { id: 3, age: 40 }]);
   });
 
   it('excludes the selected columns when omit is set', () => {
     const out = Array.from(db.format.innerJoin(left, right, 'id', ['name'], 1));
-    expect(out).toEqual([
-      { id: 1, age: 30 },
-      { id: 2 },
-      { id: 3, age: 40 },
-    ]);
+    expect(out).toEqual([{ id: 1, age: 30 }, { id: 2 }, { id: 3, age: 40 }]);
   });
 
   it('excludes rows that do not have the join key', () => {
-    const out = Array.from(db.format.innerJoin([{ name: 'x' }, { name: 'y' }], [{ name: 'z' }], 'id'));
+    const out = Array.from(
+      db.format.innerJoin(
+        [{ name: 'x' }, { name: 'y' }],
+        [{ name: 'z' }],
+        'id',
+      ),
+    );
     expect(out).toEqual([]);
   });
 
   it('joins on falsy but present key values', () => {
     const out = Array.from(
-      db.format.innerJoin([{ id: 0, v: 'zero' }], [{ id: 0, w: 'matched' }], 'id'),
+      db.format.innerJoin(
+        [{ id: 0, v: 'zero' }],
+        [{ id: 0, w: 'matched' }],
+        'id',
+      ),
     );
     expect(out).toEqual([{ id: 0, v: 'zero', w: 'matched' }]);
   });

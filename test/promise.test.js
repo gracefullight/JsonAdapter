@@ -19,7 +19,10 @@ describe('db.promise', () => {
 
     const outcome = new Promise((resolve) => {
       db.promise.end().then(function () {
-        resolve({ ok: db.promise.result(arguments), parsed: db.promise.result(arguments, true) });
+        resolve({
+          ok: db.promise.result(arguments),
+          parsed: db.promise.result(arguments, true),
+        });
       });
     });
 
@@ -37,7 +40,10 @@ describe('db.promise', () => {
 
     const outcome = new Promise((resolve) => {
       db.promise.end().then(function () {
-        resolve({ ok: db.promise.result(arguments), parsed: db.promise.result(arguments, true) });
+        resolve({
+          ok: db.promise.result(arguments),
+          parsed: db.promise.result(arguments, true),
+        });
       });
     });
 
