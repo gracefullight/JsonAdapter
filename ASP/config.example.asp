@@ -10,6 +10,7 @@
 
 Function JaConfig()
     Dim cfg, auth, paging, filters, hosts, mainHost, mainQueries, uploads, folders, docFolder, types, imageType, docType
+    Dim connections, queries3
 
     Set cfg = Server.CreateObject("Scripting.Dictionary")
 
@@ -21,11 +22,20 @@ Function JaConfig()
     cfg.Add "log", ""
 
     ' Host used when a request carries no ja_host (1.x pages never sent it).
+    ' v2 only: v3 requests have no host field.
     cfg.Add "default_host", "main"
 
     ' Authentication hook the integrating site implements. It receives a
-    ' Dictionary with: method, is_write, server (Request.ServerVariables),
-    ' headers (Dictionary). Return True to allow the request.
+    ' Dictionary with: method, is_write (v2/v3 context), operation ("read",
+    ' "write" or "upload", v3 only), name (query name for v3 read/write, Null
+    ' for upload), server (Request.ServerVariables), headers (Dictionary).
+    '
+    ' Return value:
+    '   v2: True to allow the request; anything else refuses it.
+    '   v3: three-value convention - True = allow, False = deny (403),
+    '       Null = unauthenticated (401). A hook that raises is treated as
+    '       deny (403) and logged. Return Null when the caller has no
+    '       authenticated identity.
     '
     ' While "enabled" is False the adapter refuses every write and every
     ' upload; reads still run, unauthenticated - configure the hook if a query
@@ -48,10 +58,13 @@ Function JaConfig()
     filters.Add "max_in_values", 100
     cfg.Add "filters", filters
 
-    ' Databases and their allowlisted queries. SQL uses ? placeholders;
-    ' every value is bound through ADODB.Command Parameters, never concatenated.
-    ' A query that accepts dynamic conditions contains the {filters} marker
-    ' exactly once - filters sent to a query without the marker are refused.
+    ' ------------------------------------------------------------------
+    ' v2: databases and their allowlisted queries. SQL uses ? placeholders;
+    ' every value is bound through ADODB.Command Parameters, never
+    ' concatenated. A query that accepts dynamic conditions contains the
+    ' {filters} marker exactly once - filters sent to a query without the
+    ' marker are refused.
+    ' ------------------------------------------------------------------
     Set hosts = Server.CreateObject("Scripting.Dictionary")
 
     Set mainHost = Server.CreateObject("Scripting.Dictionary")
@@ -73,6 +86,52 @@ Function JaConfig()
     mainHost.Add "queries", mainQueries
     hosts.Add "main", mainHost
     cfg.Add "hosts", hosts
+
+    ' ------------------------------------------------------------------
+    ' v3 (JsonAdapter 3.0): selected by the X-JA-Version: 3 header.
+    ' Requests have no host: each query names its connection.
+    ' ------------------------------------------------------------------
+
+    ' Named database connections for v3 queries. A query may instead carry
+    ' "connection_string" directly.
+    Set connections = Server.CreateObject("Scripting.Dictionary")
+    connections.Add "main", "Provider=SQLOLEDB;Data Source=localhost;Initial Catalog=app;User ID=app;Password=change-me;"
+    cfg.Add "connections", connections
+
+    ' v3 query allowlist: name -> JaV3QueryDef(kind, connection, sql, params, filters).
+    '   kind     : "read" (GET) or "write" (POST JSON body)
+    '   sql      : fixed SQL with :name placeholders only
+    '   params   : allowed parameter names; each must be sent exactly once
+    '   filters  : allowed filter columns for reads; SQL needs one {filters}
+    '              marker directly after WHERE (Empty when no filters)
+    Set queries3 = Server.CreateObject("Scripting.Dictionary")
+
+    ' Read query without filters: GET ?name=getUserV3&params={"id":7}
+    queries3.Add "getUserV3", JaV3QueryDef( _
+        "read", "main", _
+        "SELECT id, name, age FROM users WHERE id = :id", _
+        Array("id"), Empty)
+
+    ' Read query with filters and paging:
+    ' GET ?name=listUsersV3&params={"status":"active"}&filter=[{"column":"age","op":"gte","value":18}]&page=1&size=20
+    queries3.Add "listUsersV3", JaV3QueryDef( _
+        "read", "main", _
+        "SELECT id, name, age, status FROM users WHERE status = :status AND {filters}", _
+        Array("status"), Array("name", "age", "created_at"))
+
+    ' Write query: POST {"name":"updateUserV3","params":{"name":"Grace","id":7}}
+    queries3.Add "updateUserV3", JaV3QueryDef( _
+        "write", "main", _
+        "UPDATE users SET name = :name WHERE id = :id", _
+        Array("name", "id"), Empty)
+
+    ' Write query that inserts and reports insertId.
+    queries3.Add "insertUserV3", JaV3QueryDef( _
+        "write", "main", _
+        "INSERT INTO users (name, age) VALUES (:name, :age)", _
+        Array("name", "age"), Empty)
+
+    cfg.Add "queries", queries3
 
     ' Uploads: the policy lives here; client claims are ignored.
     Set uploads = Server.CreateObject("Scripting.Dictionary")
@@ -112,6 +171,7 @@ Function JaConfig()
     Set JaConfig = cfg
 End Function
 
+' v2 query definition.
 Function JaQueryDef(sql, isWrite, isCustom, filterColumns)
     Dim q
     Set q = Server.CreateObject("Scripting.Dictionary")
@@ -120,6 +180,18 @@ Function JaQueryDef(sql, isWrite, isCustom, filterColumns)
     q.Add "custom", isCustom
     q.Add "filters", filterColumns
     Set JaQueryDef = q
+End Function
+
+' v3 query definition (docs/backend-contract.md B.3).
+Function JaV3QueryDef(kind, connection, sql, params, filterColumns)
+    Dim q
+    Set q = Server.CreateObject("Scripting.Dictionary")
+    q.Add "kind", kind
+    q.Add "connection", connection
+    q.Add "sql", sql
+    q.Add "params", params
+    q.Add "filters", filterColumns
+    Set JaV3QueryDef = q
 End Function
 
 ' Example auth hook. Copy into config.asp and set auth("enabled") = True when
@@ -131,7 +203,12 @@ End Function
 '
 '     ' Require a signed-in session.
 '     If IsEmpty(Session("user")) Then Exit Function
-'     If Session("user") = "" Then Exit Function
+'     If Session("user") = "" Then
+'         ' v3 distinguishes "no identity" (401) from "denied" (403):
+'         ' return Null when the request is anonymous.
+'         JaAuthAllow = Null
+'         Exit Function
+'     End If
 '
 '     ' Reads: allow any signed-in user (tighten as needed).
 '     If Not context("is_write") Then

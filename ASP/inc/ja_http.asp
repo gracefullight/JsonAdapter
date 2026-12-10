@@ -31,6 +31,15 @@ Sub JaSendJson(statusCode, body)
     Response.Write JaJsonStringify(body)
 End Sub
 
+Sub JaSendProblem(statusCode, body)
+    Response.Status = CStr(statusCode)
+    Response.ContentType = "application/problem+json; charset=utf-8"
+    Response.Charset = "utf-8"
+    Response.AddHeader "X-Content-Type-Options", "nosniff"
+    Response.AddHeader "Cache-Control", "no-store"
+    Response.Write JaJsonStringify(body)
+End Sub
+
 Function JaErrorBody(config, message, detail)
     Dim body
     Set body = Server.CreateObject("Scripting.Dictionary")
@@ -44,6 +53,43 @@ Function JaErrorBody(config, message, detail)
         End If
     End If
     Set JaErrorBody = body
+End Function
+
+Function JaProblemBody(config, statusCode, code, title, detail)
+    Dim body
+    Set body = Server.CreateObject("Scripting.Dictionary")
+    body.Add "type", "about:blank"
+    body.Add "title", CStr(title)
+    body.Add "status", CInt(statusCode)
+    body.Add "code", CStr(code)
+    If Not config Is Nothing Then
+        If config.Exists("debug") Then
+            If config("debug") = True And CStr(detail) <> "" Then
+                body.Add "detail", CStr(detail)
+            End If
+        End If
+    End If
+    Set JaProblemBody = body
+End Function
+
+Function JaRequestVersion()
+    Dim v
+    v = ""
+    If Not IsEmpty(Request.ServerVariables("HTTP_X_JA_VERSION")) Then
+        v = CStr(Request.ServerVariables("HTTP_X_JA_VERSION"))
+    End If
+    JaRequestVersion = Trim(v)
+End Function
+
+Function JaVersionIsV3(versionValue)
+    JaVersionIsV3 = (CStr(versionValue) = "3")
+End Function
+
+Function JaVersionIsBad(versionValue)
+    JaVersionIsBad = False
+    If CStr(versionValue) = "" Then Exit Function
+    If CStr(versionValue) = "3" Then Exit Function
+    JaVersionIsBad = True
 End Function
 
 Sub JaLog(config, eventName, detail)
@@ -117,6 +163,7 @@ Function JaRequestHeaders()
     JaAddHeader headers, "Content-Type", Request.ServerVariables("CONTENT_TYPE")
     JaAddHeader headers, "X-Ja-Callfrom", Request.ServerVariables("HTTP_X_JA_CALLFROM")
     JaAddHeader headers, "X-Ja-Calltime", Request.ServerVariables("HTTP_X_JA_CALLTIME")
+    JaAddHeader headers, "X-JA-Version", Request.ServerVariables("HTTP_X_JA_VERSION")
     Set JaRequestHeaders = headers
 End Function
 
@@ -235,6 +282,96 @@ Function JaAuthAllowed(config, method, isWrite)
         JaAuthAllowed = False
     End If
     On Error GoTo 0
+End Function
+
+' v3 auth gate. Returns a Dictionary: { "ok": bool, "status": int, "code": str, "title": str, "detail": str }
+' Hook result convention (documented): True = allow, False = deny, Null = unauthenticated.
+' A hook that throws/raises is treated as 403 forbidden (logged).
+Function JaAuthCheckV3(config, method, operation, queryName)
+    Dim res, auth, enabled, ctx, hookResult, errDetail
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    res.Add "ok", False
+    res.Add "status", 403
+    res.Add "code", "forbidden"
+    res.Add "title", "Forbidden"
+    res.Add "detail", ""
+
+    Set auth = Nothing
+    enabled = False
+    If Not config Is Nothing Then
+        If config.Exists("auth") Then
+            Set auth = config("auth")
+            If auth.Exists("enabled") Then enabled = (auth("enabled") = True)
+        End If
+    End If
+
+    If Not enabled Then
+        If operation = "read" Then
+            res("ok") = True
+            res("status") = 200
+            res("code") = ""
+            res("title") = ""
+            res("detail") = ""
+        Else
+            JaLog config, "v3 auth missing", "no hook configured for " & CStr(operation)
+            res("detail") = "auth hook is not configured"
+        End If
+        Set JaAuthCheckV3 = res
+        Exit Function
+    End If
+
+    Set ctx = Server.CreateObject("Scripting.Dictionary")
+    ctx.Add "method", CStr(method)
+    ctx.Add "operation", CStr(operation)
+    If CStr(queryName) = "" Then
+        ctx.Add "name", Null
+    Else
+        ctx.Add "name", CStr(queryName)
+    End If
+    ctx.Add "headers", JaRequestHeaders()
+    ' v2-compatible context fields
+    ctx.Add "is_write", (operation <> "read")
+    ctx.Add "server", Request.ServerVariables
+
+    On Error Resume Next
+    JaAssign hookResult, JaAuthAllow(ctx)
+    If Err.Number <> 0 Then
+        errDetail = Err.Description
+        Err.Clear
+        On Error GoTo 0
+        JaLog config, "v3 auth hook failed", errDetail
+        res("status") = 403
+        res("code") = "forbidden"
+        res("title") = "Forbidden"
+        res("detail") = "auth hook failed: " & errDetail
+        Set JaAuthCheckV3 = res
+        Exit Function
+    End If
+    On Error GoTo 0
+
+    If IsNull(hookResult) Or IsEmpty(hookResult) Then
+        res("status") = 401
+        res("code") = "unauthenticated"
+        res("title") = "Unauthenticated"
+        res("detail") = "authentication required"
+        Set JaAuthCheckV3 = res
+        Exit Function
+    End If
+
+    If hookResult = True Then
+        res("ok") = True
+        res("status") = 200
+        res("code") = ""
+        res("title") = ""
+        res("detail") = ""
+    Else
+        res("status") = 403
+        res("code") = "forbidden"
+        res("title") = "Forbidden"
+        res("detail") = "auth denied"
+    End If
+
+    Set JaAuthCheckV3 = res
 End Function
 
 Function JaMethodIsWrite(method, jaType)

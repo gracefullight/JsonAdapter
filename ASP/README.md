@@ -16,6 +16,9 @@ This is the Classic ASP (VBScript) implementation of the JsonAdapter backend con
 | `inc/ja_request.asp` | `$.param` query-string parsing and JSON body parsing (UTF-8 via `ADODB.Stream`) |
 | `inc/ja_db.asp` / `ja_db_*.asp` | Allowlisted query execution, filter validation, parameter binding, paging |
 | `inc/ja_upload*.asp` | Multipart parsing and server-side upload policy |
+| `inc/ja_v3.asp` | v3 (3.0) request handling: version gate, read/write dispatch, problem bodies |
+| `inc/ja_v3_db.asp` | v3 engine: named parameters, canonical filter operators, strict paging |
+| `inc/ja_upload_v3.asp` | v3 upload: same safety rules, 201 body, problem-details errors |
 
 ## Setup (IIS)
 
@@ -29,6 +32,100 @@ This is the Classic ASP (VBScript) implementation of the JsonAdapter backend con
 8. Upload folders: create the configured upload directories outside the web root when possible. If an upload directory must be under the web root, disable script/execute permission on it (IIS Handler Permissions / Execute: None) and allow only static reads as needed. Grant the IIS app pool identity write access only to those upload directories.
 9. Ensure `ADODB.Stream` is available (standard on Windows/IIS). The adapter uses it for UTF-8 request body decoding and multipart/file handling.
 10. Set `debug = False` in production. Debug mode exposes internal detail in error bodies; details are otherwise logged server-side only.
+
+## Protocol v3 (JsonAdapter 3.0)
+
+The same endpoint files serve both protocols. The request header selects one:
+
+| `X-JA-Version` | Protocol |
+| --- | --- |
+| missing | v2 (Part A) - behaves exactly as before |
+| `3` | v3 (Part B) |
+| any other value | refused: `400 application/problem+json` `bad_request` |
+
+v3 requests carry no `ja_host`/`ja_type`: the server-side query definition
+decides everything. Existing v2 pages keep working unchanged.
+
+### v3 configuration
+
+v3 queries live in `cfg("queries")`, built with `JaV3QueryDef`:
+
+```asp
+Set queries3 = Server.CreateObject("Scripting.Dictionary")
+queries3.Add "listUsersV3", JaV3QueryDef( _
+    "read", "main", _
+    "SELECT id, name, age FROM users WHERE status = :status AND {filters}", _
+    Array("status"), Array("name", "age", "created_at"))
+queries3.Add "updateUserV3", JaV3QueryDef( _
+    "write", "main", _
+    "UPDATE users SET name = :name WHERE id = :id", _
+    Array("name", "id"), Empty)
+cfg.Add "queries", queries3
+```
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `read` (GET) or `write` (POST JSON body) |
+| `connection` | name in `cfg("connections")`; or put `connection_string` on the query |
+| `sql` | fixed SQL with `:name` placeholders only |
+| `params` | allowed parameter names; each must be sent, unknown names are refused |
+| `filters` | allowed filter columns (reads); the SQL needs one `{filters}` marker after `WHERE` |
+
+`cfg("connections")` maps names to ADO connection strings. `cfg("paging")`
+(`default_size`, `max_size`, `dialect`) and `cfg("filters")`
+(`max_in_values`) apply to v3 too.
+
+### v3 requests
+
+```text
+# read, no paging
+GET /common/adapter/json_adapter.asp?name=getUserV3&params=%7B%22id%22%3A7%7D
+X-JA-Version: 3
+
+# read with filters and paging
+GET /common/adapter/json_adapter.asp?name=listUsersV3&params=%7B%22status%22%3A%22active%22%7D&filter=%5B%7B%22column%22%3A%22age%22%2C%22op%22%3A%22gte%22%2C%22value%22%3A18%7D%5D&page=1&size=20
+X-JA-Version: 3
+
+# write
+POST /common/adapter/json_adapter.asp
+X-JA-Version: 3
+Content-Type: application/json; charset=utf-8
+
+{ "name": "updateUserV3", "params": { "name": "Grace", "id": 7 } }
+```
+
+Filter `op` values are the canonical `eq`, `ne`, `lt`, `lte`, `gt`, `gte`,
+`in`, `notin`, `between`, `like`. Paging happens only when `page` is present;
+`page`/`size` must be integers (`page >= 1`, `size >= 1`), `size` is clamped to
+`paging.max_size`, and a missing `size` uses `paging.default_size`.
+
+### v3 responses
+
+- Read: `{ "data": [ ... ] }`, plus `"page": { "page", "size", "total" }` when paged.
+- Write: `{ "affected": n }`, plus `"insertId"` when the database reports one.
+- Upload: HTTP `201` with `{ "file", "folder", "size", "url"? }`.
+- Errors: RFC 9457 `application/problem+json` with `type`, `title`, `status`,
+  `code` (`bad_request`, `unauthenticated`, `forbidden`, `unknown_query`,
+  `wrong_method`, `too_large`, `unsupported_type`, `server_error`) and `detail`
+  only when `debug` is on. Every response keeps `Cache-Control: no-store` and
+  `X-Content-Type-Options: nosniff`.
+
+### v3 auth hook result
+
+The auth hook (`JaAuthAllow`) returns one of three values for v3:
+
+| Return | Meaning | Response |
+| --- | --- | --- |
+| `True` | allow | the request proceeds |
+| `False` | deny | `403 forbidden` |
+| `Null` | unauthenticated | `401 unauthenticated` |
+
+A hook that raises is treated as deny (`403`, logged server-side, no detail
+unless debug is on). The hook receives `method`, `operation` (`read`, `write`,
+`upload`), `name` (query name, `Null` for upload), `headers` and `server`.
+When no hook is configured, v3 writes and uploads are refused with `403`
+(logged) and reads run, as in v2. v2 requests keep the old behavior: the hook's
+return is compared to `True`.
 
 ## Security notes
 

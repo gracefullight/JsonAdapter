@@ -294,7 +294,7 @@ Function JaParseNumber(s, idx)
         If Err.Number <> 0 Then
             Err.Clear
             JaParseNumber = CDbl(numStr)
-        ElseIf dblVal >= -2147483648# And dblVal <= 2147483647# And InStr(numStr, ".") = 0 Then
+        ElseIf dblVal >= -2147483648.0 And dblVal <= 2147483647.0 And InStr(numStr, ".") = 0 Then
             JaParseNumber = CLng(dblVal)
         Else
             JaParseNumber = dblVal

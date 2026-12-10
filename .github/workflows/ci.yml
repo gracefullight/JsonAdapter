@@ -58,28 +58,145 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Check ASP files are UTF-8 without BOM
+      - name: Check the ASP adapter
         run: |
           python3 - <<'PY'
-          import os, sys
+          import os, re, sys
 
           root = 'ASP'
           bad = []
-          for base, _, files in os.walk(root):
-              for name in files:
-                  path = os.path.join(base, name)
-                  data = open(path, 'rb').read()
-                  if data.startswith(b'\xef\xbb\xbf'):
-                      bad.append(path + ': has UTF-8 BOM')
+          files = []
+          for base, _, names in os.walk(root):
+              for name in sorted(names):
+                  if name.endswith('.asp'):
+                      files.append(os.path.join(base, name))
+
+
+          def code_lines(text):
+              """ASP code with strings and comments removed, continuations joined."""
+              text = re.sub(r'<%@.*?%>', '', text, flags=re.S)
+              text = re.sub(r'<!--#include.*?-->', '', text, flags=re.S)
+              text = text.replace('<%', '').replace('%>', '')
+              out = []
+              pending = ''
+              for raw in text.splitlines():
+                  line = re.sub(r'"(?:[^"]|"")*"', '""', raw)
+                  quote = line.find("'")
+                  if quote != -1:
+                      line = line[:quote]
+                  line = line.strip()
+                  if not line:
                       continue
-                  try:
-                      data.decode('utf-8')
-                  except UnicodeDecodeError as e:
-                      bad.append(path + ': not valid UTF-8: ' + str(e))
+                  if line.endswith('_'):
+                      pending += line[:-1] + ' '
+                      continue
+                  out.append((pending + line).strip())
+                  pending = ''
+              if pending.strip():
+                  out.append(pending.strip())
+              return out
+
+
+          def check_blocks(path, lines):
+              stack = []
+              for line in lines:
+                  words = line.lower().split()
+                  first = words[0] if words else ''
+                  two = ' '.join(words[:2])
+                  if two in ('end function', 'end sub', 'end if', 'end select',
+                             'end with', 'end property', 'end class'):
+                      if not stack:
+                          bad.append(path + ': unexpected "' + two + '"')
+                          continue
+                      opener = stack.pop()
+                      if opener != two:
+                          bad.append(path + ': "' + two + '" closes "' + opener + '"')
+                      continue
+                  if first == 'loop':
+                      if not stack or stack.pop() != 'loop':
+                          bad.append(path + ': unmatched Loop')
+                      continue
+                  if first == 'next':
+                      if not stack or stack.pop() != 'next':
+                          bad.append(path + ': unmatched Next')
+                      continue
+                  if first == 'wend':
+                      if not stack or stack.pop() != 'wend':
+                          bad.append(path + ': unmatched Wend')
+                      continue
+                  if two == 'select case':
+                      stack.append('end select')
+                  elif first in ('function', 'sub', 'class'):
+                      stack.append('end ' + first)
+                  elif two in ('property get', 'property let', 'property set'):
+                      stack.append('end property')
+                  elif first == 'if' and words[-1] == 'then':
+                      stack.append('end if')
+                  elif first == 'do':
+                      stack.append('loop')
+                  elif first == 'for':
+                      stack.append('next')
+                  elif first == 'while':
+                      stack.append('wend')
+                  elif first == 'with':
+                      stack.append('end with')
+              for opener in stack:
+                  bad.append(path + ': unclosed "' + opener + '"')
+
+
+          for path in files:
+              data = open(path, 'rb').read()
+              if data.startswith(b'\xef\xbb\xbf'):
+                  bad.append(path + ': has UTF-8 BOM')
+                  continue
+              try:
+                  text = data.decode('utf-8')
+              except UnicodeDecodeError as e:
+                  bad.append(path + ': not valid UTF-8: ' + str(e))
+                  continue
+              for inc in re.findall(r'<!--#include\s+file="([^"]+)"\s*-->', text, re.I):
+                  # config.asp is the private, uncommitted deployment file.
+                  if os.path.basename(inc) == 'config.asp':
+                      continue
+                  target = os.path.normpath(os.path.join(os.path.dirname(path), inc))
+                  if not os.path.isfile(target):
+                      bad.append(path + ': include not found: ' + inc)
+              check_blocks(path, code_lines(text))
+
+
+          def read_text(path):
+              with open(path, encoding='utf-8') as fh:
+                  return fh.read().replace('\r\n', '\n')
+
+
+          # v3 problem codes and their HTTP status must match the published contract.
+          contract = read_text('docs/backend-contract.md')
+          status_for = {}
+          for status, code in re.findall(r'^\|\s*(\d{3})\s*\|\s*`([a-z_]+)`\s*\|', contract, re.M):
+              status_for[code] = status
+
+          openapi = read_text('docs/openapi-v3.yaml')
+          m = re.search(r'V3ProblemDetails:.*?code:\n          type: string\n          enum:\n((?:            - \w+\n)+)', openapi, re.S)
+          if m:
+              known_codes = set(re.findall(r'-\s*(\w+)', m.group(1)))
+          else:
+              bad.append('docs/openapi-v3.yaml: V3ProblemDetails code enum not found')
+              known_codes = set(status_for)
+
+          problem_re = re.compile(
+              r'Ja(?:ProblemBody\([^,]+|V3Result\s+[^,]+,\s*[^,]+),\s*(\d{3}),\s*"([a-z_]+)"')
+          for path in files:
+              text = read_text(path)
+              for status, code in problem_re.findall(text):
+                  if code not in known_codes:
+                      bad.append(path + ': problem code not in the contract: ' + code)
+                  elif code in status_for and status_for[code] != status:
+                      bad.append(path + ': ' + code + ' must use status ' + status_for[code] + ', not ' + status)
+
           if bad:
               print('\n'.join(bad))
               sys.exit(1)
-          print('ASP files are UTF-8 without BOM')
+          print('ASP checks passed: UTF-8 without BOM, includes resolve, VBScript blocks balance, v3 problem codes match the contract')
           PY
 
   java:

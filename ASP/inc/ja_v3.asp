@@ -1,0 +1,187 @@
+<%
+' v3 (JsonAdapter 3.0) request handling for the Classic ASP adapter.
+' Contract: docs/backend-contract.md Part B and docs/openapi-v3.yaml.
+'
+' Version selection (B.1):
+'   X-JA-Version missing  -> v2, handled by the existing code path unchanged.
+'   X-JA-Version: 3       -> v3, this file.
+'   any other present value -> 400 bad_request (JaVersionProblem).
+'
+' The auth hook result convention (B.8) is documented in README.md and in
+' JaAuthCheckV3 (inc/ja_http.asp): True = allow, False = deny, Null = unauthenticated.
+
+' Version gate for both endpoints. Returns Nothing when the request may proceed
+' (v2 or v3), or a problem Dictionary (400 bad_request) the endpoint sends.
+Function JaVersionProblem(config)
+    Dim version
+    Set JaVersionProblem = Nothing
+    version = JaRequestVersion()
+    If JaVersionIsBad(version) Then
+        Set JaVersionProblem = JaProblemBody(config, 400, "bad_request", "Bad request", "unsupported X-JA-Version: " & version)
+    End If
+End Function
+
+' True when the request selected v3 with X-JA-Version: 3.
+Function JaIsV3Request()
+    JaIsV3Request = JaVersionIsV3(JaRequestVersion())
+End Function
+
+' Entry point for a v3 query request (json_adapter.asp).
+' Returns Dictionary { "status": int, "body": Dictionary }.
+Function JaHandleQueryV3(config, method)
+    Dim result, body, paramsObj, filterObj, payload, rawBody, m
+    On Error Resume Next
+
+    Set result = Server.CreateObject("Scripting.Dictionary")
+    m = UCase(CStr(method))
+
+    ' B.7: unsupported HTTP methods for the endpoint.
+    If Not (m = "GET" Or m = "POST") Then
+        JaV3Result config, result, 405, "wrong_method", "Wrong method", "method " & m
+        Set JaHandleQueryV3 = result
+        Exit Function
+    End If
+
+    If m = "GET" Then
+        If CStr(Request.QueryString("name")) = "" Then
+            JaV3Result config, result, 400, "bad_request", "Bad request", "name is required"
+            Set JaHandleQueryV3 = result
+            Exit Function
+        End If
+        Set paramsObj = JaV3ParseQueryParams(CStr(Request.QueryString("params")), filterObj)
+        If paramsObj Is Nothing Then
+            JaV3Result config, result, 400, "bad_request", "Bad request", "params/filter must be JSON"
+            Set JaHandleQueryV3 = result
+            Exit Function
+        End If
+        Set body = JaV3RunRead(config, CStr(Request.QueryString("name")), paramsObj, filterObj, _
+            CStr(Request.QueryString("page")), CStr(Request.QueryString("size")))
+    Else
+        ' POST write: a JSON content type is required (B.2.2).
+        If Not JaV3IsJsonContentType(Request.ServerVariables("CONTENT_TYPE")) Then
+            JaV3Result config, result, 415, "unsupported_type", "Unsupported media type", "write body must be application/json"
+            Set JaHandleQueryV3 = result
+            Exit Function
+        End If
+        rawBody = JaReadRequestBodyUtf8()
+        Set payload = JaV3ParseWriteBody(rawBody)
+        If payload Is Nothing Then
+            JaV3Result config, result, 400, "bad_request", "Bad request", "write body must be a JSON object {name, params}"
+            Set JaHandleQueryV3 = result
+            Exit Function
+        End If
+        If CStr(JaDictGet(payload, "name", "")) = "" Then
+            JaV3Result config, result, 400, "bad_request", "Bad request", "name is required"
+            Set JaHandleQueryV3 = result
+            Exit Function
+        End If
+        Set body = JaV3RunWrite(config, CStr(JaDictGet(payload, "name", "")), JaDictGet(payload, "params", Nothing))
+    End If
+
+    ' A problem Dictionary carries "status"; a success body does not.
+    If Not IsObject(body) Then
+        JaV3Result config, result, 500, "server_error", "Server error", "no result"
+    ElseIf body Is Nothing Then
+        JaV3Result config, result, 500, "server_error", "Server error", "no result"
+    ElseIf body.Exists("status") Then
+        result.Add "status", body("status")
+        result.Add "body", body
+    Else
+        result.Add "status", 200
+        result.Add "body", body
+    End If
+
+    If Err.Number <> 0 Then
+        Dim errDetail
+        errDetail = Err.Description
+        Err.Clear
+        JaLog config, "v3 unhandled exception", errDetail
+        JaV3Result config, result, 500, "server_error", "Server error", errDetail
+    End If
+    On Error GoTo 0
+
+    Set JaHandleQueryV3 = result
+End Function
+
+' Fills result with { status, body } where body is a problem body.
+Sub JaV3Result(ByVal config, ByRef result, ByVal statusCode, ByVal code, ByVal title, ByVal detail)
+    result.RemoveAll
+    result.Add "status", CInt(statusCode)
+    result.Add "body", JaProblemBody(config, statusCode, code, title, detail)
+End Sub
+
+' Parses the GET params and filter query values. params must be a JSON object.
+' filter (optional) must be a JSON array. Returns the params Dictionary, or
+' Nothing on malformed JSON. filterOut receives the filter array (Empty when
+' absent).
+Function JaV3ParseQueryParams(paramsText, ByRef filterOut)
+    Dim parsed, parsedFilter, filterText
+    filterOut = Empty
+    Set JaV3ParseQueryParams = Nothing
+
+    If Trim(paramsText) = "" Then
+        Set JaV3ParseQueryParams = Server.CreateObject("Scripting.Dictionary")
+    Else
+        On Error Resume Next
+        JaAssign parsed, JaJsonParse(paramsText)
+        If Err.Number <> 0 Then
+            Err.Clear
+            On Error GoTo 0
+            Exit Function
+        End If
+        On Error GoTo 0
+        If Not JaIsDict(parsed) Then Exit Function
+    End If
+
+    filterText = CStr(Request.QueryString("filter"))
+    If Trim(filterText) <> "" Then
+        On Error Resume Next
+        JaAssign parsedFilter, JaJsonParse(filterText)
+        If Err.Number <> 0 Then
+            Err.Clear
+            On Error GoTo 0
+            Set JaV3ParseQueryParams = Nothing
+            Exit Function
+        End If
+        On Error GoTo 0
+        If Not IsArray(parsedFilter) Then
+            Set JaV3ParseQueryParams = Nothing
+            Exit Function
+        End If
+        filterOut = parsedFilter
+    End If
+
+    If Trim(paramsText) <> "" Then
+        Set JaV3ParseQueryParams = parsed
+    End If
+End Function
+
+' Parses a v3 write body { "name": str, "params": object? }. Returns the payload
+' Dictionary or Nothing when the body is not a JSON object.
+Function JaV3ParseWriteBody(rawText)
+    Dim parsed
+    Set JaV3ParseWriteBody = Nothing
+    If Trim(rawText) = "" Then Exit Function
+    On Error Resume Next
+    JaAssign parsed, JaJsonParse(rawText)
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+    If Not JaIsDict(parsed) Then Exit Function
+    Set JaV3ParseWriteBody = parsed
+End Function
+
+Function JaV3IsJsonContentType(contentType)
+    Dim base
+    JaV3IsJsonContentType = False
+    base = LCase(Trim(Split(CStr(contentType) & ";", ";")(0)))
+    If base = "application/json" Or base = "text/json" Then
+        JaV3IsJsonContentType = True
+    ElseIf Right(base, 5) = "+json" And Left(base, 12) = "application/" Then
+        JaV3IsJsonContentType = True
+    End If
+End Function
+%>
