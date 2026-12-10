@@ -24,7 +24,9 @@ return [
     // Authentication hook the integrating site implements. It receives
     // array{method: string, is_write: bool, server: array, headers: array}
     // and returns true to allow the request. While this is null the adapter
-    // refuses every write and every upload; reads still run.
+    // refuses every write and every upload; reads still run, unauthenticated
+    // — configure the hook when a query must not be exposed to anonymous
+    // users. When set, the hook also guards reads.
     'auth' => [
         'hook' => null,
         // 'hook' => function (array $context): bool {

@@ -26,7 +26,8 @@ runtime dependency.
    query allowlist. `config.php` is git-ignored; never commit credentials.
 3. Point `auth.hook` at your session and same-origin/token check. While it
    is `null`, the adapter refuses every write (`setDBFunc`) and every
-   upload; reads still run.
+   upload; reads still run, unauthenticated — configure the hook if a query
+   must not be exposed to anonymous users.
 4. Make sure PHP can write to the configured upload directories, and that
    they live outside the web root (or have script execution disabled).
 5. php.ini expectations: the `pdo_*` extension for your database plus

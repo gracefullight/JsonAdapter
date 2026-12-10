@@ -203,9 +203,12 @@ from `SELECT COUNT(*)` over the same filtered statement.
   `array{method: string, is_write: bool, server: array, headers: array}` and
   expects `true` to allow the request.
 * The adapter MUST refuse every write — `setDBFunc` on POST/PUT/DELETE, and
-  every upload — while the hook is not configured.
-* When the hook is configured it is called for every query request and every
-  upload; a `false` return refuses the request.
+  every upload — while the hook is not configured. Reads, however, run
+  without the auth hook: while no hook is configured, anyone who can reach
+  the endpoint can run every allowlisted read query anonymously. A site that
+  must not expose a query to anonymous users MUST configure the hook.
+* When the hook is configured it is called for every query request — reads
+  included — and every upload; a `false` return refuses the request.
 * CSRF guidance for the hook: enforce same-origin on writes by comparing the
   exact origin against a configured allowlist. Take the `Origin` header, or
   else the scheme + host + port parsed from `Referer` with `parse_url`, and
