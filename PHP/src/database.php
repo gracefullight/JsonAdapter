@@ -123,7 +123,7 @@ function ja_run_query_request(array $config, string $method, array $payload): ar
         return [200, ['code' => 1, 'data' => $data]];
     }
 
-    if ($method !== 'GET' || empty($payload['ja_paging'])) {
+    if ($method !== 'GET' || !ja_paging_requested($payload['ja_paging'] ?? null)) {
         $statement = ja_prepare($pdo, str_replace('{filters}', $fragment, $sql), $bindings);
         $statement->execute($bindings);
         return [200, ['code' => 1, 'data' => $statement->fetchAll(PDO::FETCH_ASSOC)]];
@@ -346,6 +346,33 @@ function ja_prepare(PDO $pdo, string $sql, array $bindings): PDOStatement
         );
     }
     return $pdo->prepare($sql);
+}
+
+/**
+ * Decides whether ja_paging requests paged results. On GET every scalar is
+ * a query-string string: the client serializes paging: false as
+ * ja_paging=false, so the literal string "false" must not be treated as
+ * truthy. An array/object is the {page,size} request (ja_paging[page]/
+ * ja_paging[size] on GET); real booleans pass through; "true"/"1" enable
+ * paging while "false", "0", "" and null disable it. String comparison is
+ * case-insensitive.
+ */
+function ja_paging_requested(mixed $value): bool
+{
+    if (is_array($value) || is_object($value)) {
+        return true;
+    }
+    if (is_bool($value)) {
+        return $value;
+    }
+    if ($value === null) {
+        return false;
+    }
+    if (is_string($value)) {
+        $normalized = strtolower($value);
+        return $normalized === 'true' || $normalized === '1';
+    }
+    return (bool) $value;
 }
 
 /**
