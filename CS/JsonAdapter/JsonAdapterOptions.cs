@@ -29,6 +29,9 @@ public sealed class JsonAdapterOptions
     /// <summary>Databases and their allowlisted queries, keyed by the ja_host name.</summary>
     public Dictionary<string, JsonAdapterHostOptions> Hosts { get; set; } = new(StringComparer.Ordinal);
 
+    /// <summary>Protocol v3 (JsonAdapter 3.0): connections and the v3 query allowlist, selected by the X-JA-Version: 3 header.</summary>
+    public JsonAdapterV3Options V3 { get; set; } = new();
+
     public JsonAdapterUploadsOptions Uploads { get; set; } = new();
 }
 
@@ -86,6 +89,53 @@ public sealed class JsonAdapterQueryOptions
     public List<string>? Filters { get; set; }
 }
 
+/// <summary>
+/// Protocol v3 configuration (contract B.3): the connections v3 queries may
+/// use and the v3 query allowlist. The client never names a connection — each
+/// query declares its own — and there is no custom/raw mode in v3.
+/// </summary>
+public sealed class JsonAdapterV3Options
+{
+    /// <summary>Databases keyed by connection name; a v3 query references one of these names.</summary>
+    public Dictionary<string, JsonAdapterConnectionOptions> Connections { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>The v3 query allowlist, keyed by the query name the client sends.</summary>
+    public Dictionary<string, JsonAdapterV3QueryOptions> Queries { get; set; } = new(StringComparer.Ordinal);
+}
+
+/// <summary>One v3 database connection.</summary>
+public sealed class JsonAdapterConnectionOptions
+{
+    /// <summary>The DbProviderFactories invariant name, e.g. Microsoft.Data.Sqlite.</summary>
+    public string Provider { get; set; } = "";
+
+    public string ConnectionString { get; set; } = "";
+}
+
+/// <summary>
+/// One v3 query. Kind decides the operation — read runs on GET, write on
+/// POST; a mismatch is refused with 405. SQL carries only named :name
+/// placeholders, and a read that accepts dynamic conditions contains the
+/// {filters} marker exactly once, directly after WHERE.
+/// </summary>
+public sealed class JsonAdapterV3QueryOptions
+{
+    /// <summary>read or write.</summary>
+    public string Kind { get; set; } = "";
+
+    /// <summary>The connection (a V3.Connections name) this query runs on.</summary>
+    public string Connection { get; set; } = "";
+
+    /// <summary>Fixed SQL with named :name placeholders; values are bound, never concatenated.</summary>
+    public string Sql { get; set; } = "";
+
+    /// <summary>The parameter names the query accepts. A request value outside this list, or a declared name the request omits, is refused with 400.</summary>
+    public List<string>? Params { get; set; }
+
+    /// <summary>Columns read filters may use; null or empty refuses every filter.</summary>
+    public List<string>? Filters { get; set; }
+}
+
 /// <summary>The upload policy; client claims are ignored.</summary>
 public sealed class JsonAdapterUploadsOptions
 {
@@ -124,8 +174,15 @@ public sealed class JsonAdapterUploadTypeOptions
 /// An expected refusal: the client message answers the request as the
 /// contract error body, the detail goes to the server log only. Refusals
 /// answer 200; only configuration failures and unhandled errors use 405/500.
+/// Refusals thrown on the v3 paths also carry the problem code and status of
+/// contract B.7; the v2 paths leave them unset and keep the v2 body.
 /// </summary>
-public sealed class JaError(string clientMessage, string logDetail = "", int status = 200)
+public sealed class JaError(
+    string clientMessage,
+    string logDetail = "",
+    int status = 200,
+    string? problemCode = null,
+    int? problemStatus = null)
     : Exception(logDetail.Length > 0 ? logDetail : clientMessage)
 {
     public string ClientMessage { get; } = clientMessage;
@@ -133,4 +190,10 @@ public sealed class JaError(string clientMessage, string logDetail = "", int sta
     public string LogDetail { get; } = logDetail;
 
     public int Status { get; } = status;
+
+    /// <summary>The v3 problem code, e.g. "bad_request"; null keeps the refusal v2-shaped.</summary>
+    public string? ProblemCode { get; } = problemCode;
+
+    /// <summary>The v3 HTTP status; defaults to Status when unset.</summary>
+    public int? ProblemStatus { get; } = problemStatus;
 }

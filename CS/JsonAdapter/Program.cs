@@ -26,6 +26,23 @@ app.Map("/json_adapter", async (
     var auth = http.RequestServices.GetService<IJsonAdapterAuth>();
     var method = http.Request.Method.ToUpperInvariant();
     var ip = http.Connection.RemoteIpAddress?.ToString();
+
+    // Protocol selection: no X-JA-Version is the v2 behavior, byte for byte;
+    // "3" selects the v3 engine; anything else is a 400 problem.
+    var version = http.Request.Headers["X-JA-Version"].ToString();
+    if (version == "3")
+    {
+        var v3 = new QueryEngineV3(config, auth, jaLog);
+        await (await v3.HandleAsync(http, method, cancellationToken)).WriteAsync(http, cancellationToken);
+        return;
+    }
+    if (version.Length > 0)
+    {
+        jaLog.Event(config, ip, "refused: unsupported X-JA-Version", version);
+        await JaProblem.WriteAsync(http, 400, JaProblem.Body(400, "bad_request", $"X-JA-Version {version}", config.Debug), cancellationToken);
+        return;
+    }
+
     try
     {
         var payload = method == "GET"
@@ -55,7 +72,23 @@ app.Map("/upload", async (
     CancellationToken cancellationToken) =>
 {
     var auth = http.RequestServices.GetService<IJsonAdapterAuth>();
-    var handler = new UploadHandler(options.CurrentValue, auth, jaLog);
+    var config = options.CurrentValue;
+    var handler = new UploadHandler(config, auth, jaLog);
+    var ip = http.Connection.RemoteIpAddress?.ToString();
+
+    var version = http.Request.Headers["X-JA-Version"].ToString();
+    if (version == "3")
+    {
+        await (await handler.HandleV3Async(http, cancellationToken)).WriteAsync(http, cancellationToken);
+        return;
+    }
+    if (version.Length > 0)
+    {
+        jaLog.Event(config, ip, "refused: unsupported X-JA-Version", version);
+        await JaProblem.WriteAsync(http, 400, JaProblem.Body(400, "bad_request", $"X-JA-Version {version}", config.Debug), cancellationToken);
+        return;
+    }
+
     var (status, body) = await handler.HandleAsync(http, cancellationToken);
     await JaResponse.WriteAsync(http, status, body, cancellationToken);
 });

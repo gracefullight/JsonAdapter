@@ -105,6 +105,28 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
             ["JsonAdapter:Hosts:main:Queries:customReport:Sql"] = "SELECT name FROM users WHERE age > ?",
             ["JsonAdapter:Hosts:main:Queries:customReport:Custom"] = "true",
             ["JsonAdapter:Hosts:main:Queries:customReport:Filters:0"] = "age",
+            ["JsonAdapter:V3:Connections:main:Provider"] = "Microsoft.Data.Sqlite",
+            ["JsonAdapter:V3:Connections:main:ConnectionString"] = "Data Source=" + dbFile + ";Pooling=False",
+            ["JsonAdapter:V3:Queries:v3GetUser:Kind"] = "read",
+            ["JsonAdapter:V3:Queries:v3GetUser:Connection"] = "main",
+            ["JsonAdapter:V3:Queries:v3GetUser:Sql"] = "SELECT id, name, age FROM users WHERE id = :id",
+            ["JsonAdapter:V3:Queries:v3GetUser:Params:0"] = "id",
+            ["JsonAdapter:V3:Queries:v3ListUsers:Kind"] = "read",
+            ["JsonAdapter:V3:Queries:v3ListUsers:Connection"] = "main",
+            ["JsonAdapter:V3:Queries:v3ListUsers:Sql"] = "SELECT id, name, age FROM users WHERE {filters} ORDER BY id",
+            ["JsonAdapter:V3:Queries:v3ListUsers:Filters:0"] = "id",
+            ["JsonAdapter:V3:Queries:v3ListUsers:Filters:1"] = "name",
+            ["JsonAdapter:V3:Queries:v3ListUsers:Filters:2"] = "age",
+            ["JsonAdapter:V3:Queries:v3InsertUser:Kind"] = "write",
+            ["JsonAdapter:V3:Queries:v3InsertUser:Connection"] = "main",
+            ["JsonAdapter:V3:Queries:v3InsertUser:Sql"] = "INSERT INTO users (name, age) VALUES (:name, :age)",
+            ["JsonAdapter:V3:Queries:v3InsertUser:Params:0"] = "name",
+            ["JsonAdapter:V3:Queries:v3InsertUser:Params:1"] = "age",
+            ["JsonAdapter:V3:Queries:v3UpdateUser:Kind"] = "write",
+            ["JsonAdapter:V3:Queries:v3UpdateUser:Connection"] = "main",
+            ["JsonAdapter:V3:Queries:v3UpdateUser:Sql"] = "UPDATE users SET age = :age WHERE id = :id",
+            ["JsonAdapter:V3:Queries:v3UpdateUser:Params:0"] = "age",
+            ["JsonAdapter:V3:Queries:v3UpdateUser:Params:1"] = "id",
         };
         if (uploadDir is not null)
         {
@@ -214,5 +236,10 @@ public sealed class UploadHarness : IDisposable
     public Task<(int Status, JsonObject Body)> UploadAsync(string? fileName, byte[]? content, params (string Key, string Value)[] fields)
     {
         return TestHttp.PostUploadAsync(Client, fileName, content, fields);
+    }
+
+    public Task<(int Status, JsonObject Body)> UploadV3Async(string? fileName, byte[]? content, params (string Key, string Value)[] fields)
+    {
+        return TestHttp.PostUploadAsync(Client, fileName, content, "3", fields);
     }
 }

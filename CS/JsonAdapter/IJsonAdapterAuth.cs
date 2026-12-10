@@ -1,15 +1,44 @@
 namespace JsonAdapter;
 
 /// <summary>
+/// The three v3 auth-hook outcomes of contract B.8; the .NET form is this
+/// enum (the contract equally allows a nullable boolean). Allow proceeds,
+/// Deny answers 403 forbidden, Unauthenticated answers 401 unauthenticated.
+/// </summary>
+public enum JsonAdapterAuthResult
+{
+    /// <summary>The request proceeds.</summary>
+    Allow,
+
+    /// <summary>The request is refused with 403 forbidden.</summary>
+    Deny,
+
+    /// <summary>The request is refused with 401 unauthenticated.</summary>
+    Unauthenticated,
+}
+
+/// <summary>
 /// The authentication hook the integrating site implements (session check,
 /// same-origin or token check). It runs for every query request — reads
-/// included — and every upload, and returns true to allow the request.
-/// While no implementation is registered the adapter refuses every write
-/// and every upload; reads still run, unauthenticated.
+/// included — and every upload. The v2 contract returns true to allow the
+/// request; v3 requests (X-JA-Version: 3) call AuthorizeV3Async, whose
+/// three-value result decides between running, 403 and 401. While no
+/// implementation is registered the adapter refuses every write and every
+/// upload; reads still run, unauthenticated.
 /// </summary>
 public interface IJsonAdapterAuth
 {
     Task<bool> AuthorizeAsync(JsonAdapterAuthContext context, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The v3 hook: Allow lets the request proceed, Deny refuses it with 403
+    /// forbidden, Unauthenticated refuses it with 401 unauthenticated. The
+    /// default maps the v2 boolean result — true is Allow, false is Deny (a
+    /// boolean cannot say "no identity"); implementations that separate 401
+    /// from 403 override this method. A throwing hook is a 403 either way.
+    /// </summary>
+    async Task<JsonAdapterAuthResult> AuthorizeV3Async(JsonAdapterAuthContext context, CancellationToken cancellationToken = default)
+        => await AuthorizeAsync(context, cancellationToken) ? JsonAdapterAuthResult.Allow : JsonAdapterAuthResult.Deny;
 }
 
 /// <summary>
@@ -21,8 +50,14 @@ public sealed class JsonAdapterAuthContext
 {
     public required string Method { get; init; }
 
-    /// <summary>True for setDBFunc on POST/PUT/DELETE and for every upload.</summary>
+    /// <summary>True for setDBFunc on POST/PUT/DELETE, for a v3 write query and for every upload.</summary>
     public required bool IsWrite { get; init; }
 
     public required HttpContext Http { get; init; }
+
+    /// <summary>v3 only: read, write or upload; null on v2 calls, whose hook contract is unchanged.</summary>
+    public string? Operation { get; init; }
+
+    /// <summary>v3 only: the query name for read and write; null for uploads and v2 calls.</summary>
+    public string? Name { get; init; }
 }

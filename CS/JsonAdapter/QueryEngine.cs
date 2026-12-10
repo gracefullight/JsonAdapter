@@ -130,7 +130,7 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
         var (fragment, filterValues) = BuildFilters(queryDef, filters, Math.Max(1, config.Filters.MaxInValues));
         var bindings = MergeBindings(sql, NormalizeParams(Field(payload, "ja_param")), filterValues);
 
-        await using var connection = OpenDatabase(host);
+        await using var connection = JaDatabase.OpenConnection(host.Provider, host.ConnectionString);
 
         if (isWrite)
         {
@@ -360,43 +360,6 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
         return merged;
     }
 
-    private static DbConnection OpenDatabase(JsonAdapterHostOptions host)
-    {
-        if (string.IsNullOrEmpty(host.Provider))
-        {
-            throw new JaError("server error", "host provider is missing", 500);
-        }
-        if (string.IsNullOrEmpty(host.ConnectionString))
-        {
-            throw new JaError("server error", "host connection string is missing", 500);
-        }
-        DbProviderFactory factory;
-        try
-        {
-            factory = DbProviderFactories.GetFactory(host.Provider);
-        }
-        catch (Exception e)
-        {
-            throw new JaError("server error", $"provider {host.Provider} is not registered: {e.Message}", 500);
-        }
-        var connection = factory.CreateConnection();
-        if (connection is null)
-        {
-            throw new JaError("server error", $"provider {host.Provider} created no connection", 500);
-        }
-        connection.ConnectionString = host.ConnectionString;
-        try
-        {
-            connection.Open();
-        }
-        catch (Exception e)
-        {
-            connection.Dispose();
-            throw new JaError("server error", $"database connection failed: {e.Message}", 500);
-        }
-        return connection;
-    }
-
     /// <summary>
     /// Prepares after checking the placeholder count, so a config/client mismatch is a refusal instead of a database error.
     /// The config's ? placeholders are rewritten to named @p0… parameters: Microsoft.Data.Sqlite only binds
@@ -448,10 +411,10 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
         {
             ["affected"] = affected,
         };
-        var insertId = await TryGetInsertIdAsync(connection, cancellationToken);
+        var insertId = await JaDatabase.GetInsertIdAsync(connection, cancellationToken);
         if (insertId is not null)
         {
-            data["insert_id"] = insertId;
+            data["insert_id"] = insertId.Value.ToString(CultureInfo.InvariantCulture);
         }
         return (200, new Dictionary<string, object?> { ["code"] = 1, ["data"] = data });
     }
@@ -460,7 +423,7 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
     {
         await using var command = Prepare(connection, sql.Replace("{filters}", fragment), bindings);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var rows = await ReadRowsAsync(reader);
+        var rows = await JaDatabase.ReadRowsAsync(reader);
         return (200, new Dictionary<string, object?> { ["code"] = 1, ["data"] = rows });
     }
 
@@ -507,7 +470,7 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
         List<object?> pageBindings = [..bindings, size, offset];
         await using var pageCommand = Prepare(connection, $"SELECT * FROM ({withFilters}) AS ja_page LIMIT ? OFFSET ?", pageBindings);
         await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
-        var rows = await ReadRowsAsync(reader);
+        var rows = await JaDatabase.ReadRowsAsync(reader);
 
         return (200, new Dictionary<string, object?>
         {
@@ -537,61 +500,6 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
         double number => number == 1,
         _ => false,
     };
-
-    private static async Task<List<Dictionary<string, object?>>> ReadRowsAsync(DbDataReader reader)
-    {
-        var rows = new List<Dictionary<string, object?>>();
-        while (await reader.ReadAsync())
-        {
-            var row = new Dictionary<string, object?>(reader.FieldCount, StringComparer.Ordinal);
-            for (var i = 0; i < reader.FieldCount; i++)
-            {
-                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : reader.GetValue(i);
-            }
-            rows.Add(row);
-        }
-        return rows;
-    }
-
-    /// <summary>
-    /// DbCommand has no portable last-insert-id. The well-known driver
-    /// properties cover MySQL (LastInsertedId); Microsoft.Data.Sqlite exposes
-    /// none at all, so there the engine's own last_insert_rowid() is read on
-    /// the same connection. Providers with neither report no insert_id, as
-    /// the contract allows.
-    /// </summary>
-    private static async Task<string?> TryGetInsertIdAsync(DbConnection connection, CancellationToken cancellationToken)
-    {
-        foreach (var propertyName in (string[])["LastInsertRowId", "LastInsertedId", "LastInsertId"])
-        {
-            var property = connection.GetType().GetProperty(propertyName);
-            if (property is null || property.GetIndexParameters().Length > 0 || !typeof(IConvertible).IsAssignableFrom(property.PropertyType))
-            {
-                continue;
-            }
-            if (property.GetValue(connection) is IConvertible convertible)
-            {
-                var value = convertible.ToInt64(CultureInfo.InvariantCulture);
-                if (value != 0)
-                {
-                    return value.ToString(CultureInfo.InvariantCulture);
-                }
-            }
-        }
-        if (!connection.GetType().FullName.StartsWith("Microsoft.Data.Sqlite", StringComparison.Ordinal))
-        {
-            return null;
-        }
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT last_insert_rowid()";
-        var reported = await command.ExecuteScalarAsync(cancellationToken);
-        if (reported is null or DBNull)
-        {
-            return null;
-        }
-        var rowId = Convert.ToInt64(reported, CultureInfo.InvariantCulture);
-        return rowId == 0 ? null : rowId.ToString(CultureInfo.InvariantCulture);
-    }
 
     private static object? Field(Dictionary<string, object?> payload, string key) => payload.TryGetValue(key, out var value) ? value : null;
 

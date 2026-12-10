@@ -17,13 +17,16 @@ is used by the tests), parameterized commands only, and no other dependency.
 
 | Path | What it is |
 | --- | --- |
-| `JsonAdapter/Program.cs` | the two endpoints and service wiring |
-| `JsonAdapter/JsonAdapterOptions.cs` | the `JsonAdapter` config section |
-| `JsonAdapter/QueryEngine.cs` | allowlist, filters, paging, ADO.NET execution |
-| `JsonAdapter/UploadHandler.cs` | upload policy |
+| `JsonAdapter/Program.cs` | the two endpoints, protocol selection and service wiring |
+| `JsonAdapter/JsonAdapterOptions.cs` | the `JsonAdapter` config section (v2 and v3) |
+| `JsonAdapter/QueryEngine.cs` | v2 allowlist, filters, paging, ADO.NET execution |
+| `JsonAdapter/QueryEngineV3.cs` | protocol v3 engine (named params, canonical filters, problem details) |
+| `JsonAdapter/JaProblem.cs` | RFC 9457 problem details for v3 errors |
+| `JsonAdapter/JaDatabase.cs` | connection/insert-id/row plumbing shared by both engines |
+| `JsonAdapter/UploadHandler.cs` | upload policy (v2 and v3) |
 | `JsonAdapter/FileSignature.cs` | magic-byte content detection |
 | `JsonAdapter/ImageDimensions.cs` | header-level image dimension decoding |
-| `JsonAdapter/IJsonAdapterAuth.cs` | the auth hook interface |
+| `JsonAdapter/IJsonAdapterAuth.cs` | the auth hook interface (v2 boolean + v3 three-value result) |
 | `JsonAdapter/SameOriginAuth.cs` | example same-origin hook |
 | `JsonAdapter/appsettings.json` | documented configuration |
 | `JsonAdapter.Tests/` | xUnit suite (`WebApplicationFactory` + SQLite) |
@@ -78,6 +81,80 @@ is used by the tests), parameterized commands only, and no other dependency.
 - `Uploads.Types` — allowed extensions, content-detected MIME types,
   `MaxSize` and image dimension limits, keyed by the client `type` hint.
 
+## Protocol v3 (X-JA-Version: 3)
+
+Protocol selection is per request: a request without the `X-JA-Version`
+header behaves exactly as v2 above; `X-JA-Version: 3` selects the v3
+protocol below; any other present value is refused with `400 bad_request`.
+The v3 wire format is specified in
+[docs/backend-contract.md](../docs/backend-contract.md) Part B and
+[docs/openapi-v3.yaml](../docs/openapi-v3.yaml).
+
+```json
+"V3": {
+  "Connections": {
+    "main": {
+      "Provider": "Microsoft.Data.Sqlite",
+      "ConnectionString": "Data Source=json_adapter.db"
+    }
+  },
+  "Queries": {
+    "getUser": {
+      "Kind": "read",
+      "Connection": "main",
+      "Sql": "SELECT id, name, age FROM users WHERE id = :id",
+      "Params": ["id"]
+    },
+    "listUsers": {
+      "Kind": "read",
+      "Connection": "main",
+      "Sql": "SELECT id, name, age FROM users WHERE {filters} ORDER BY id",
+      "Filters": ["id", "name", "age"]
+    },
+    "insertUser": {
+      "Kind": "write",
+      "Connection": "main",
+      "Sql": "INSERT INTO users (name, age) VALUES (:name, :age)",
+      "Params": ["name", "age"]
+    }
+  }
+}
+```
+
+- `V3.Connections` — databases keyed by connection name. The client never
+  names a connection; each query declares the one it uses. There is no
+  `ja_host`, no `ja_type` and no custom/raw mode in v3.
+- `V3.Queries` — the v3 allowlist, keyed by the query name the client sends.
+  `Kind` decides the operation: `read` runs on GET, `write` on POST; a
+  mismatch is refused with `405 wrong_method`.
+- `Sql` carries only named `:name` placeholders (a double colon is a cast,
+  not a parameter). Values are bound by name, never concatenated; a request
+  value outside `Params`, or a declared name the request omits, is `400`.
+- A read that accepts dynamic conditions contains the `{filters}` marker
+  exactly once, directly after `WHERE` — the same marker as v2 — and lists
+  the columns under `Filters`. Filters are objects `{column, op, value}`
+  with the canonical operators `eq, ne, lt, lte, gt, gte, in, notin,
+  between, like` (strictly lowercase); filter bindings are named `:ja_f0…`,
+  so request parameter names starting with `ja_f` are reserved and refused.
+- Reads page only when `page` is present: `page`/`size` must be integers
+  (`page < 1`, `size < 1` or a non-integer is `400`), `size` above
+  `Paging.MaxSize` is clamped, a missing `size` uses `Paging.DefaultSize`,
+  and `size` without `page` is ignored. A paged read answers
+  `{ data, page: { page, size, total } }`.
+- Writes are `POST` with an `application/json` body `{ name, params }` (a
+  non-JSON content type is `415 unsupported_type`) and answer
+  `{ affected, insertId? }`.
+- Uploads with `X-JA-Version: 3` follow the same server-side rules as v2 but
+  answer `201 Created` with the bare data object
+  (`{ file, folder, size, url? }`).
+
+Every failure on a v3 request is an RFC 9457 problem details document —
+`application/problem+json; charset=utf-8` with `type`, `title`, `status` and
+a stable `code`: `bad_request`, `unauthenticated`, `forbidden`,
+`unknown_query`, `wrong_method`, `too_large`, `unsupported_type`,
+`server_error`. `detail` is added only when `Debug` is on. Every response
+carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+
 ## Auth hook
 
 ```csharp
@@ -97,6 +174,17 @@ substring check would let `https://your-site.example.evil.com` through.
 Implement `IJsonAdapterAuth` yourself for a session or token check instead;
 it runs for every query request and every upload, and returns `true` to
 allow. `x-ja-callfrom` is client-controlled and never sufficient on its own.
+
+v3 requests call `AuthorizeV3Async` instead, whose three-value result —
+`JsonAdapterAuthResult.Allow`, `Deny` or `Unauthenticated` — decides between
+running the request, `403 forbidden` and `401 unauthenticated`. The default
+implementation maps the v2 boolean (`true` → Allow, `false` → Deny); a
+boolean cannot say "no identity", so implementations that want to separate
+401 from 403 override `AuthorizeV3Async`. A throwing hook refuses with 403
+either way, and the hook context gains the v3 fields `Operation`
+(`read`/`write`/`upload`) and `Name` (the query name; null for uploads).
+While no hook is registered, v3 behaves like v2: reads run and every write
+and upload is refused with 403.
 
 ## Hosting under IIS so the client URL lines up
 
@@ -129,6 +217,9 @@ tests cover the allowlist, unknown host/name, filter column/sign refusal,
 injection attempts, custom queries being opt-in, writes refused without the
 auth hook, `ja_paging` paging and its caps, and the upload refusals
 (extension, spoofed content type, unknown folder, oversize file and image).
+The v3 suites cover the same rules on the v3 wire format — named parameters,
+canonical filters, strict paging, the three-value auth hook, problem details
+and the version selection — plus conformance against `docs/openapi-v3.yaml`.
 
 ## Notes
 
@@ -141,4 +232,10 @@ auth hook, `ja_paging` paging and its caps, and the upload refusals
   `yyyyMMdd`; unknown hints are ignored.
 - `insert_id` is read from the driver's well-known property
   (`LastInsertRowId` for SQLite, `LastInsertedId` for MySQL); providers
-  without one report no `insert_id`, as the contract allows.
+  without one report no `insert_id`, as the contract allows. v3 reports the
+  same value as `insertId` (a number, not a string) and omits it when the
+  driver has none.
+- v3 named parameters are bound as bare names (`ParameterName = "id"` for
+  `:id`) — Microsoft.Data.Sqlite, Npgsql, MySqlConnector and
+  Microsoft.Data.SqlClient all accept this; adjust `Prepare` in
+  `QueryEngineV3.cs` if a provider does not.
