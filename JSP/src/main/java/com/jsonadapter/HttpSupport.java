@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
@@ -23,6 +24,13 @@ import java.util.logging.Logger;
 public final class HttpSupport {
     private static final Logger LOG = Logger.getLogger(HttpSupport.class.getName());
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /**
+     * The largest JSON body the adapter parses. The PHP reference relies on
+     * post_max_size (8M by default) for the same protection; without a cap a
+     * request body is read into the heap before anything is validated.
+     */
+    public static final long MAX_BODY_BYTES = 16L * 1024 * 1024;
 
     private HttpSupport() {
     }
@@ -82,6 +90,31 @@ public final class HttpSupport {
         }
     }
 
+    /**
+     * Reads the request body with a hard size cap. An oversized body raises
+     * the v2 refusal shape ("bad request" at the handled-refusal status); the
+     * v3 engine translates it onto the problem table.
+     */
+    public static byte[] readBody(HttpServletRequest request, long maxBytes) throws IOException {
+        try (InputStream in = request.getInputStream()) {
+            if (in == null) {
+                return new byte[0];
+            }
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            long total = 0;
+            int read;
+            while ((read = in.read(chunk)) != -1) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new JaException("bad request", "request body exceeds " + maxBytes + " bytes");
+                }
+                buffer.write(chunk, 0, read);
+            }
+            return buffer.toByteArray();
+        }
+    }
+
     public static Map<String, Object> parseQueryPayload(HttpServletRequest request) throws IOException {
         String method = request.getMethod().toUpperCase();
         if ("GET".equals(method)) {
@@ -89,23 +122,25 @@ public final class HttpSupport {
         }
         String contentType = request.getContentType() == null ? "" : request.getContentType().toLowerCase();
         if (contentType.contains("application/json")) {
-            try (InputStream in = request.getInputStream()) {
-                if (in == null) {
-                    return new LinkedHashMap<>();
-                }
-                byte[] bytes = in.readAllBytes();
-                if (bytes.length == 0) {
-                    return new LinkedHashMap<>();
-                }
-                JsonNode node = MAPPER.readTree(bytes);
-                if (!node.isObject()) {
-                    throw new JaException("bad request", "JSON body must be an object");
-                }
-                return toPlainMap((ObjectNode) node);
+            byte[] bytes = readBody(request, MAX_BODY_BYTES);
+            if (bytes.length == 0) {
+                return new LinkedHashMap<>();
             }
+            JsonNode node;
+            try {
+                node = MAPPER.readTree(bytes);
+            } catch (JsonProcessingException e) {
+                // The PHP reference answers the handled-refusal shape, not a
+                // 500, when the write body is not valid JSON.
+                throw new JaException("bad request", "request body is not a JSON object");
+            }
+            if (!node.isObject()) {
+                throw new JaException("bad request", "JSON body must be an object");
+            }
+            return toPlainMap((ObjectNode) node);
         }
-        // Fallback for form-encoded bodies.
-        return parseQueryString(request.getReader().lines().reduce("", (a, b) -> a + b));
+        // Fallback for form-encoded bodies (capped like the JSON one).
+        return parseQueryString(new String(readBody(request, MAX_BODY_BYTES), StandardCharsets.UTF_8));
     }
 
     public static Map<String, Object> parseQueryString(String queryString) {

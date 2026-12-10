@@ -11,7 +11,11 @@ import java.io.IOException;
 import java.util.Map;
 
 @WebServlet(name = "UploadServlet", urlPatterns = {"/upload.jsp", "/upload.php", "/upload"})
-@MultipartConfig
+// The upload policy's max_size is enforced after a part is fully received, so
+// the container needs its own cap: without it, an unbounded body is spooled
+// before any check runs. 128M/256M leave headroom over every documented
+// example policy (max 20M files) while bounding disk and memory use.
+@MultipartConfig(maxFileSize = 128L * 1024 * 1024, maxRequestSize = 256L * 1024 * 1024)
 public class UploadServlet extends HttpServlet {
     private transient AdapterConfig config;
     private transient UploadHandler handler;
