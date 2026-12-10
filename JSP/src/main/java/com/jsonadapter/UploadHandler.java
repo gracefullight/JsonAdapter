@@ -157,10 +157,6 @@ public final class UploadHandler {
     }
 
     static String detectMime(Path file) throws IOException {
-        String probe = Files.probeContentType(file);
-        if (probe != null && !probe.isBlank()) {
-            return probe.toLowerCase(Locale.ROOT);
-        }
         byte[] bytes;
         try (InputStream in = Files.newInputStream(file)) {
             bytes = in.readNBytes(16);
@@ -181,8 +177,17 @@ public final class UploadHandler {
         if (bytes.length >= 5 && bytes[0] == 0x25 && bytes[1] == 0x50 && bytes[2] == 0x44 && bytes[3] == 0x46 && bytes[4] == 0x2D) {
             return "application/pdf";
         }
+
+        String probe = Files.probeContentType(file);
+        if (probe != null && !probe.isBlank()) {
+            String normalized = probe.toLowerCase(Locale.ROOT);
+            if (!"application/octet-stream".equals(normalized)) {
+                return normalized;
+            }
+        }
+
         // Plain text fallback (best effort)
-        boolean text = true;
+        boolean text = bytes.length > 0;
         for (byte b : bytes) {
             if (b == 0) {
                 text = false;

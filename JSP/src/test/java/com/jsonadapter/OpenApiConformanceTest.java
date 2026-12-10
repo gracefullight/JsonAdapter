@@ -162,9 +162,12 @@ public class OpenApiConformanceTest {
     }
 
     private void assertConformsToOperation(String path, String method, JsonNode body) {
-        String pointer = "/paths/" + escapeJsonPointer(path) + "/" + method + "/responses/200/content/application~1json/schema";
-        JsonNode schemaNode = spec.at(pointer);
-        assertFalse(schemaNode.isMissingNode(), "Missing schema at " + pointer);
+        // OpenAPI 3.1 stores path keys literally ("/json_adapter"), but JsonPointer
+        // treats "/" as a segment separator. Traverse by tokens instead of spec.at().
+        JsonNode schemaNode = spec.path("paths").path(path).path(method)
+                .path("responses").path("200")
+                .path("content").path("application/json").path("schema");
+        assertFalse(schemaNode.isMissingNode(), "Missing schema for " + method.toUpperCase() + " " + path);
         JsonNode resolved = resolveRefs(schemaNode);
         assertValid(resolved, body, method.toUpperCase() + " " + path);
     }
@@ -215,9 +218,4 @@ public class OpenApiConformanceTest {
         return node;
     }
 
-    private static String escapeJsonPointer(String path) {
-        // RFC 6901: ~0 = ~, ~1 = /
-        String token = path.startsWith("/") ? path.substring(1) : path;
-        return token.replace("~", "~0").replace("/", "~1");
-    }
 }
