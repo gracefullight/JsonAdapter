@@ -1,4 +1,4 @@
-﻿package com.jsonadapter;
+package com.jsonadapter;
 
 public class JaException extends RuntimeException {
     private final String clientMessage;

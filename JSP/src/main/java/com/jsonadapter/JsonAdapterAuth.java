@@ -1,4 +1,4 @@
-﻿package com.jsonadapter;
+package com.jsonadapter;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
