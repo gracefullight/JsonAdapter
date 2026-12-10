@@ -256,8 +256,6 @@ paths:
           $ref: "#/components/responses/V3UnsupportedType"
         "500":
           $ref: "#/components/responses/V3ServerError"
-
-
 components:
   parameters:
     XJaVersionRequired:
@@ -519,4 +517,3 @@ components:
             type: string,
             description: Public URL when the adapter can produce one.,
           }
-
