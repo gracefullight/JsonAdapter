@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        php-version: ['8.2', '8.4']
+        php-version: ["8.2", "8.4"]
     steps:
       - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2

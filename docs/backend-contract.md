@@ -155,9 +155,10 @@ adapter MUST refuse the request:
 
    Any other sign is an error.
 3. Every value satisfies the shape above, and array elements are scalars.
-4. The query's SQL contains a `{filters}` marker exactly once. The marker is
-   replaced with the conditions joined by ` AND ` (or `1 = 1` when there are
-   no filters). A filter sent to a query without the marker MUST be refused —
+4. The query's SQL contains a `{filters}` marker exactly once, written
+   directly after `WHERE` (e.g. `… WHERE {filters}`): the adapter replaces it
+   with the conditions joined by ` AND `, or with `1 = 1` when there are no
+   filters. A filter sent to a query without the marker MUST be refused —
    a silently dropped condition can turn a targeted `UPDATE`/`DELETE` into a
    full-table write. Placeholders on both sides of the marker keep their
    textual order: bind left-side parameters, then filter values, then

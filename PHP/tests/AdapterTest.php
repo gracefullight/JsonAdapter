@@ -56,7 +56,7 @@ final class AdapterTest extends TestCase
                             'filters' => ['id', 'name', 'age'],
                         ],
                         'listUsers' => [
-                            'sql' => 'SELECT id, name, age FROM users WHERE 1 = 1 {filters}',
+                            'sql' => 'SELECT id, name, age FROM users WHERE {filters}',
                             'filters' => ['id', 'name', 'age', 'created_at'],
                         ],
                         'insertUser' => [
@@ -64,12 +64,12 @@ final class AdapterTest extends TestCase
                             'write' => true,
                         ],
                         'updateUser' => [
-                            'sql' => 'UPDATE users SET name = ? WHERE 1 = 1 {filters}',
+                            'sql' => 'UPDATE users SET name = ? WHERE {filters}',
                             'write' => true,
                             'filters' => ['id', 'name'],
                         ],
                         'deleteUser' => [
-                            'sql' => 'DELETE FROM users WHERE 1 = 1 {filters}',
+                            'sql' => 'DELETE FROM users WHERE {filters}',
                             'write' => true,
                             'filters' => ['id'],
                         ],
@@ -448,7 +448,8 @@ final class AdapterTest extends TestCase
 
     public function testFiltersAreRefusedWithoutAMarker(): void
     {
-        [$status, $body] = $this->query('PUT', [
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = ja_handle_query($config, 'PUT', [
             'ja_type' => 'setDBFunc',
             'ja_name' => 'insertUser',
             'ja_param' => ['eve', 1],

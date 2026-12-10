@@ -43,8 +43,9 @@ runtime dependency.
   queries, optional `custom: true` to opt into `getDBCust`, and `filters`
   listing the columns dynamic conditions may use.
 - A query that accepts dynamic conditions contains the `{filters}` marker
-  exactly once; the adapter replaces it with the validated conditions.
-  Filters sent to a query without the marker are refused.
+  exactly once, directly after `WHERE`; the adapter replaces it with the
+  validated conditions, or with `1 = 1` when there are none. Filters sent to
+  a query without the marker are refused.
 - `paging` — `default_size` and `max_size` for reads (`ja_page`/`ja_size`
   are capped).
 - `uploads.folders` — the client folder name mapped to a server directory

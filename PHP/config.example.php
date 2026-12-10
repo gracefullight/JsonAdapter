@@ -72,7 +72,7 @@ return [
                 ],
                 // read with dynamic conditions
                 'searchUsers' => [
-                    'sql' => 'SELECT id, name, age FROM users WHERE 1 = 1 {filters}',
+                    'sql' => 'SELECT id, name, age FROM users WHERE {filters}',
                     'filters' => ['name', 'age', 'created_at'],
                 ],
                 // write (setDBFunc on POST/PUT/DELETE)
@@ -81,12 +81,12 @@ return [
                     'write' => true,
                 ],
                 'updateUser' => [
-                    'sql' => 'UPDATE users SET name = ? WHERE 1 = 1 {filters}',
+                    'sql' => 'UPDATE users SET name = ? WHERE {filters}',
                     'write' => true,
                     'filters' => ['id', 'name'],
                 ],
                 'deleteUser' => [
-                    'sql' => 'DELETE FROM users WHERE 1 = 1 {filters}',
+                    'sql' => 'DELETE FROM users WHERE {filters}',
                     'write' => true,
                     'filters' => ['id'],
                 ],
