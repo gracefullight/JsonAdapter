@@ -206,9 +206,15 @@ from `SELECT COUNT(*)` over the same filtered statement.
   every upload — while the hook is not configured.
 * When the hook is configured it is called for every query request and every
   upload; a `false` return refuses the request.
-* CSRF guidance for the hook: enforce same-origin on writes by checking the
-  `Origin`/`Referer` headers against the site origin, or require a per-session
-  token header the site's pages send. A custom header cannot be attached
+* CSRF guidance for the hook: enforce same-origin on writes by comparing the
+  exact origin against a configured allowlist. Take the `Origin` header, or
+  else the scheme + host + port parsed from `Referer` with `parse_url`, and
+  require strict equality with one of the allowed origins
+  (`in_array($origin, $allowedOrigins, true)`); refuse the write when neither
+  header is present. Prefix and substring checks MUST NOT be used:
+  `str_starts_with($origin, 'https://your-site.example')` is bypassed by
+  `https://your-site.example.evil.com`. Alternatively require a per-session
+  token header the site's pages send — a custom header cannot be attached
   cross-origin without a CORS preflight, which makes its presence itself
   evidence of same-origin or CORS-approved code. `x-ja-callfrom` is
   client-controlled and MUST NOT be trusted alone.

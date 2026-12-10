@@ -68,18 +68,30 @@ runtime dependency.
         if (!$context['is_write']) {
             return true;
         }
-        $origin = $context['headers']['Origin']
-            ?? $context['headers']['Referer']
-            ?? '';
-        return str_starts_with($origin, 'https://your-site.example');
+        // Writes must come from this site. Compare the exact origin
+        // (scheme + host + port), never a prefix: a prefix check would
+        // let https://your-site.example.evil.com through.
+        $allowedOrigins = ['https://your-site.example'];
+        $origin = $context['headers']['Origin'] ?? '';
+        if ($origin === '' && isset($context['headers']['Referer'])) {
+            $parts = parse_url($context['headers']['Referer']);
+            $origin = isset($parts['scheme'], $parts['host'])
+                ? $parts['scheme'] . '://' . $parts['host']
+                  . (isset($parts['port']) ? ':' . $parts['port'] : '')
+                : '';
+        }
+        return $origin !== '' && in_array($origin, $allowedOrigins, true);
     },
 ],
 ```
 
 It runs for every query request and every upload, and returns `true` to
-allow. Enforce same-origin (via `Origin`/`Referer`) or a per-session token
-on writes; `x-ja-callfrom` is client-controlled and never sufficient on its
-own.
+allow. On writes, enforce same-origin by comparing the exact origin — the
+`Origin` header, or the scheme + host + port parsed from `Referer` — against
+a configured allowlist (a prefix check such as
+`str_starts_with($origin, 'https://your-site.example')` is bypassed by
+`https://your-site.example.evil.com`), or require a per-session token.
+`x-ja-callfrom` is client-controlled and never sufficient on its own.
 
 ## Tests
 

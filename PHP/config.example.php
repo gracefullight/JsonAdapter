@@ -35,10 +35,20 @@ return [
         //     if (!$context['is_write']) {
         //         return true;
         //     }
-        //     $origin = $context['headers']['Origin']
-        //         ?? $context['headers']['Referer']
-        //         ?? '';
-        //     return str_starts_with($origin, 'https://your-site.example');
+        //     // Same-origin check for writes: compare the exact origin
+        //     // (scheme + host + port), never a prefix — a prefix check
+        //     // would let https://your-site.example.evil.com through.
+        //     $allowedOrigins = ['https://your-site.example'];
+        //     $origin = $context['headers']['Origin'] ?? '';
+        //     if ($origin === '' && isset($context['headers']['Referer'])) {
+        //         $parts = parse_url($context['headers']['Referer']);
+        //         $origin = isset($parts['scheme'], $parts['host'])
+        //             ? $parts['scheme'] . '://' . $parts['host']
+        //               . (isset($parts['port']) ? ':' . $parts['port'] : '')
+        //             : '';
+        //     }
+        //     // No Origin and no Referer: refuse the write.
+        //     return $origin !== '' && in_array($origin, $allowedOrigins, true);
         // },
     ],
 
