@@ -1,0 +1,197 @@
+using System.Data.Common;
+using System.Text.Json.Nodes;
+using JsonAdapter;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace JsonAdapter.Tests;
+
+/// <summary>
+/// Boots the adapter with an in-memory config and a fresh SQLite database per
+/// instance — the same way the PHP suite runs against SQLite. The keys mirror
+/// the JsonAdapter section of appsettings.json; extraConfig entries override
+/// the base ones. Paging defaults (size 2, max 3) and the filter cap (3) are
+/// deliberately small so the caps are cheap to exercise.
+/// </summary>
+public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
+{
+    private static readonly object SqliteGate = new();
+    private static bool sqliteRegistered;
+
+    private readonly Dictionary<string, string?> config;
+    private readonly Action<IServiceCollection>? configureServices;
+
+    public string DbFile { get; }
+
+    public string? UploadDir { get; }
+
+    public JsonAdapterFactory(
+        Action<IServiceCollection>? configureServices = null,
+        bool debug = false,
+        bool withUploads = false,
+        Dictionary<string, string?>? extraConfig = null)
+    {
+        RegisterSqlite();
+        DbFile = Path.Combine(Path.GetTempPath(), "ja_test_" + Guid.NewGuid().ToString("N") + ".db");
+        if (withUploads)
+        {
+            UploadDir = Path.Combine(Path.GetTempPath(), "ja_uploads_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(UploadDir);
+        }
+        SeedDatabase();
+        config = BuildConfig(DbFile, UploadDir, debug);
+        if (extraConfig is not null)
+        {
+            foreach (var (key, value) in extraConfig)
+            {
+                config[key] = value;
+            }
+        }
+        this.configureServices = configureServices;
+    }
+
+    public static Dictionary<string, string?> BuildConfig(string dbFile, string? uploadDir, bool debug)
+    {
+        var config = new Dictionary<string, string?>
+        {
+            ["JsonAdapter:Debug"] = debug ? "true" : "false",
+            ["JsonAdapter:DefaultHost"] = "main",
+            ["JsonAdapter:Paging:DefaultSize"] = "2",
+            ["JsonAdapter:Paging:MaxSize"] = "3",
+            ["JsonAdapter:Filters:MaxInValues"] = "3",
+            ["JsonAdapter:Hosts:main:Provider"] = "Microsoft.Data.Sqlite",
+            ["JsonAdapter:Hosts:main:ConnectionString"] = "Data Source=" + dbFile + ";Pooling=False",
+            ["JsonAdapter:Hosts:main:Queries:getUser:Sql"] = "SELECT id, name, age FROM users WHERE id = ?",
+            ["JsonAdapter:Hosts:main:Queries:getUser:Filters:0"] = "id",
+            ["JsonAdapter:Hosts:main:Queries:getUser:Filters:1"] = "name",
+            ["JsonAdapter:Hosts:main:Queries:getUser:Filters:2"] = "age",
+            ["JsonAdapter:Hosts:main:Queries:listUsers:Sql"] = "SELECT id, name, age FROM users WHERE {filters}",
+            ["JsonAdapter:Hosts:main:Queries:listUsers:Filters:0"] = "id",
+            ["JsonAdapter:Hosts:main:Queries:listUsers:Filters:1"] = "name",
+            ["JsonAdapter:Hosts:main:Queries:listUsers:Filters:2"] = "age",
+            ["JsonAdapter:Hosts:main:Queries:listUsers:Filters:3"] = "created_at",
+            ["JsonAdapter:Hosts:main:Queries:insertUser:Sql"] = "INSERT INTO users (name, age) VALUES (?, ?)",
+            ["JsonAdapter:Hosts:main:Queries:insertUser:Write"] = "true",
+            ["JsonAdapter:Hosts:main:Queries:updateUser:Sql"] = "UPDATE users SET name = ? WHERE {filters}",
+            ["JsonAdapter:Hosts:main:Queries:updateUser:Write"] = "true",
+            ["JsonAdapter:Hosts:main:Queries:updateUser:Filters:0"] = "id",
+            ["JsonAdapter:Hosts:main:Queries:updateUser:Filters:1"] = "name",
+            ["JsonAdapter:Hosts:main:Queries:deleteUser:Sql"] = "DELETE FROM users WHERE {filters}",
+            ["JsonAdapter:Hosts:main:Queries:deleteUser:Write"] = "true",
+            ["JsonAdapter:Hosts:main:Queries:deleteUser:Filters:0"] = "id",
+            ["JsonAdapter:Hosts:main:Queries:customReport:Sql"] = "SELECT name FROM users WHERE age > ?",
+            ["JsonAdapter:Hosts:main:Queries:customReport:Custom"] = "true",
+            ["JsonAdapter:Hosts:main:Queries:customReport:Filters:0"] = "age",
+        };
+        if (uploadDir is not null)
+        {
+            config["JsonAdapter:Uploads:Folders:doc:Dir"] = uploadDir;
+            config["JsonAdapter:Uploads:Folders:doc:Url"] = "/storage/doc";
+            config["JsonAdapter:Uploads:DefaultType"] = "document";
+            config["JsonAdapter:Uploads:Types:image:Extensions:0"] = "png";
+            config["JsonAdapter:Uploads:Types:image:MimeTypes:0"] = "image/png";
+            config["JsonAdapter:Uploads:Types:image:MaxSize"] = "1000";
+            config["JsonAdapter:Uploads:Types:image:MaxWidth"] = "2";
+            config["JsonAdapter:Uploads:Types:image:MaxHeight"] = "2";
+            config["JsonAdapter:Uploads:Types:document:Extensions:0"] = "txt";
+            config["JsonAdapter:Uploads:Types:document:MimeTypes:0"] = "text/plain";
+            config["JsonAdapter:Uploads:Types:document:MaxSize"] = "100";
+        }
+        return config;
+    }
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(config));
+        if (configureServices is not null)
+        {
+            builder.ConfigureServices(configureServices);
+        }
+    }
+
+    public override void Dispose()
+    {
+        base.Dispose();
+        try
+        {
+            File.Delete(DbFile);
+        }
+        catch (IOException)
+        {
+        }
+        if (UploadDir is not null)
+        {
+            try
+            {
+                Directory.Delete(UploadDir, true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    private static void RegisterSqlite()
+    {
+        lock (SqliteGate)
+        {
+            if (!sqliteRegistered)
+            {
+                DbProviderFactories.RegisterFactory("Microsoft.Data.Sqlite", SqliteFactory.Instance);
+                sqliteRegistered = true;
+            }
+        }
+    }
+}
+
+/// <summary>A factory plus its client, disposed together per test.</summary>
+public sealed class AdapterHarness : IDisposable
+{
+    public JsonAdapterFactory Factory { get; }
+    public HttpClient Client { get; }
+
+    public AdapterHarness(
+        Action<IServiceCollection>? configureServices = null,
+        bool debug = false,
+        Dictionary<string, string?>? extraConfig = null)
+    {
+        Factory = new JsonAdapterFactory(configureServices, debug, extraConfig: extraConfig);
+        Client = Factory.CreateClient();
+    }
+
+    public void Dispose()
+    {
+        Client.Dispose();
+        Factory.Dispose();
+    }
+}
+
+/// <summary>A harness with the upload folder configured; auth defaults to AllowAllAuth.</summary>
+public sealed class UploadHarness : IDisposable
+{
+    public JsonAdapterFactory Factory { get; }
+    public HttpClient Client { get; }
+    public string UploadDir => Factory.UploadDir!;
+
+    public UploadHarness(
+        Action<IServiceCollection>? configureServices = null,
+        Dictionary<string, string?>? extraConfig = null)
+    {
+        configureServices ??= services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>();
+        Factory = new JsonAdapterFactory(configureServices, withUploads: true, extraConfig: extraConfig);
+        Client = Factory.CreateClient();
+    }
+
+    public void Dispose()
+    {
+        Client.Dispose();
+        Factory.Dispose();
+    }
+
+    public Task<(int Status, JsonObject Body)> UploadAsync(string? fileName, byte[]? content, params (string Key, string Value)[] fields)
+    {
+        return TestHttp.PostUploadAsync(Client, fileName, content, fields);
+    }
+}
