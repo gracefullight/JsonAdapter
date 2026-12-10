@@ -23,16 +23,13 @@ function sourceFile(source: UploadSource): File | Blob | undefined {
   return source as File | Blob;
 }
 
-function fileName(file: File | Blob): string {
-  if (typeof File !== 'undefined' && file instanceof File && file.name) {
-    return file.name;
-  }
-  return 'upload';
-}
-
 function buildFormData(file: File | Blob, options: UploadOptions): FormData {
   const form = new FormData();
-  form.append('file', file, fileName(file));
+  if (typeof File !== 'undefined' && file instanceof File) {
+    form.append('file', file);
+  } else {
+    form.append('file', file, 'upload');
+  }
   form.append('folder', options.folder);
   if (options.type) {
     form.append('type', options.type);

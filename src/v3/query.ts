@@ -65,12 +65,16 @@ export async function query<T = Record<string, unknown>>(
     }
   }
 
-  return send<T[] | Paged<T>>({
+  const body = await send<{ data: T[]; page?: Paged<T>['page'] }>({
     method: 'GET',
     url,
     signal: opts.signal,
     timeout: opts.timeout,
   });
+  if (opts.page !== undefined) {
+    return { data: body.data, page: body.page as Paged<T>['page'] };
+  }
+  return body.data;
 }
 
 /**

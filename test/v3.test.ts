@@ -566,9 +566,12 @@ describe('v3 upload', () => {
     });
     db.upload(input, { folder: 'images' });
     await tick();
-    expect((fetchMock.calls[0].options.body as FormData).get('file')).toBe(
-      file,
-    );
+    const sent = (fetchMock.calls[0].options.body as FormData).get(
+      'file',
+    ) as File;
+    expect(sent.name).toBe('x.png');
+    expect(sent.type).toBe('image/png');
+    expect(sent).toStrictEqual(file);
   });
 
   it('rejects an empty input instead of sending', async () => {
@@ -593,6 +596,9 @@ describe('v3 upload', () => {
   });
 
   it('derives the upload endpoint from the query endpoint', async () => {
+    db = await freshDb();
+    fetchMock = spyFetch();
+    document.head.innerHTML = '';
     db.configure({
       endpoint: 'https://api.example.com/common/adapter/json_adapter.php',
     });
