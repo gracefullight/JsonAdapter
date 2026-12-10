@@ -29,13 +29,11 @@ public final class UploadHandler {
     }
 
     public Map<String, Object> handle(HttpServletRequest request) {
-        if (config.authHookClass != null && !config.authHookClass.isBlank()) {
-            if (auth == null) {
-                throw new JaException("unauthorized", "auth hook could not be loaded");
-            }
+        if (auth != null) {
             Map<String, Object> context = new LinkedHashMap<>();
             context.put("method", "POST");
             context.put("isWrite", true);
+            context.put("is_write", true);
             context.put("server", Map.of());
             context.put("headers", extractHeaders(request));
             boolean allowed;

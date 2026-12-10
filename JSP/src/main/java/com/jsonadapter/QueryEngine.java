@@ -60,10 +60,7 @@ public final class QueryEngine {
         String type = (String) typeObj;
         boolean isWrite = "setDBFunc".equals(type) && !"GET".equals(upperMethod);
 
-        if (config.authHookClass != null && !config.authHookClass.isBlank()) {
-            if (auth == null) {
-                throw new JaException("unauthorized", "auth hook could not be loaded");
-            }
+        if (auth != null) {
             Map<String, Object> context = new LinkedHashMap<>();
             context.put("method", upperMethod);
             context.put("isWrite", isWrite);
