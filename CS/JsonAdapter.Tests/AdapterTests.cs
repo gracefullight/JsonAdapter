@@ -362,8 +362,8 @@ public sealed class AdapterTests
         using var harness = new AdapterHarness();
         using var response = await harness.Client.GetAsync(
             "/json_adapter?" + TestHttp.Query(("ja_type", "getDBFunc"), ("ja_name", "nope")));
-        Assert.Equal("application/json", response.Headers.ContentType?.MediaType);
-        Assert.Equal("utf-8", response.Headers.ContentType?.CharSet);
+        Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("utf-8", response.Content.Headers.ContentType?.CharSet);
         Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
         Assert.Equal("no-store", response.Headers.GetValues("Cache-Control").Single());
     }

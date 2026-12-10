@@ -4,6 +4,7 @@ using JsonAdapter;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace JsonAdapter.Tests;
@@ -50,6 +51,26 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
             }
         }
         this.configureServices = configureServices;
+    }
+
+    private void SeedDatabase()
+    {
+        using var connection = new SqliteConnection("Data Source=" + DbFile);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                age INTEGER,
+                created_at TEXT
+            );
+            INSERT INTO users (name, age, created_at) VALUES ('alice', 30, '2026-01-01');
+            INSERT INTO users (name, age, created_at) VALUES ('bob', 40, '2026-02-01');
+            INSERT INTO users (name, age, created_at) VALUES ('carol', 20, '2026-03-01');
+            INSERT INTO users (name, age, created_at) VALUES ('dave', 50, '2026-04-01');
+            """;
+        command.ExecuteNonQuery();
     }
 
     public static Dictionary<string, string?> BuildConfig(string dbFile, string? uploadDir, bool debug)

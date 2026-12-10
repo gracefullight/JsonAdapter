@@ -1,5 +1,7 @@
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json.Nodes;
+using Xunit;
 
 namespace JsonAdapter.Tests;
 
@@ -39,7 +41,7 @@ internal static class TestHttp
         params (string Key, string Value)[] fields)
     {
         using var form = new MultipartFormDataContent();
-        if (content is not null)
+        if (content is not null && fileName is not null)
         {
             // The declared type is deliberately generic: the adapter must
             // detect the real content type itself.
@@ -58,8 +60,7 @@ internal static class TestHttp
     public static async Task<(int Status, JsonObject Body)> ReadAsync(HttpResponseMessage response)
     {
         var json = await response.Content.ReadAsStringAsync();
-        var parsed = JsonNode.Parse(json);
-        Assert.IsType<JsonObject>(parsed);
-        return ((int)response.StatusCode, (JsonObject)parsed);
+        var body = Assert.IsType<JsonObject>(JsonNode.Parse(json));
+        return ((int)response.StatusCode, body);
     }
 }
