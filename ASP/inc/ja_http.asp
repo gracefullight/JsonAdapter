@@ -1,0 +1,275 @@
+<%
+' Shared HTTP/helpers for the JsonAdapter Classic ASP adapter.
+' Implements the contract in docs/backend-contract.md (repository root):
+' JSON responses/headers, UTF-8 body parsing, config loading, logging,
+' and the authentication hook gate.
+
+Dim JA_CONFIG
+Set JA_CONFIG = Nothing
+
+Function JaGetConfig()
+    ' config.asp must be included by the endpoint and must define JaConfig().
+    If JA_CONFIG Is Nothing Then
+        Set JA_CONFIG = JaConfig()
+    End If
+    Set JaGetConfig = JA_CONFIG
+End Function
+
+Function JaFileExists(path)
+    Dim fso
+    Set fso = Server.CreateObject("Scripting.FileSystemObject")
+    JaFileExists = fso.FileExists(path)
+    Set fso = Nothing
+End Function
+
+Sub JaSendJson(statusCode, body)
+    Response.Status = CStr(statusCode)
+    Response.ContentType = "application/json; charset=utf-8"
+    Response.Charset = "utf-8"
+    Response.AddHeader "X-Content-Type-Options", "nosniff"
+    Response.AddHeader "Cache-Control", "no-store"
+    Response.Write JaJsonStringify(body)
+End Sub
+
+Function JaErrorBody(config, message, detail)
+    Dim body
+    Set body = Server.CreateObject("Scripting.Dictionary")
+    body.Add "code", 0
+    body.Add "message", message
+    If Not config Is Nothing Then
+        If config.Exists("debug") Then
+            If config("debug") = True And CStr(detail) <> "" Then
+                body.Add "detail", CStr(detail)
+            End If
+        End If
+    End If
+    Set JaErrorBody = body
+End Function
+
+Sub JaLog(config, eventName, detail)
+    On Error Resume Next
+    Dim lineText, logPath, fso, f
+    lineText = "[" & JaIsoNowUtc() & "] json_adapter: " & CStr(eventName)
+    If CStr(Request.ServerVariables("REMOTE_ADDR")) <> "" Then
+        lineText = lineText & " ip=" & CStr(Request.ServerVariables("REMOTE_ADDR"))
+    End If
+    If CStr(detail) <> "" Then
+        lineText = lineText & " detail=" & Replace(Replace(CStr(detail), vbCr, " "), vbLf, " ")
+    End If
+
+    logPath = ""
+    If Not config Is Nothing Then
+        If config.Exists("log") Then logPath = CStr(config("log"))
+    End If
+    If logPath = "" Then
+        logPath = Server.MapPath("ja_adapter.log")
+    End If
+
+    Set fso = Server.CreateObject("Scripting.FileSystemObject")
+    Set f = fso.OpenTextFile(logPath, 8, True)
+    f.WriteLine lineText
+    f.Close
+    Set f = Nothing
+    Set fso = Nothing
+    Err.Clear
+    On Error GoTo 0
+End Sub
+
+Function JaIsoNowUtc()
+    Dim d
+    d = Now()
+    ' Now() is local time on IIS; emit a simple ISO-like timestamp.
+    JaIsoNowUtc = Year(d) & "-" & Right("0" & Month(d), 2) & "-" & Right("0" & Day(d), 2) & _
+        "T" & Right("0" & Hour(d), 2) & ":" & Right("0" & Minute(d), 2) & ":" & Right("0" & Second(d), 2)
+End Function
+
+' Reads the raw request body as UTF-8 text using ADODB.Stream.
+' Request.BinaryRead consumes the body; this must be called once.
+Function JaReadRequestBodyUtf8()
+    Dim totalBytes, bodyBytes, stm
+    totalBytes = Request.TotalBytes
+    If totalBytes <= 0 Then
+        JaReadRequestBodyUtf8 = ""
+        Exit Function
+    End If
+
+    bodyBytes = Request.BinaryRead(totalBytes)
+
+    Set stm = Server.CreateObject("ADODB.Stream")
+    stm.Mode = 3 ' adModeReadWrite
+    stm.Type = 1 ' adTypeBinary
+    stm.Open
+    stm.Write bodyBytes
+    stm.Position = 0
+    stm.Type = 2 ' adTypeText
+    stm.Charset = "utf-8"
+    JaReadRequestBodyUtf8 = stm.ReadText
+    stm.Close
+    Set stm = Nothing
+End Function
+
+Function JaRequestHeaders()
+    Dim headers, key, value, name
+    Set headers = Server.CreateObject("Scripting.Dictionary")
+    ' Expose common headers used by the contract/auth hook.
+    JaAddHeader headers, "Origin", Request.ServerVariables("HTTP_ORIGIN")
+    JaAddHeader headers, "Referer", Request.ServerVariables("HTTP_REFERER")
+    JaAddHeader headers, "Content-Type", Request.ServerVariables("CONTENT_TYPE")
+    JaAddHeader headers, "X-Ja-Callfrom", Request.ServerVariables("HTTP_X_JA_CALLFROM")
+    JaAddHeader headers, "X-Ja-Calltime", Request.ServerVariables("HTTP_X_JA_CALLTIME")
+    Set JaRequestHeaders = headers
+End Function
+
+Sub JaAddHeader(dict, name, value)
+    If CStr(value) <> "" Then
+        If dict.Exists(name) Then dict.Remove name
+        dict.Add name, CStr(value)
+    End If
+End Sub
+
+Function JaDictGet(dict, key, defaultValue)
+    If dict Is Nothing Then
+        JaAssign JaDictGet, defaultValue
+        Exit Function
+    End If
+    If dict.Exists(key) Then
+        JaAssign JaDictGet, dict(key)
+    Else
+        JaAssign JaDictGet, defaultValue
+    End If
+End Function
+
+Function JaIsDict(value)
+    JaIsDict = False
+    If IsObject(value) Then
+        If Not value Is Nothing Then
+            If TypeName(value) = "Dictionary" Then
+                JaIsDict = True
+            End If
+        End If
+    End If
+End Function
+
+Function JaIsArrayValue(value)
+    JaIsArrayValue = IsArray(value)
+End Function
+
+Function JaToString(value)
+    If IsNull(value) Or IsEmpty(value) Then
+        JaToString = ""
+    Else
+        JaToString = CStr(value)
+    End If
+End Function
+
+Function JaArrayContains(arr, needle)
+    Dim i
+    JaArrayContains = False
+    If Not IsArray(arr) Then Exit Function
+    For i = 0 To UBound(arr)
+        If CStr(arr(i)) = CStr(needle) Then
+            JaArrayContains = True
+            Exit Function
+        End If
+    Next
+End Function
+
+Function JaOriginFromUrl(url)
+    Dim re, m, scheme, hostName, port, origin
+    JaOriginFromUrl = ""
+    If CStr(url) = "" Then Exit Function
+    Set re = New RegExp
+    re.Pattern = "^(https?)://([^/:]+)(:[0-9]+)?"
+    re.IgnoreCase = True
+    re.Global = False
+    If Not re.Test(CStr(url)) Then Exit Function
+    Set m = re.Execute(CStr(url))
+    scheme = LCase(m(0).SubMatches(0))
+    hostName = LCase(m(0).SubMatches(1))
+    port = ""
+    If m(0).SubMatches.Count > 2 Then
+        port = CStr(m(0).SubMatches(2))
+    End If
+    origin = scheme & "://" & hostName & port
+    JaOriginFromUrl = origin
+End Function
+
+' Auth gate. Returns True to allow, False to refuse.
+' When no hook is configured: reads are allowed, writes/uploads are refused.
+Function JaAuthAllowed(config, method, isWrite)
+    Dim auth, enabled, ctx
+    JaAuthAllowed = False
+
+    If config Is Nothing Then Exit Function
+    If Not config.Exists("auth") Then
+        If isWrite Then Exit Function
+        JaAuthAllowed = True
+        Exit Function
+    End If
+
+    Set auth = config("auth")
+    enabled = False
+    If auth.Exists("enabled") Then enabled = (auth("enabled") = True)
+
+    If Not enabled Then
+        If isWrite Then
+            JaAuthAllowed = False
+        Else
+            JaAuthAllowed = True
+        End If
+        Exit Function
+    End If
+
+    ' Hook enabled: call JaAuthAllow(context). The site defines it in config.asp.
+    Set ctx = Server.CreateObject("Scripting.Dictionary")
+    ctx.Add "method", CStr(method)
+    ctx.Add "is_write", isWrite
+    ctx.Add "server", Request.ServerVariables
+    ctx.Add "headers", JaRequestHeaders()
+
+    On Error Resume Next
+    JaAuthAllowed = (JaAuthAllow(ctx) = True)
+    If Err.Number <> 0 Then
+        JaLog config, "auth hook failed", Err.Description
+        Err.Clear
+        JaAuthAllowed = False
+    End If
+    On Error GoTo 0
+End Function
+
+Function JaMethodIsWrite(method, jaType)
+    JaMethodIsWrite = False
+    If UCase(CStr(method)) = "GET" Then Exit Function
+    If CStr(jaType) = "setDBFunc" Then JaMethodIsWrite = True
+End Function
+
+Function JaAuthConfigured(config)
+    Dim auth
+    JaAuthConfigured = False
+    If config Is Nothing Then Exit Function
+    If Not config.Exists("auth") Then Exit Function
+    Set auth = config("auth")
+    If auth.Exists("enabled") Then
+        JaAuthConfigured = (auth("enabled") = True)
+    End If
+End Function
+
+Function JaDictGetDict(parent, key)
+    Dim v
+    If parent Is Nothing Then
+        Set JaDictGetDict = Server.CreateObject("Scripting.Dictionary")
+        Exit Function
+    End If
+    If Not parent.Exists(key) Then
+        Set JaDictGetDict = Server.CreateObject("Scripting.Dictionary")
+        Exit Function
+    End If
+    If IsObject(parent(key)) Then
+        If TypeName(parent(key)) = "Dictionary" Then
+            Set JaDictGetDict = parent(key)
+            Exit Function
+        End If
+    End If
+    Set JaDictGetDict = Server.CreateObject("Scripting.Dictionary")
+End Function
+%>

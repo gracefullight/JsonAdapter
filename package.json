@@ -4,13 +4,13 @@
   "description": "Query your database from the frontend with a single JavaScript file. Backend adapters for PHP, Classic ASP, JSP and .NET.",
   "license": "Apache-2.0",
   "author": "Eunkwang Shin <11773683+gracefullight@users.noreply.github.com>",
-  "homepage": "https://github.com/gracefullight/JsonAdapter#readme",
+  "homepage": "https://github.com/gracefullight/json-adapter#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/gracefullight/JsonAdapter.git"
+    "url": "git+https://github.com/gracefullight/json-adapter.git"
   },
   "bugs": {
-    "url": "https://github.com/gracefullight/JsonAdapter/issues"
+    "url": "https://github.com/gracefullight/json-adapter/issues"
   },
   "keywords": [
     "json",
@@ -24,24 +24,23 @@
     "jsp",
     "dotnet"
   ],
-  "main": "dist/json-adapter.umd.js",
-  "module": "dist/json-adapter.esm.mjs",
-  "browser": "dist/json-adapter.umd.js",
-  "unpkg": "dist/json-adapter.umd.js",
-  "jsdelivr": "dist/json-adapter.umd.js",
-  "types": "types/index.d.ts",
+  "main": "dist/json-adapter.cjs",
+  "module": "dist/json-adapter.mjs",
+  "browser": "dist/json-adapter.js",
+  "unpkg": "dist/json-adapter.js",
+  "jsdelivr": "dist/json-adapter.js",
+  "types": "dist/types/index.d.ts",
   "exports": {
     ".": {
-      "types": "./types/index.d.ts",
-      "import": "./dist/json-adapter.esm.mjs",
-      "require": "./dist/json-adapter.umd.js",
-      "default": "./dist/json-adapter.umd.js"
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/json-adapter.mjs",
+      "require": "./dist/json-adapter.cjs",
+      "default": "./dist/json-adapter.cjs"
     }
   },
   "files": [
     "dist",
     "json_adapter.js",
-    "types",
     "LICENSE",
     "README.md",
     "README.ko.md",
@@ -51,7 +50,7 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "vitest run",
-    "build": "rollup -c",
+    "build": "tsup && tsc -p tsconfig.build.json && node scripts/postbuild.mjs",
     "prepare": "npm run build",
     "prepublishOnly": "npm run lint && npm test && npm run build"
   },
@@ -64,7 +63,8 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "jsdom": "^31.0.1",
-    "rollup": "^4.70.2",
+    "tsup": "^9.0.0",
+    "typescript": "7.0.2",
     "vitest": "^5.1.2"
   }
 }

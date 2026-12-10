@@ -6,7 +6,7 @@ import { vi } from 'vitest';
  */
 export async function freshDb() {
   vi.resetModules();
-  return import('../src/index.js');
+  return import('../src/index.ts');
 }
 
 /**
