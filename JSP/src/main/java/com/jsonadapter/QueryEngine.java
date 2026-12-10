@@ -40,9 +40,9 @@ public final class QueryEngine {
     private static final int MAX_PAGE = 10000;
 
     private final AdapterConfig config;
-    private final JsonAdapterAuth auth;
+    private final JsonAdapterAuthorizer auth;
 
-    public QueryEngine(AdapterConfig config, JsonAdapterAuth auth) {
+    public QueryEngine(AdapterConfig config, JsonAdapterAuthorizer auth) {
         this.config = config;
         this.auth = auth;
     }

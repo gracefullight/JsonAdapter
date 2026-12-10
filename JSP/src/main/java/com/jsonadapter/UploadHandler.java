@@ -21,9 +21,9 @@ public final class UploadHandler {
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final AdapterConfig config;
-    private final JsonAdapterAuth auth;
+    private final JsonAdapterAuthorizer auth;
 
-    public UploadHandler(AdapterConfig config, JsonAdapterAuth auth) {
+    public UploadHandler(AdapterConfig config, JsonAdapterAuthorizer auth) {
         this.config = config;
         this.auth = auth;
     }

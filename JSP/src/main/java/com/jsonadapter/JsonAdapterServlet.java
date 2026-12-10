@@ -28,7 +28,7 @@ public class JsonAdapterServlet extends HttpServlet {
                 location = System.getenv("JSONADAPTER_CONFIG");
             }
             config = AdapterConfig.load(location);
-            JsonAdapterAuth auth = loadAuth(config);
+            JsonAdapterAuthorizer auth = loadAuth(config);
             engine = new QueryEngine(config, auth);
             v3Engine = new V3Engine(config, auth);
         } catch (Exception e) {
@@ -36,16 +36,34 @@ public class JsonAdapterServlet extends HttpServlet {
         }
     }
 
-    static JsonAdapterAuth loadAuth(AdapterConfig config) throws Exception {
+    /**
+     * Loads the configured auth hook. The class may implement the boolean
+     * {@link JsonAdapterAuth} or the three-value {@link JsonAdapterAuthorizer};
+     * when it implements both the authorizer wins. A boolean hook maps to
+     * {@link AuthResult#ALLOW} for true and {@link AuthResult#DENY} for false,
+     * so it never produces 401.
+     */
+    static JsonAdapterAuthorizer loadAuth(AdapterConfig config) throws Exception {
         if (config.authHookClass == null || config.authHookClass.isBlank()) {
             return null;
         }
         Class<?> cls = Class.forName(config.authHookClass);
         Object instance = cls.getDeclaredConstructor().newInstance();
-        if (!(instance instanceof JsonAdapterAuth auth)) {
-            throw new IllegalArgumentException("auth.hook must implement JsonAdapterAuth: " + config.authHookClass);
+        if (instance instanceof JsonAdapterAuthorizer authorizer) {
+            return authorizer;
         }
-        return auth;
+        if (instance instanceof JsonAdapterAuth auth) {
+            return asAuthorizer(auth);
+        }
+        throw new IllegalArgumentException("auth.hook must implement JsonAdapterAuth or JsonAdapterAuthorizer: " + config.authHookClass);
+    }
+
+    /** Adapts a boolean hook to the three-value form: true is ALLOW, false is DENY. */
+    static JsonAdapterAuthorizer asAuthorizer(JsonAdapterAuth auth) {
+        if (auth == null) {
+            return null;
+        }
+        return (context, request) -> auth.allow(context, request) ? AuthResult.ALLOW : AuthResult.DENY;
     }
 
     /**
@@ -135,7 +153,15 @@ public class JsonAdapterServlet extends HttpServlet {
     // For tests
     void initForTest(AdapterConfig config, JsonAdapterAuth auth) {
         this.config = config;
-        this.engine = new QueryEngine(config, auth);
-        this.v3Engine = new V3Engine(config, auth);
+        JsonAdapterAuthorizer authorizer = asAuthorizer(auth);
+        this.engine = new QueryEngine(config, authorizer);
+        this.v3Engine = new V3Engine(config, authorizer);
+    }
+
+    // For tests
+    void initForTestAuthorizer(AdapterConfig config, JsonAdapterAuthorizer authorizer) {
+        this.config = config;
+        this.engine = new QueryEngine(config, authorizer);
+        this.v3Engine = new V3Engine(config, authorizer);
     }
 }

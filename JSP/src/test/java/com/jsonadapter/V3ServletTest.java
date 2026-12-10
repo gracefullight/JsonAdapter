@@ -44,9 +44,9 @@ public class V3ServletTest {
         }
         config = baseConfig();
         servlet = new JsonAdapterServlet();
-        servlet.initForTest(config, (ctx, req) -> AuthResult.ALLOW);
+        servlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.ALLOW);
         uploadServlet = new UploadServlet();
-        uploadServlet.initForTest(config, (ctx, req) -> AuthResult.ALLOW);
+        uploadServlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.ALLOW);
     }
 
     private AdapterConfig baseConfig() {
@@ -438,25 +438,36 @@ public class V3ServletTest {
 
     @Test
     void denyReturns403() throws Exception {
-        servlet.initForTest(config, (ctx, req) -> AuthResult.DENY);
+        servlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.DENY);
         JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
         assertProblem(body, 403, "forbidden");
     }
 
     @Test
     void unauthenticatedReturns401() throws Exception {
-        servlet.initForTest(config, (ctx, req) -> AuthResult.UNAUTHENTICATED);
+        servlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.UNAUTHENTICATED);
         JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
         assertProblem(body, 401, "unauthenticated");
     }
 
     @Test
     void hookThatThrowsReturns403() throws Exception {
-        servlet.initForTest(config, (ctx, req) -> {
+        servlet.initForTestAuthorizer(config, (ctx, req) -> {
             throw new IllegalStateException("boom");
         });
         JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
         assertProblem(body, 403, "forbidden");
+    }
+
+    @Test
+    void booleanAuthHookStillWorksForV3() throws Exception {
+        servlet.initForTest(config, (ctx, req) -> true);
+        JsonNode allowed = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
+        assertEquals("alice", field(allowed.get("data").get(0), "name").asText());
+
+        servlet.initForTest(config, (ctx, req) -> false);
+        JsonNode denied = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
+        assertProblem(denied, 403, "forbidden");
     }
 
     @Test
@@ -475,8 +486,8 @@ public class V3ServletTest {
 
     // --- v3 uploads ----------------------------------------------------------
 
-    private FakeServletSupport.FakeResponse upload(String folder, String filename, byte[] content, String contentType, JsonAdapterAuth auth) throws Exception {
-        uploadServlet.initForTest(config, auth);
+    private FakeServletSupport.FakeResponse upload(String folder, String filename, byte[] content, String contentType, JsonAdapterAuthorizer auth) throws Exception {
+        uploadServlet.initForTestAuthorizer(config, auth);
         FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, null)
                 .header("X-JA-Version", "3");
         if (folder != null) req.param("folder", folder);
@@ -566,7 +577,7 @@ public class V3ServletTest {
     @Test
     void authContextCarriesV3Fields() throws Exception {
         List<Map<String, Object>> seen = new ArrayList<>();
-        servlet.initForTest(config, (ctx, req) -> {
+        servlet.initForTestAuthorizer(config, (ctx, req) -> {
             seen.add(ctx);
             return AuthResult.ALLOW;
         });
@@ -575,6 +586,30 @@ public class V3ServletTest {
         assertEquals("getUser", seen.get(0).get("name"));
         assertEquals("GET", seen.get(0).get("method"));
         assertTrue(seen.get(0).containsKey("headers"));
+    }
+
+    @Test
+    void jsonConfigWithCommentsLoadsWhateverTheExtension() throws Exception {
+        Path temp = Files.createTempDirectory("ja_config_");
+        Path json = temp.resolve("config.json");
+        Files.writeString(json, """
+                // a java-style comment
+                {
+                  # a yaml-style comment
+                  "debug": true,
+                  "auth": { "hook": null }, // trailing comment
+                  "hosts": { "main": { "dsn": "jdbc:h2:mem:x", "queries": {} } },
+                }
+                """);
+        AdapterConfig loaded = AdapterConfig.load(json.toString());
+        assertTrue(loaded.debug);
+        assertEquals("jdbc:h2:mem:x", loaded.hosts.get("main").dsn);
+
+        Path props = temp.resolve("config.properties");
+        Files.writeString(props, "debug=false\nhost.dsn=jdbc:h2:mem:props\n");
+        AdapterConfig fromProps = AdapterConfig.load(props.toString());
+        assertFalse(fromProps.debug);
+        assertEquals("jdbc:h2:mem:props", fromProps.hosts.get("main").dsn);
     }
 
     @Test

@@ -60,9 +60,9 @@ public class V3OpenApiConformanceTest {
         }
         config = baseConfig();
         servlet = new JsonAdapterServlet();
-        servlet.initForTest(config, (ctx, req) -> AuthResult.ALLOW);
+        servlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.ALLOW);
         uploadServlet = new UploadServlet();
-        uploadServlet.initForTest(config, (ctx, req) -> AuthResult.ALLOW);
+        uploadServlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.ALLOW);
     }
 
     private AdapterConfig baseConfig() {
@@ -155,7 +155,7 @@ public class V3OpenApiConformanceTest {
 
     @Test
     void forbiddenProblemConforms() throws Exception {
-        servlet.initForTest(config, (ctx, req) -> AuthResult.DENY);
+        servlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.DENY);
         JsonNode body = query("GET", "name=getUser&params=" + enc("{\"id\":1}"), null);
         assertEquals(403, body.get("status").asInt());
         assertConformsToResponse("/json_adapter", "get", "403", body);
@@ -164,7 +164,7 @@ public class V3OpenApiConformanceTest {
 
     @Test
     void unauthenticatedProblemConforms() throws Exception {
-        servlet.initForTest(config, (ctx, req) -> AuthResult.UNAUTHENTICATED);
+        servlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.UNAUTHENTICATED);
         JsonNode body = query("GET", "name=getUser&params=" + enc("{\"id\":1}"), null);
         assertEquals(401, body.get("status").asInt());
         assertConformsToResponse("/json_adapter", "get", "401", body);

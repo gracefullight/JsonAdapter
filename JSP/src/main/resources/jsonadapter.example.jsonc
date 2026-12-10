@@ -7,7 +7,9 @@
   "log": null,
   "defaultHost": "main",
   "auth": {
-    // Fully qualified class implementing com.jsonadapter.JsonAdapterAuth.
+    // Fully qualified class implementing com.jsonadapter.JsonAdapterAuth
+    // (boolean) or com.jsonadapter.JsonAdapterAuthorizer (ALLOW/DENY/
+    // UNAUTHENTICATED); the authorizer wins if both are implemented.
     // null: reads run, every write and every upload is refused.
     "hook": null
   },

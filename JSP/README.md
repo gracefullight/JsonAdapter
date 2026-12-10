@@ -41,7 +41,7 @@ The same servlet also answers `/json_adapter.php` and `/upload.php` for compatib
 The JSON config mirrors the PHP reference (`PHP/config.example.php`). Comments and trailing commas are accepted in JSON config files:
 
 - `defaultHost`: host used when a request omits `ja_host`, and the fallback connection for v3 queries without `connection`.
-- `auth.hook`: fully qualified class name implementing `com.jsonadapter.JsonAdapterAuth`. When `null`, reads run without the hook but every write and every upload is refused. When set, the hook is called for reads, writes, and uploads.
+- `auth.hook`: fully qualified class name implementing `com.jsonadapter.JsonAdapterAuth` (boolean) or `com.jsonadapter.JsonAdapterAuthorizer` (three-value); if it implements both, the authorizer is used. When `null`, reads run without the hook but every write and every upload is refused. When set, the hook is called for reads, writes, and uploads.
 - `paging.defaultSize` / `paging.maxSize`: paging bounds (v2 caps the page at 10000; v3 validates page/size strictly).
 - `filters.maxInValues`: maximum values allowed in `in`/`notin` filters.
 - `hosts.<name>.dsn|user|password`: JDBC connection settings.
@@ -49,13 +49,18 @@ The JSON config mirrors the PHP reference (`PHP/config.example.php`). Comments a
 
 ### Auth hook
 
-The hook returns a three-value `AuthResult` (the Java form of the PHP hook's `true`/`false`/`null`):
+Two hook interfaces are supported:
+
+- `JsonAdapterAuth` (the v2 hook): `boolean allow(context, request)`. It keeps working unchanged; `true` maps to `ALLOW` and `false` to `DENY`, so it never produces 401.
+- `JsonAdapterAuthorizer`: `AuthResult authorize(context, request)`, returning one of three values (the Java form of the PHP hook's `true`/`false`/`null`):
 
 | Result | Meaning |
 | --- | --- |
 | `AuthResult.ALLOW` | the request proceeds |
 | `AuthResult.DENY` | 403 forbidden (v3) / `unauthorized` (v2) |
 | `AuthResult.UNAUTHENTICATED` | 401 unauthenticated (v3); refused like a deny in v2 |
+
+Use the boolean `JsonAdapterAuth` for a simple allow/deny decision; use `JsonAdapterAuthorizer` when the adapter must distinguish "not logged in" (401) from "logged in but forbidden" (403). If a configured class implements both, the authorizer wins.
 
 A hook that throws is treated as `DENY` (logged server-side; the message only reaches the client when `debug` is on). When no hook is configured, v3 and v2 reads run and writes/uploads are refused.
 
@@ -67,13 +72,13 @@ For writes, enforce same-origin with an exact origin comparison (never a prefix/
 package com.example;
 
 import com.jsonadapter.AuthResult;
-import com.jsonadapter.JsonAdapterAuth;
+import com.jsonadapter.JsonAdapterAuthorizer;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.util.Map;
 import java.util.Set;
 
-public class OriginAuth implements JsonAdapterAuth {
+public class OriginAuth implements JsonAdapterAuthorizer {
   private static final Set<String> ALLOWED = Set.of("https://your-site.example");
 
   @Override

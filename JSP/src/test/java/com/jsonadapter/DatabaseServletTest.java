@@ -168,7 +168,7 @@ public class DatabaseServletTest {
 
     @Test
     void writeWithAuthHookRuns() throws Exception {
-        servlet.initForTest(config, (ctx, req) -> AuthResult.ALLOW);
+        servlet.initForTest(config, (ctx, req) -> true);
         String json = "{\"ja_type\":\"setDBFunc\",\"ja_name\":\"insertUser\",\"ja_param\":[\"eve\",99]}";
         JsonNode body = invokeJson("POST", json);
         assertEquals(1, body.get("code").asInt());

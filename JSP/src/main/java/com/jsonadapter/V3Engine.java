@@ -46,9 +46,9 @@ public final class V3Engine {
     );
 
     private final AdapterConfig config;
-    private final JsonAdapterAuth auth;
+    private final JsonAdapterAuthorizer auth;
 
-    public V3Engine(AdapterConfig config, JsonAdapterAuth auth) {
+    public V3Engine(AdapterConfig config, JsonAdapterAuthorizer auth) {
         this.config = config;
         this.auth = auth;
     }

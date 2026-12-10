@@ -27,7 +27,7 @@ public class UploadServlet extends HttpServlet {
                 location = System.getenv("JSONADAPTER_CONFIG");
             }
             config = AdapterConfig.load(location);
-            JsonAdapterAuth auth = JsonAdapterServlet.loadAuth(config);
+            JsonAdapterAuthorizer auth = JsonAdapterServlet.loadAuth(config);
             handler = new UploadHandler(config, auth);
         } catch (Exception e) {
             throw new ServletException("Failed to initialize UploadServlet", e);
@@ -103,6 +103,12 @@ public class UploadServlet extends HttpServlet {
     // For tests
     void initForTest(AdapterConfig config, JsonAdapterAuth auth) {
         this.config = config;
-        this.handler = new UploadHandler(config, auth);
+        this.handler = new UploadHandler(config, JsonAdapterServlet.asAuthorizer(auth));
+    }
+
+    // For tests
+    void initForTestAuthorizer(AdapterConfig config, JsonAdapterAuthorizer authorizer) {
+        this.config = config;
+        this.handler = new UploadHandler(config, authorizer);
     }
 }

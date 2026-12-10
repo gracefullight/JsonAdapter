@@ -1,12 +1,14 @@
 package com.jsonadapter;
 
 import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -76,19 +78,35 @@ public final class AdapterConfig {
             throw new IOException("jsonadapter.config is not set");
         }
         Path path = Path.of(location);
-        try (InputStream in = Files.newInputStream(path)) {
-            if (location.endsWith(".json") || location.endsWith(".jsonc")) {
-                ObjectMapper mapper = new ObjectMapper(JsonFactory.builder()
-                        .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
-                        .enable(JsonReadFeature.ALLOW_YAML_COMMENTS)
-                        .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
-                        .build());
-                return fromJson(mapper.readTree(in));
+        byte[] bytes = Files.readAllBytes(path);
+        ObjectMapper mapper = new ObjectMapper(JsonFactory.builder()
+                .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
+                .enable(JsonReadFeature.ALLOW_YAML_COMMENTS)
+                .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
+                .build());
+        try {
+            return fromJson(mapper.readTree(bytes));
+        } catch (JsonProcessingException e) {
+            // Comments are accepted whatever the file extension is. Only content
+            // that is not JSON at all falls back to the properties format.
+            if (startsWithJsonToken(bytes)) {
+                throw e;
             }
             Properties props = new Properties();
-            props.load(in);
+            props.load(new ByteArrayInputStream(bytes));
             return fromProperties(props);
         }
+    }
+
+    private static boolean startsWithJsonToken(byte[] bytes) {
+        for (String line : new String(bytes, StandardCharsets.UTF_8).split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("#")) {
+                continue;
+            }
+            return trimmed.startsWith("{") || trimmed.startsWith("[");
+        }
+        return false;
     }
 
     static AdapterConfig fromJson(JsonNode root) {
