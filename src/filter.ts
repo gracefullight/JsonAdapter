@@ -3,6 +3,7 @@ import { state } from './state';
 
 /**
  * filter queues a dynamic condition for the next get/put/delete call.
+ * @deprecated Use the `filter` option of {@link query} (v3) instead.
  * @param col  column name
  * @param sign comparison type (eq, lt, in, btw, like, ...)
  * @param val  comparison value (array for in/btw/notin signs)

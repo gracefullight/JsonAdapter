@@ -6,6 +6,8 @@ Query your database from the frontend with a single JavaScript file. One client,
 one wire format, and backend adapters for PHP, Classic ASP, JSP and .NET.
 
 - [Install](#install)
+- [3.0 API](#30-api)
+- [Migrating from 2.x](#migrating-from-2x)
 - [Quick start](#quick-start)
 - [Where requests go](#where-requests-go)
 - [API](#api)
@@ -86,6 +88,96 @@ not committed to the repository.
 A CDN build works the same way, but note that requests are resolved relative to
 the script's own directory (see [Where requests go](#where-requests-go)), so a
 CDN copy cannot reach your backend. Serve the file from your own origin.
+
+## 3.0 API
+
+The 3.0 API is a promise-based API that speaks protocol v3 with
+`X-JA-Version: 3`. It lives beside the 2.x API, which keeps working unchanged
+and keeps speaking v2. See [docs/backend-contract.md](docs/backend-contract.md)
+Part B for the wire contract.
+
+``` js
+import * as db from '@gracefullight/json-adapter';
+
+db.configure({
+  endpoint: '/common/adapter/json_adapter.php',
+  uploadEndpoint: '/common/adapter/upload.php', // optional
+  headers: () => ({ 'X-CSRF-Token': document.querySelector('meta[name=csrf]').content }),
+  credentials: 'same-origin',   // default
+  timeout: 10000,              // optional, ms
+  logLevel: 'warn',            // optional
+});
+
+// plain read: resolves with the rows
+const user = await db.query('getUser', { id: 7 });
+
+// paged read with a filter: resolves with { data, page }
+const { data, page } = await db.query(
+  'listUsers',
+  { status: 'active' },
+  {
+    filter: [db.where('age', 'gte', 18), { column: 'name', op: 'like', value: 'A%' }],
+    page: 1,
+    size: 20,
+  },
+);
+
+// write
+const { affected, insertId } = await db.mutate('updateUser', { id: 7, name: 'Grace' });
+
+// upload a File, Blob or <input type="file"> element
+const stored = await db.upload(fileInput, {
+  folder: 'images',
+  type: 'image',
+  onProgress: ({ percent }) => console.log(percent + '%'),
+});
+
+// errors
+try {
+  await db.query('missing');
+} catch (error) {
+  if (error instanceof db.JsonAdapterError) {
+    // error.status, error.code, error.title, error.detail, error.response
+  }
+}
+```
+
+| Call | Purpose |
+| --- | --- |
+| `db.configure(options)` | merge settings and return them: `endpoint`, `uploadEndpoint`, `headers` (object or per-request function), `credentials`, `timeout`, `logLevel`, `fetch` |
+| `db.query<T>(name, params?, options?)` | read; `options`: `filter`, `page`, `size`, `signal`, `timeout` |
+| `db.mutate(name, params?, options?)` | write; `options`: `signal`, `timeout` |
+| `db.upload(file, { folder, type?, signal?, onProgress? })` | multipart upload |
+| `db.where(column, op, value)` | build one filter object |
+| `db.JsonAdapterError` | the rejection type of every v3 call |
+
+Without a `configure` call the endpoint comes from the directory the script was
+served from, so the IIFE build keeps working as before. In ESM/CJS bundles there
+is no script directory to detect: configure an endpoint first, or `query`,
+`mutate` and `upload` reject with a `JsonAdapterError` explaining it.
+
+`JsonAdapterError` has `status`, `code`, `title`, `detail` and `response`. A
+non-2xx response fills them from the RFC 9457 problem details body; transport
+failures use `status` `0` with the `code` `network_error`, `timeout`, `aborted`
+or `bad_response`.
+
+## Migrating from 2.x
+
+The 2.x API is deprecated but still supported. The new API is opt-in: nothing
+changes until you call the new functions.
+
+| 2.x | 3.0 |
+| --- | --- |
+| `db.get({ host, name, param })` | `db.query(name, params)` |
+| `db.post` / `db.put` / `db.delete` | `db.mutate(name, params)` with a write query defined on the server |
+| `db.filter(col, sign, value)` then `db.get(...)` | `db.query(name, params, { filter: [...] })` (or `db.where(col, op, value)`) |
+| `db.promise.start()` / `db.promise.end()` | `Promise.all([...])` |
+| `db.file.upload({ target, folder }, cb)` | `db.upload(fileInput, { folder })` |
+| `db.debug(true)` | `db.configure({ logLevel: 'debug' })` (or `db.setLogLevel`) |
+
+The 3.0 API has no global filter queue: filters are passed per call. The endpoint
+is configurable at runtime (`db.configure({ endpoint })`), and errors reject
+instead of resolving through a jQuery-style deferred.
 
 ## Quick start
 
