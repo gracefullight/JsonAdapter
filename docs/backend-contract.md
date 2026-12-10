@@ -33,8 +33,7 @@ how it is transported and which operations are allowed (section 3.5):
 | `ja_type` | `getDBFunc` (read), `getDBCust` (custom read), `setDBFunc` (write) |
 | `ja_name` | query name; the adapter looks this up in its server-side allowlist |
 | `ja_param` | positional parameter values, one element per SQL placeholder |
-| `ja_paging` | paging requested (only on reads); the adapter decides the paging shape |
-| `ja_page`, `ja_size` | optional paging inputs (only on reads); adapters that accept them MUST bound them (section 3.6) |
+| `ja_paging` | the paging request (only on reads): `true`, `"true"` or `1` for page 1 at the adapter's default size, or `{ "page": 2, "size": 20 }` — GET serializes that object as `ja_paging[page]=2&ja_paging[size]=20`. The adapter MUST bound both values (section 3.6) |
 | `ja_decode` | reserved; the reference adapter ignores it |
 | `ja_filter` | zero or more dynamic conditions (section 2.3); never on plain inserts |
 
@@ -186,12 +185,15 @@ never run a read query.
 
 ### 3.6 Paging
 
-Paging is a read-only concern. When paging is requested, the adapter MUST
-apply a maximum page size and MUST bound the page number. The reference
-adapter reads `ja_page` (default 1) and `ja_size` (default `paging.default_size`),
-caps `ja_size` at `paging.max_size`, caps the page at 10000, and answers with
-the paging envelope below. Total row count is taken from
-`SELECT COUNT(*)` over the same filtered statement.
+Paging is a read-only concern and everything the client sends lives in
+`ja_paging`: `true`, `"true"` or `1` means page 1 at the adapter's default
+page size, and an object carries the requested inputs as `page` and `size`
+(serialized `ja_paging[page]=2&ja_paging[size]=20` on GET). When paging is
+requested, the adapter MUST apply a maximum page size and MUST bound the page
+number. The reference adapter defaults missing or invalid fields to page 1
+and `paging.default_size`, caps `size` at `paging.max_size`, caps the page at
+10000, and answers with the paging envelope below. Total row count is taken
+from `SELECT COUNT(*)` over the same filtered statement.
 
 ### 3.7 Authentication, CSRF and uploads
 

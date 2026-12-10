@@ -13,8 +13,8 @@ export interface JaParams {
   name?: string;
   /** positional query parameters */
   param?: unknown[];
-  /** enable server paging */
-  paging?: boolean;
+  /** enable server paging: true for page 1 at the adapter's default size, or { page, size } */
+  paging?: boolean | { page?: number; size?: number };
   /** ask the backend to decode the payload */
   decode?: boolean;
   /** use the custom query type (getDBCust) on get */

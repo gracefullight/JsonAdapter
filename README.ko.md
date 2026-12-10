@@ -150,7 +150,7 @@ db.get({
 | `host` | `ja_host` | backend host id (멀티 DB) |
 | `name` | `ja_name` | 어댑터에 선언한 쿼리명 |
 | `param` | `ja_param[]` | positional 파라미터 |
-| `paging` | `ja_paging` | 지정했을 때만 전송되며 paging 응답 모양은 어댑터가 결정 |
+| `paging` | `ja_paging` | 지정했을 때만 전송: `true`면 1페이지 + 어댑터 기본 size, `{ page: 2, size: 20 }`으로 페이지와 크기를 직접 지정 |
 | `decode` | `ja_decode` | boolean일 때만 전송 |
 | `type: 'custom'` | `ja_type=getDBCust` | `getDBFunc` 대신 custom 쿼리 분기 사용 |
 
@@ -432,7 +432,7 @@ ja_type=getDBFunc           # type: 'custom'이면 getDBCust
 ja_name=getUser
 ja_param[]=1
 ja_param[]=2
-ja_paging=true              # 지정했을 때만
+ja_paging=true              # 지정했을 때만, 객체 형태는 ja_paging[page]=2&ja_paging[size]=20으로 전송
 ja_decode=true              # boolean일 때만
 ja_filter[0][column]=age
 ja_filter[0][sign]=gt

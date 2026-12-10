@@ -46,8 +46,11 @@ runtime dependency.
   exactly once, directly after `WHERE`; the adapter replaces it with the
   validated conditions, or with `1 = 1` when there are none. Filters sent to
   a query without the marker are refused.
-- `paging` — `default_size` and `max_size` for reads (`ja_page`/`ja_size`
-  are capped).
+- `paging` — `default_size` and `max_size` for reads. The client sends the
+  whole paging request inside `ja_paging`: `true` means page 1 at
+  `default_size`, or `{ page: 2, size: 20 }` requests them explicitly (the
+  GET query string serializes it as `ja_paging[page]=2&ja_paging[size]=20`).
+  Both values are capped.
 - `uploads.folders` — the client folder name mapped to a server directory
   and an optional public URL.
 - `uploads.types` — allowed extensions, MIME types, `max_size` and image

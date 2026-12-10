@@ -365,12 +365,13 @@ final class AdapterTest extends TestCase
 
     public function testPagingCapsThePageSize(): void
     {
+        // The client serializes paging: { page: 1, size: 100 } as
+        // ja_paging[page]=1&ja_paging[size]=100; parse_str hands the adapter
+        // string values.
         [$status, $body] = $this->query('GET', [
             'ja_type' => 'getDBFunc',
             'ja_name' => 'listUsers',
-            'ja_paging' => 'true',
-            'ja_page' => '1',
-            'ja_size' => '100',
+            'ja_paging' => ['page' => '1', 'size' => '100'],
         ]);
         self::assertSame(1, $body['code']);
         self::assertSame(3, $body['page']['size']);
@@ -384,10 +385,23 @@ final class AdapterTest extends TestCase
         [$status, $body] = $this->query('GET', [
             'ja_type' => 'getDBFunc',
             'ja_name' => 'listUsers',
-            'ja_paging' => 'true',
-            'ja_page' => '2',
+            'ja_paging' => ['page' => '2'],
         ]);
         self::assertSame(1, $body['code']);
+        self::assertSame(2, $body['page']['size']);
+        self::assertCount(2, $body['data']);
+        self::assertSame(4, $body['page']['total']);
+    }
+
+    public function testPagingTrueUsesPageOneAndTheDefaultSize(): void
+    {
+        [$status, $body] = $this->query('GET', [
+            'ja_type' => 'getDBFunc',
+            'ja_name' => 'listUsers',
+            'ja_paging' => 'true',
+        ]);
+        self::assertSame(1, $body['code']);
+        self::assertSame(1, $body['page']['page']);
         self::assertSame(2, $body['page']['size']);
         self::assertCount(2, $body['data']);
         self::assertSame(4, $body['page']['total']);
