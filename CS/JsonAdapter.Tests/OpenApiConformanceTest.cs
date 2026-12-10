@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Json.Schema;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace JsonAdapter.Tests;
@@ -98,12 +100,13 @@ public sealed class OpenApiConformanceTest
     private static void AssertConformsTo(JsonNode schema, JsonObject body, string what)
     {
         var result = JsonSchema.FromText(schema.ToJsonString()).Evaluate(
-            body, new EvaluationOptions { OutputFormat = OutputFormat.List });
+            body.AsJsonElement(), new EvaluationOptions { OutputFormat = OutputFormat.List });
+        var failingNodes = string.Join("\n", result.Details
+            .Where(detail => !detail.IsValid)
+            .Select(detail => $"- at {detail.InstanceLocation}: schema {detail.EvaluationPath}"));
         Assert.True(
             result.IsValid,
-            what + " does not conform to docs/openapi.yaml:\n" + string.Join("\n", result.Details
-                .Where(detail => detail.Error is not null)
-                .Select(detail => $"- [{detail.InstanceLocation}/{detail.EvaluationPath}] {detail.Error}")));
+            $"{what} does not conform to docs/openapi.yaml.\n{failingNodes}\nbody: {body.ToJsonString()}");
     }
 
     /// <summary>
@@ -142,7 +145,7 @@ public sealed class OpenApiConformanceTest
 
     private static JsonNode ResolvePointer(string pointer)
     {
-        var node = Spec();
+        JsonNode node = Spec();
         foreach (var raw in pointer.Split('/'))
         {
             var segment = raw.Replace("~1", "/").Replace("~0", "~");
@@ -236,7 +239,7 @@ public sealed class OpenApiConformanceTest
         {
             return JsonValue.Create(integer);
         }
-        if (double.TryParse(text, YamlDotNet.Serialization.YamlFormatter.NumberFormat, out var number))
+        if (double.TryParse(text, CultureInfo.InvariantCulture, out var number))
         {
             return JsonValue.Create(number);
         }
