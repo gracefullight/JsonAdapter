@@ -16,10 +16,12 @@ Response.Charset = "utf-8"
 <!--#include file="inc/ja_upload_helpers.asp"-->
 <!--#include file="inc/ja_upload_image.asp"-->
 <!--#include file="inc/ja_upload_multipart.asp"-->
+<!--#include file="inc/ja_v3.asp"-->
 <!--#include file="inc/ja_upload.asp"-->
+<!--#include file="inc/ja_upload_v3.asp"-->
 <!--#include file="config.asp"-->
 <%
-Dim cfg, method, result, errDetail
+Dim cfg, method, result, errDetail, versionProblem
 
 On Error Resume Next
 Set cfg = JaGetConfig()
@@ -33,6 +35,35 @@ End If
 On Error GoTo 0
 
 method = CStr(Request.ServerVariables("REQUEST_METHOD"))
+
+' Version gate (B.1).
+Set versionProblem = JaVersionProblem(cfg)
+If Not versionProblem Is Nothing Then
+    JaSendProblem 400, versionProblem
+    Response.End
+End If
+
+If JaIsV3Request() Then
+    On Error Resume Next
+    Set result = JaHandleUploadV3(cfg)
+    If Err.Number <> 0 Then
+        errDetail = Err.Description
+        Err.Clear
+        On Error GoTo 0
+        JaLog cfg, "v3 upload unhandled exception", errDetail
+        JaSendProblem 500, JaProblemBody(cfg, 500, "server_error", "Server error", errDetail)
+        Response.End
+    End If
+    On Error GoTo 0
+    If CInt(result("status")) >= 400 Then
+        JaSendProblem CInt(result("status")), result("body")
+    Else
+        JaSendJson CInt(result("status")), result("body")
+    End If
+    Response.End
+End If
+
+' v2 path: unchanged.
 If method <> "POST" Then
     JaSendJson 405, JaErrorBody(cfg, "method not allowed", "upload.asp got " & method)
     Response.End

@@ -19,9 +19,11 @@ Response.Charset = "utf-8"
 <!--#include file="inc/ja_db_exec.asp"-->
 <!--#include file="inc/ja_db_paging.asp"-->
 <!--#include file="inc/ja_db.asp"-->
+<!--#include file="inc/ja_v3.asp"-->
+<!--#include file="inc/ja_v3_db.asp"-->
 <!--#include file="config.asp"-->
 <%
-Dim cfg, method, payload, result, errDetail
+Dim cfg, method, payload, result, errDetail, versionProblem
 
 On Error Resume Next
 Set cfg = JaGetConfig()
@@ -36,6 +38,34 @@ On Error GoTo 0
 
 method = CStr(Request.ServerVariables("REQUEST_METHOD"))
 
+' Version gate (B.1): a present X-JA-Version other than 3 is 400 bad_request.
+Set versionProblem = JaVersionProblem(cfg)
+If Not versionProblem Is Nothing Then
+    JaSendProblem 400, versionProblem
+    Response.End
+End If
+
+If JaIsV3Request() Then
+    On Error Resume Next
+    Set result = JaHandleQueryV3(cfg, method)
+    If Err.Number <> 0 Then
+        errDetail = Err.Description
+        Err.Clear
+        On Error GoTo 0
+        JaLog cfg, "v3 unhandled exception", errDetail
+        JaSendProblem 500, JaProblemBody(cfg, 500, "server_error", "Server error", errDetail)
+        Response.End
+    End If
+    On Error GoTo 0
+    If CInt(result("status")) >= 400 Then
+        JaSendProblem CInt(result("status")), result("body")
+    Else
+        JaSendJson CInt(result("status")), result("body")
+    End If
+    Response.End
+End If
+
+' v2 path: unchanged.
 On Error Resume Next
 Set payload = JaParseRequest(method)
 If Err.Number <> 0 Then
