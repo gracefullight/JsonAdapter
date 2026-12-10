@@ -192,10 +192,13 @@ paths:
           in: query
           required: false
           description: |
-            The paging request. `false` means no paging: the adapter answers with
-            the plain row set and no `page` envelope, exactly as when the field
-            is absent. `true` or `1` asks for page 1 at the adapter's default page
-            size. To request a specific page or size, send `ja_paging[page]` and
+            The paging request. On GET every scalar arrives as a string, so the
+            client's `paging: false` travels as the literal text `false`, and
+            `false` means no paging: the adapter answers with the plain row set
+            and no `page` envelope, exactly as when the field is absent (the
+            falsy spellings `0` and an empty string are treated the same way).
+            `true` or `1` asks for page 1 at the adapter's default page size. To
+            request a specific page or size, send `ja_paging[page]` and
             `ja_paging[size]`, the object shape the client serializes as
             `ja_paging[page]=2&ja_paging[size]=20`.
           schema:
