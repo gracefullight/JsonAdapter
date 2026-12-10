@@ -49,7 +49,7 @@ public class UploadServletTest {
         config.uploadTypes.put("document", doc);
 
         servlet = new UploadServlet();
-        servlet.initForTest(config, (ctx, req) -> true);
+        servlet.initForTest(config, (ctx, req) -> AuthResult.ALLOW);
     }
 
     private JsonNode invoke(String folder, String type, String filename, byte[] content, String contentType) throws Exception {

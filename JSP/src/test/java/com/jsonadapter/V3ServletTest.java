@@ -1,0 +1,594 @@
+package com.jsonadapter;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Protocol v3 tests for the JSP adapter (docs/backend-contract.md Part B).
+ */
+public class V3ServletTest {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private AdapterConfig config;
+    private JsonAdapterServlet servlet;
+    private UploadServlet uploadServlet;
+    private Path uploadDir;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        uploadDir = Files.createTempDirectory("ja_v3_uploads_");
+        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:v3test;DB_CLOSE_DELAY=-1", "sa", "")) {
+            try (Statement st = conn.createStatement()) {
+                st.execute("DROP TABLE IF EXISTS users");
+                st.execute("CREATE TABLE users (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100), age INT, created_at VARCHAR(20))");
+                st.execute("INSERT INTO users(name, age, created_at) VALUES ('alice', 30, '2026-01-01')");
+                st.execute("INSERT INTO users(name, age, created_at) VALUES ('bob', 40, '2026-02-01')");
+                st.execute("INSERT INTO users(name, age, created_at) VALUES ('carol', 20, '2026-03-01')");
+                st.execute("INSERT INTO users(name, age, created_at) VALUES ('dave', 50, '2026-04-01')");
+            }
+        }
+        config = baseConfig();
+        servlet = new JsonAdapterServlet();
+        servlet.initForTest(config, (ctx, req) -> AuthResult.ALLOW);
+        uploadServlet = new UploadServlet();
+        uploadServlet.initForTest(config, (ctx, req) -> AuthResult.ALLOW);
+    }
+
+    private AdapterConfig baseConfig() {
+        AdapterConfig cfg = new AdapterConfig();
+        cfg.debug = false;
+        cfg.defaultHost = "main";
+        cfg.pagingDefaultSize = 2;
+        cfg.pagingMaxSize = 3;
+        cfg.filtersMaxInValues = 3;
+
+        AdapterConfig.HostConfig host = new AdapterConfig.HostConfig();
+        host.dsn = "jdbc:h2:mem:v3test;DB_CLOSE_DELAY=-1";
+        host.user = "sa";
+        host.password = "";
+
+        host.queries.put("getUser", v3Query("read", "SELECT id, name, age FROM users WHERE id = :id", List.of("id"), List.of()));
+        host.queries.put("listUsers", v3Query("read", "SELECT id, name, age FROM users WHERE {filters} ORDER BY id", List.of(), List.of("id", "name", "age", "created_at")));
+        host.queries.put("noFilterUsers", v3Query("read", "SELECT id, name FROM users", List.of(), List.of()));
+        host.queries.put("insertUser", v3Query("write", "INSERT INTO users (name, age) VALUES (:name, :age)", List.of("name", "age"), List.of()));
+        host.queries.put("renameUser", v3Query("write", "UPDATE users SET name = :name WHERE id = :id", List.of("name", "id"), List.of()));
+
+        AdapterConfig.QueryConfig v2User = new AdapterConfig.QueryConfig();
+        v2User.sql = "SELECT id, name, age FROM users WHERE id = ?";
+        v2User.filters.add("id");
+        host.queries.put("v2User", v2User);
+
+        cfg.hosts.put("main", host);
+
+        AdapterConfig.UploadFolder folder = new AdapterConfig.UploadFolder();
+        folder.dir = uploadDir.toString();
+        folder.url = "/storage/doc";
+        cfg.uploadFolders.put("doc", folder);
+        cfg.uploadDefaultType = "document";
+
+        AdapterConfig.UploadType doc = new AdapterConfig.UploadType();
+        doc.extensions.add("txt");
+        doc.mimeTypes.add("text/plain");
+        doc.maxSize = 100;
+        cfg.uploadTypes.put("document", doc);
+        return cfg;
+    }
+
+    private AdapterConfig.QueryConfig v3Query(String kind, String sql, List<String> params, List<String> filters) {
+        AdapterConfig.QueryConfig q = new AdapterConfig.QueryConfig();
+        q.kind = kind;
+        q.connection = "main";
+        q.sql = sql;
+        q.params.addAll(params);
+        q.filters.addAll(filters);
+        return q;
+    }
+
+    private JsonNode invoke(String method, String queryString, String body) throws Exception {
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, queryString, body)
+                .header("X-JA-Version", "3");
+        if (body != null) {
+            req.contentType("application/json; charset=UTF-8");
+        }
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        servlet.service(req, resp);
+        return MAPPER.readTree(resp.body());
+    }
+
+    private FakeServletSupport.FakeResponse invokeRaw(String method, String queryString, String body, Map<String, String> headers) throws Exception {
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, queryString, body);
+        if (headers != null) {
+            headers.forEach(req::header);
+        }
+        if (body != null) {
+            req.contentType("application/json; charset=UTF-8");
+        }
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        servlet.service(req, resp);
+        return resp;
+    }
+
+    private JsonNode invokeV3Raw(String method, String queryString, String body) throws Exception {
+        return invoke(method, queryString, body);
+    }
+
+    private static String enc(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    /** H2 reports column labels uppercase; read a row field case-insensitively. */
+    private static JsonNode field(JsonNode row, String name) {
+        for (String key : List.of(name, name.toUpperCase(), name.toLowerCase())) {
+            if (row.has(key)) {
+                return row.get(key);
+            }
+        }
+        throw new AssertionError("missing field " + name + " in " + row);
+    }
+
+    private static String paramsJson(String json) {
+        return enc(json);
+    }
+
+    private void assertProblem(JsonNode body, int status, String code) {
+        assertEquals("about:blank", body.get("type").asText());
+        assertEquals(status, body.get("status").asInt());
+        assertEquals(code, body.get("code").asText());
+        assertTrue(body.has("title"));
+        assertFalse(body.has("detail"), "detail must be omitted when debug is off: " + body);
+    }
+
+    // --- version selection ---------------------------------------------------
+
+    @Test
+    void missingVersionHeaderUsesV2Path() throws Exception {
+        FakeServletSupport.FakeResponse resp = invokeRaw("GET", "ja_type=getDBFunc&ja_name=v2User&ja_param[]=1", null, Map.of());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertEquals(200, resp.getStatus());
+        assertEquals("application/json; charset=utf-8", resp.getContentType());
+        assertEquals(1, body.get("code").asInt());
+        assertEquals("alice", field(body.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void unknownVersionIs400Problem() throws Exception {
+        FakeServletSupport.FakeResponse resp = invokeRaw("GET", "name=getUser", null, Map.of("X-JA-Version", "2"));
+        assertEquals(400, resp.getStatus());
+        assertEquals("application/problem+json; charset=utf-8", resp.getContentType());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void versionThreeSelectsV3() throws Exception {
+        JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":2}"), null);
+        assertEquals("bob", field(body.get("data").get(0), "name").asText());
+    }
+
+    // --- reads ---------------------------------------------------------------
+
+    @Test
+    void readReturnsDataOnly() throws Exception {
+        JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
+        assertEquals(1, body.get("data").size());
+        assertEquals("alice", field(body.get("data").get(0), "name").asText());
+        assertFalse(body.has("page"));
+    }
+
+    @Test
+    void readWithPagingReturnsPageEnvelope() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=2&size=2", null);
+        assertEquals(2, body.get("page").get("page").asInt());
+        assertEquals(2, body.get("page").get("size").asInt());
+        assertEquals(4, body.get("page").get("total").asInt());
+        assertEquals(2, body.get("data").size());
+    }
+
+    @Test
+    void readSizeIsClampedToMax() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=1&size=99", null);
+        assertEquals(3, body.get("page").get("size").asInt());
+        assertEquals(3, body.get("data").size());
+    }
+
+    @Test
+    void readMissingSizeUsesDefault() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=1", null);
+        assertEquals(2, body.get("page").get("size").asInt());
+    }
+
+    @Test
+    void readSizeWithoutPageIsIgnored() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&size=1", null);
+        assertFalse(body.has("page"));
+        assertEquals(4, body.get("data").size());
+    }
+
+    @Test
+    void readPageBelowOneIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=0", null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void readNonIntegerPageIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=abc", null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void readNonIntegerSizeIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=1&size=1.5", null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void readSizeBelowOneIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=1&size=0", null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void readMissingNameIs400() throws Exception {
+        JsonNode body = invoke("GET", "params=" + paramsJson("{}"), null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void readUnknownQueryIs404() throws Exception {
+        JsonNode body = invoke("GET", "name=nope&params=" + paramsJson("{}"), null);
+        assertProblem(body, 404, "unknown_query");
+    }
+
+    @Test
+    void readCalledOnWriteQueryIs405() throws Exception {
+        JsonNode body = invoke("GET", "name=insertUser&params=" + paramsJson("{\"name\":\"x\",\"age\":1}"), null);
+        assertProblem(body, 405, "wrong_method");
+    }
+
+    @Test
+    void readWithPostIs405() throws Exception {
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null,
+                "{\"name\":\"getUser\",\"params\":{\"id\":1}}").header("X-JA-Version", "3");
+        req.contentType("application/json; charset=UTF-8");
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        servlet.service(req, resp);
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertProblem(body, 405, "wrong_method");
+    }
+
+    // --- named parameters ----------------------------------------------------
+
+    @Test
+    void missingDeclaredParamIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{}"), null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void unknownParamIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1,\"x\":2}"), null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void arrayParamValueIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":[1]}"), null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void malformedParamsJsonIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=getUser&params=" + enc("{not json"), null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    // --- filters -------------------------------------------------------------
+
+    private JsonNode filtered(String filtersJson) throws Exception {
+        return invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&filter=" + enc(filtersJson), null);
+    }
+
+    @Test
+    void filterEq() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"name\",\"op\":\"eq\",\"value\":\"bob\"}]");
+        assertEquals(1, body.get("data").size());
+        assertEquals("bob", field(body.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void filterNe() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"name\",\"op\":\"ne\",\"value\":\"bob\"}]");
+        assertEquals(3, body.get("data").size());
+    }
+
+    @Test
+    void filterLtGt() throws Exception {
+        assertEquals(1, filtered("[{\"column\":\"age\",\"op\":\"lt\",\"value\":30}]").get("data").size());
+        assertEquals(1, filtered("[{\"column\":\"age\",\"op\":\"gt\",\"value\":40}]").get("data").size());
+    }
+
+    @Test
+    void filterLteGte() throws Exception {
+        assertEquals(2, filtered("[{\"column\":\"age\",\"op\":\"lte\",\"value\":30}]").get("data").size());
+        assertEquals(2, filtered("[{\"column\":\"age\",\"op\":\"gte\",\"value\":40}]").get("data").size());
+    }
+
+    @Test
+    void filterLike() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"name\",\"op\":\"like\",\"value\":\"a%\"}]");
+        assertEquals(1, body.get("data").size());
+    }
+
+    @Test
+    void filterIn() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"id\",\"op\":\"in\",\"value\":[1,3]}]");
+        assertEquals(2, body.get("data").size());
+    }
+
+    @Test
+    void filterNotIn() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"id\",\"op\":\"notin\",\"value\":[1,3]}]");
+        assertEquals(2, body.get("data").size());
+    }
+
+    @Test
+    void filterBetween() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"age\",\"op\":\"between\",\"value\":[30,40]}]");
+        assertEquals(2, body.get("data").size());
+    }
+
+    @Test
+    void filterRefusedColumnIs400() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"password\",\"op\":\"eq\",\"value\":\"x\"}]");
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void filterUnknownOpIs400() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"name\",\"op\":\"drop\",\"value\":\"x\"}]");
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void filterInEmptyArrayIs400() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"id\",\"op\":\"in\",\"value\":[]}]");
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void filterBetweenNeedsTwo() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"age\",\"op\":\"between\",\"value\":[1]}]");
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void filterScalarOpWithArrayIs400() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"age\",\"op\":\"eq\",\"value\":[1,2]}]");
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void filterOnQueryWithoutAllowlistIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=noFilterUsers&params=" + paramsJson("{}") + "&filter=" + enc("[{\"column\":\"id\",\"op\":\"eq\",\"value\":1}]"), null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void injectionAttemptInFilterValueIsBound() throws Exception {
+        JsonNode body = filtered("[{\"column\":\"name\",\"op\":\"eq\",\"value\":\"alice' OR '1'='1\"}]");
+        assertEquals(0, body.get("data").size());
+    }
+
+    // --- writes --------------------------------------------------------------
+
+    @Test
+    void writeInsertReturnsAffectedAndInsertId() throws Exception {
+        JsonNode body = invoke("POST", null, "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":99}}");
+        assertEquals(1, body.get("affected").asInt());
+        assertTrue(body.get("insertId").isNumber());
+        assertFalse(body.has("data"));
+    }
+
+    @Test
+    void writeUpdateReturnsAffected() throws Exception {
+        JsonNode body = invoke("POST", null, "{\"name\":\"renameUser\",\"params\":{\"name\":\"bobby\",\"id\":2}}");
+        assertEquals(1, body.get("affected").asInt());
+    }
+
+    @Test
+    void writeCalledOnReadQueryIs405() throws Exception {
+        JsonNode body = invoke("POST", null, "{\"name\":\"getUser\",\"params\":{\"id\":1}}");
+        assertProblem(body, 405, "wrong_method");
+    }
+
+    @Test
+    void writeNonJsonContentTypeIs415() throws Exception {
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null,
+                "{\"name\":\"insertUser\",\"params\":{\"name\":\"x\",\"age\":1}}").header("X-JA-Version", "3");
+        req.contentType("text/plain");
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        servlet.service(req, resp);
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertProblem(body, 415, "unsupported_type");
+    }
+
+    @Test
+    void writeUnknownQueryIs404() throws Exception {
+        JsonNode body = invoke("POST", null, "{\"name\":\"nope\",\"params\":{}}");
+        assertProblem(body, 404, "unknown_query");
+    }
+
+    // --- auth ----------------------------------------------------------------
+
+    @Test
+    void denyReturns403() throws Exception {
+        servlet.initForTest(config, (ctx, req) -> AuthResult.DENY);
+        JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
+        assertProblem(body, 403, "forbidden");
+    }
+
+    @Test
+    void unauthenticatedReturns401() throws Exception {
+        servlet.initForTest(config, (ctx, req) -> AuthResult.UNAUTHENTICATED);
+        JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
+        assertProblem(body, 401, "unauthenticated");
+    }
+
+    @Test
+    void hookThatThrowsReturns403() throws Exception {
+        servlet.initForTest(config, (ctx, req) -> {
+            throw new IllegalStateException("boom");
+        });
+        JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
+        assertProblem(body, 403, "forbidden");
+    }
+
+    @Test
+    void noHookAllowsReads() throws Exception {
+        servlet.initForTest(config, null);
+        JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
+        assertEquals("alice", field(body.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void noHookRefusesWrites() throws Exception {
+        servlet.initForTest(config, null);
+        JsonNode body = invoke("POST", null, "{\"name\":\"insertUser\",\"params\":{\"name\":\"x\",\"age\":1}}");
+        assertProblem(body, 403, "forbidden");
+    }
+
+    // --- v3 uploads ----------------------------------------------------------
+
+    private FakeServletSupport.FakeResponse upload(String folder, String filename, byte[] content, String contentType, JsonAdapterAuth auth) throws Exception {
+        uploadServlet.initForTest(config, auth);
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, null)
+                .header("X-JA-Version", "3");
+        if (folder != null) req.param("folder", folder);
+        req.param("type", "document");
+        req.part("file", new FakeServletSupport.FakePart(filename, content, contentType));
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        uploadServlet.doPost(req, resp);
+        return resp;
+    }
+
+    @Test
+    void v3UploadReturns201AndBody() throws Exception {
+        FakeServletSupport.FakeResponse resp = upload("doc", "notes.txt", "hello".getBytes(), "text/plain", (ctx, req) -> AuthResult.ALLOW);
+        assertEquals(201, resp.getStatus());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertTrue(body.get("file").asText().matches("^[0-9a-f]{32}\\.txt$"));
+        assertEquals("doc", body.get("folder").asText());
+        assertEquals(5, body.get("size").asInt());
+        assertTrue(body.get("url").asText().startsWith("/storage/doc/"));
+        assertFalse(body.has("code"));
+    }
+
+    @Test
+    void v3UploadOversizeIs413() throws Exception {
+        byte[] big = new byte[200];
+        big[0] = 'h';
+        FakeServletSupport.FakeResponse resp = upload("doc", "notes.txt", big, "text/plain", (ctx, req) -> AuthResult.ALLOW);
+        assertEquals(413, resp.getStatus());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertProblem(body, 413, "too_large");
+    }
+
+    @Test
+    void v3UploadBadTypeIs415() throws Exception {
+        FakeServletSupport.FakeResponse resp = upload("doc", "shell.exe", "x".getBytes(), "application/x-msdownload", (ctx, req) -> AuthResult.ALLOW);
+        assertEquals(415, resp.getStatus());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertProblem(body, 415, "unsupported_type");
+    }
+
+    @Test
+    void v3UploadDeniedIs403() throws Exception {
+        FakeServletSupport.FakeResponse resp = upload("doc", "notes.txt", "hello".getBytes(), "text/plain", (ctx, req) -> AuthResult.DENY);
+        assertEquals(403, resp.getStatus());
+        assertProblem(MAPPER.readTree(resp.body()), 403, "forbidden");
+    }
+
+    @Test
+    void v3UploadUnauthenticatedIs401() throws Exception {
+        FakeServletSupport.FakeResponse resp = upload("doc", "notes.txt", "hello".getBytes(), "text/plain", (ctx, req) -> AuthResult.UNAUTHENTICATED);
+        assertEquals(401, resp.getStatus());
+        assertProblem(MAPPER.readTree(resp.body()), 401, "unauthenticated");
+    }
+
+    @Test
+    void v3UploadWithoutHookIs403() throws Exception {
+        FakeServletSupport.FakeResponse resp = upload("doc", "notes.txt", "hello".getBytes(), "text/plain", null);
+        assertEquals(403, resp.getStatus());
+        assertProblem(MAPPER.readTree(resp.body()), 403, "forbidden");
+    }
+
+    // --- safety headers / debug -----------------------------------------------
+
+    @Test
+    void responsesCarrySafetyHeaders() throws Exception {
+        FakeServletSupport.FakeResponse resp = invokeRaw("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null, Map.of("X-JA-Version", "3"));
+        assertEquals("nosniff", resp.getHeader("X-Content-Type-Options"));
+        assertEquals("no-store", resp.getHeader("Cache-Control"));
+    }
+
+    @Test
+    void errorResponsesCarrySafetyHeaders() throws Exception {
+        FakeServletSupport.FakeResponse resp = invokeRaw("GET", "name=nope&params=" + paramsJson("{}"), null, Map.of("X-JA-Version", "3"));
+        assertEquals("nosniff", resp.getHeader("X-Content-Type-Options"));
+        assertEquals("no-store", resp.getHeader("Cache-Control"));
+        assertEquals("application/problem+json; charset=utf-8", resp.getContentType());
+    }
+
+    @Test
+    void debugAddsDetail() throws Exception {
+        config.debug = true;
+        JsonNode body = invoke("GET", "name=nope&params=" + paramsJson("{}"), null);
+        assertEquals(404, body.get("status").asInt());
+        assertTrue(body.has("detail"));
+    }
+
+    @Test
+    void authContextCarriesV3Fields() throws Exception {
+        List<Map<String, Object>> seen = new ArrayList<>();
+        servlet.initForTest(config, (ctx, req) -> {
+            seen.add(ctx);
+            return AuthResult.ALLOW;
+        });
+        invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
+        assertEquals("read", seen.get(0).get("operation"));
+        assertEquals("getUser", seen.get(0).get("name"));
+        assertEquals("GET", seen.get(0).get("method"));
+        assertTrue(seen.get(0).containsKey("headers"));
+    }
+
+    @Test
+    void exampleConfigLoadsWithV3Queries() throws Exception {
+        Path example = Path.of("src", "main", "resources", "jsonadapter.example.json");
+        assertTrue(Files.exists(example), "example config must exist");
+        AdapterConfig loaded = AdapterConfig.load(example.toString());
+        AdapterConfig.QueryConfig read = loaded.hosts.get("main").queries.get("v3ListUsers");
+        assertNotNull(read);
+        assertTrue(read.isV3Read());
+        assertEquals(List.of("id", "name", "age", "created_at"), read.filters);
+        AdapterConfig.QueryConfig write = loaded.hosts.get("main").queries.get("v3InsertUser");
+        assertNotNull(write);
+        assertTrue(write.isV3Write());
+        assertEquals(List.of("name", "age"), write.params);
+    }
+}

@@ -1,8 +1,14 @@
+// JsonAdapter JSP adapter configuration. Copy next to the webapp and point
+// the jsonadapter.config init param, system property or JSONADAPTER_CONFIG
+// environment variable at it. Comments and trailing commas are accepted.
 {
+  // When true, v2 and v3 error bodies include a "detail" field with diagnostics.
   "debug": false,
   "log": null,
   "defaultHost": "main",
   "auth": {
+    // Fully qualified class implementing com.jsonadapter.JsonAdapterAuth.
+    // null: reads run, every write and every upload is refused.
     "hook": null
   },
   "paging": {
@@ -18,6 +24,7 @@
       "user": "app",
       "password": "change-me",
       "queries": {
+        // --- v2 queries: selected by ja_type, positional ? placeholders ---
         "getUser": {
           "sql": "SELECT id, name, age FROM users WHERE id = ?",
           "filters": ["id", "name", "age"]
@@ -43,6 +50,39 @@
         "monthlyReport": {
           "sql": "SELECT name, age FROM users WHERE age > ?",
           "custom": true
+        },
+
+        // --- v3 queries: selected by name with X-JA-Version: 3 ---
+        // kind: "read" (GET) or "write" (POST JSON body).
+        // connection: host name whose dsn is used (default: defaultHost).
+        // sql: fixed SQL with :name placeholders; {filters} marks the read
+        //      filter position.
+        // params: allowed parameter names (each must be sent).
+        // filters: allowed filter columns (read queries only).
+        "v3GetUser": {
+          "kind": "read",
+          "connection": "main",
+          "sql": "SELECT id, name, age FROM users WHERE id = :id",
+          "params": ["id"]
+        },
+        "v3ListUsers": {
+          "kind": "read",
+          "connection": "main",
+          "sql": "SELECT id, name, age, created_at FROM users WHERE {filters} ORDER BY id",
+          "params": [],
+          "filters": ["id", "name", "age", "created_at"]
+        },
+        "v3InsertUser": {
+          "kind": "write",
+          "connection": "main",
+          "sql": "INSERT INTO users (name, age) VALUES (:name, :age)",
+          "params": ["name", "age"]
+        },
+        "v3RenameUser": {
+          "kind": "write",
+          "connection": "main",
+          "sql": "UPDATE users SET name = :name WHERE id = :id",
+          "params": ["name", "id"]
         }
       }
     }

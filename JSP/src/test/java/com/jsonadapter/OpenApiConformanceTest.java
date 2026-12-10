@@ -55,7 +55,7 @@ public class OpenApiConformanceTest {
         }
 
         config = baseConfig();
-        JsonAdapterAuth auth = (ctx, req) -> true;
+        JsonAdapterAuth auth = (ctx, req) -> AuthResult.ALLOW;
         servlet = new JsonAdapterServlet();
         servlet.initForTest(config, auth);
         uploadServlet = new UploadServlet();
