@@ -26,7 +26,8 @@ runtime dependency.
    query allowlist. `config.php` is git-ignored; never commit credentials.
 3. Point `auth.hook` at your session and same-origin/token check. While it
    is `null`, the adapter refuses every write (`setDBFunc`) and every
-   upload; reads still run.
+   upload; reads still run, unauthenticated — configure the hook if a query
+   must not be exposed to anonymous users.
 4. Make sure PHP can write to the configured upload directories, and that
    they live outside the web root (or have script execution disabled).
 5. php.ini expectations: the `pdo_*` extension for your database plus
@@ -46,8 +47,11 @@ runtime dependency.
   exactly once, directly after `WHERE`; the adapter replaces it with the
   validated conditions, or with `1 = 1` when there are none. Filters sent to
   a query without the marker are refused.
-- `paging` — `default_size` and `max_size` for reads (`ja_page`/`ja_size`
-  are capped).
+- `paging` — `default_size` and `max_size` for reads. The client sends the
+  whole paging request inside `ja_paging`: `true` means page 1 at
+  `default_size`, or `{ page: 2, size: 20 }` requests them explicitly (the
+  GET query string serializes it as `ja_paging[page]=2&ja_paging[size]=20`).
+  Both values are capped.
 - `uploads.folders` — the client folder name mapped to a server directory
   and an optional public URL.
 - `uploads.types` — allowed extensions, MIME types, `max_size` and image
@@ -65,18 +69,30 @@ runtime dependency.
         if (!$context['is_write']) {
             return true;
         }
-        $origin = $context['headers']['Origin']
-            ?? $context['headers']['Referer']
-            ?? '';
-        return str_starts_with($origin, 'https://your-site.example');
+        // Writes must come from this site. Compare the exact origin
+        // (scheme + host + port), never a prefix: a prefix check would
+        // let https://your-site.example.evil.com through.
+        $allowedOrigins = ['https://your-site.example'];
+        $origin = $context['headers']['Origin'] ?? '';
+        if ($origin === '' && isset($context['headers']['Referer'])) {
+            $parts = parse_url($context['headers']['Referer']);
+            $origin = isset($parts['scheme'], $parts['host'])
+                ? $parts['scheme'] . '://' . $parts['host']
+                  . (isset($parts['port']) ? ':' . $parts['port'] : '')
+                : '';
+        }
+        return $origin !== '' && in_array($origin, $allowedOrigins, true);
     },
 ],
 ```
 
 It runs for every query request and every upload, and returns `true` to
-allow. Enforce same-origin (via `Origin`/`Referer`) or a per-session token
-on writes; `x-ja-callfrom` is client-controlled and never sufficient on its
-own.
+allow. On writes, enforce same-origin by comparing the exact origin — the
+`Origin` header, or the scheme + host + port parsed from `Referer` — against
+a configured allowlist (a prefix check such as
+`str_starts_with($origin, 'https://your-site.example')` is bypassed by
+`https://your-site.example.evil.com`), or require a per-session token.
+`x-ja-callfrom` is client-controlled and never sufficient on its own.
 
 ## Tests
 

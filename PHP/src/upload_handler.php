@@ -117,7 +117,7 @@ function ja_run_upload(array $config, array $files, array $post, bool $realUploa
         $maxWidth = (int) ($type['max_width'] ?? 0);
         $maxHeight = (int) ($type['max_height'] ?? 0);
         if (($maxWidth > 0 && $width > $maxWidth) || ($maxHeight > 0 && $height > $maxHeight)) {
-            throw new JaError('upload refused', "image is ${width}x${height}, max ${maxWidth}x${maxHeight}");
+            throw new JaError('upload refused', "image is {$width}x{$height}, max {$maxWidth}x{$maxHeight}");
         }
     }
 
