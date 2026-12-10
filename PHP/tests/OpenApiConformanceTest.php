@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JsonSchema\Constraints\Constraint;
 use JsonSchema\Validator;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Yaml\Yaml;
@@ -159,7 +158,6 @@ final class OpenApiConformanceTest extends TestCase
         $validator->validate(
             json_decode(json_encode($body), false, 512, JSON_THROW_ON_ERROR),
             json_decode(json_encode($this->resolveRefs($schema)), false, 512, JSON_THROW_ON_ERROR),
-            Constraint::CHECK_MODE_VALIDATE_ONLY,
         );
 
         self::assertTrue(
