@@ -1,0 +1,115 @@
+// JsonAdapter JSP adapter configuration. Copy next to the webapp and point
+// the jsonadapter.config init param, system property or JSONADAPTER_CONFIG
+// environment variable at it. Comments and trailing commas are accepted.
+{
+  // When true, v2 and v3 error bodies include a "detail" field with diagnostics.
+  "debug": false,
+  "log": null,
+  "defaultHost": "main",
+  "auth": {
+    // Fully qualified class implementing com.jsonadapter.JsonAdapterAuth
+    // (boolean) or com.jsonadapter.JsonAdapterAuthorizer (ALLOW/DENY/
+    // UNAUTHENTICATED); the authorizer wins if both are implemented.
+    // null: reads run, every write and every upload is refused.
+    "hook": null
+  },
+  "paging": {
+    "defaultSize": 20,
+    "maxSize": 100
+  },
+  "filters": {
+    "maxInValues": 100
+  },
+  "hosts": {
+    "main": {
+      "dsn": "jdbc:mysql://localhost:3306/app?useUnicode=true&characterEncoding=utf8",
+      "user": "app",
+      "password": "change-me",
+      "queries": {
+        // --- v2 queries: selected by ja_type, positional ? placeholders ---
+        "getUser": {
+          "sql": "SELECT id, name, age FROM users WHERE id = ?",
+          "filters": ["id", "name", "age"]
+        },
+        "searchUsers": {
+          "sql": "SELECT id, name, age FROM users WHERE {filters}",
+          "filters": ["name", "age", "created_at"]
+        },
+        "insertUser": {
+          "sql": "INSERT INTO users (name, age) VALUES (?, ?)",
+          "write": true
+        },
+        "updateUser": {
+          "sql": "UPDATE users SET name = ? WHERE {filters}",
+          "write": true,
+          "filters": ["id", "name"]
+        },
+        "deleteUser": {
+          "sql": "DELETE FROM users WHERE {filters}",
+          "write": true,
+          "filters": ["id"]
+        },
+        "monthlyReport": {
+          "sql": "SELECT name, age FROM users WHERE age > ?",
+          "custom": true
+        },
+
+        // --- v3 queries: selected by name with X-JA-Version: 3 ---
+        // kind: "read" (GET) or "write" (POST JSON body).
+        // connection: host name whose dsn is used (default: defaultHost).
+        // sql: fixed SQL with :name placeholders; {filters} marks the read
+        //      filter position.
+        // params: allowed parameter names (each must be sent).
+        // filters: allowed filter columns (read queries only).
+        "v3GetUser": {
+          "kind": "read",
+          "connection": "main",
+          "sql": "SELECT id, name, age FROM users WHERE id = :id",
+          "params": ["id"]
+        },
+        "v3ListUsers": {
+          "kind": "read",
+          "connection": "main",
+          "sql": "SELECT id, name, age, created_at FROM users WHERE {filters} ORDER BY id",
+          "params": [],
+          "filters": ["id", "name", "age", "created_at"]
+        },
+        "v3InsertUser": {
+          "kind": "write",
+          "connection": "main",
+          "sql": "INSERT INTO users (name, age) VALUES (:name, :age)",
+          "params": ["name", "age"]
+        },
+        "v3RenameUser": {
+          "kind": "write",
+          "connection": "main",
+          "sql": "UPDATE users SET name = :name WHERE id = :id",
+          "params": ["name", "id"]
+        }
+      }
+    }
+  },
+  "uploads": {
+    "defaultType": "document",
+    "folders": {
+      "doc": {
+        "dir": "/srv/storage/uploads/doc",
+        "url": "/storage/uploads/doc"
+      }
+    },
+    "types": {
+      "image": {
+        "extensions": ["jpg", "jpeg", "png", "gif", "webp"],
+        "mimeTypes": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "maxSize": 10485760,
+        "maxWidth": 4000,
+        "maxHeight": 4000
+      },
+      "document": {
+        "extensions": ["pdf", "txt", "csv"],
+        "mimeTypes": ["application/pdf", "text/plain", "text/csv"],
+        "maxSize": 20971520
+      }
+    }
+  }
+}
