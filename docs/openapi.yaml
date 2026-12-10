@@ -1230,7 +1230,15 @@ components:
           type: integer
         code:
           type: string
-          enum: [bad_request, unauthenticated, forbidden, unknown_query, wrong_method, too_large, unsupported_type, server_error]
+          enum:
+            - bad_request
+            - unauthenticated
+            - forbidden
+            - unknown_query
+            - wrong_method
+            - too_large
+            - unsupported_type
+            - server_error
         detail:
           type: string
           description: Optional diagnostic detail; present only when adapter debug is enabled.
@@ -1311,6 +1319,10 @@ components:
       properties:
         file: { type: string, description: Server-generated stored file name. }
         folder: { type: string, description: Configured folder name. }
-        size: { type: integer, minimum: 0, description: Stored file size in bytes. }
-        url: { type: string, description: Public URL when the adapter can produce one. }
-
+        size:
+          { type: integer, minimum: 0, description: Stored file size in bytes. }
+        url:
+          {
+            type: string,
+            description: Public URL when the adapter can produce one.,
+          }
