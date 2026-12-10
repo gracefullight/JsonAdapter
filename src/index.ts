@@ -25,10 +25,9 @@ export { file } from './file';
 export { fill } from './fill';
 export { filter } from './filter';
 export { format } from './format';
-export { promise } from './promise';
 export type { LogLevel } from './logger';
+export { promise } from './promise';
 export type { JaDeferred, JaFilter, JaParams, JaUploadOptions } from './types';
-
 export function get(p: JaParams, url?: string): JaDeferred {
   const params = url
     ? p

@@ -47,23 +47,25 @@ describe('log levels', () => {
     db.setLogLevel('debug');
     db.log('visible');
     db.get({ host: 'h', name: 'q', param: [] });
-    expect(log.mock.calls.some((c) => String(c[0]).includes('visible'))).toBe(true);
-    expect(log.mock.calls.some((c) => String(c[0]).includes('JsonAdapter::get'))).toBe(true);
+    expect(log.mock.calls.some((c) => String(c[0]).includes('visible'))).toBe(
+      true,
+    );
+    expect(
+      log.mock.calls.some((c) => String(c[0]).includes('JsonAdapter::get')),
+    ).toBe(true);
   });
-
   it('emits info logs at info but not at warn', () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
 
     db.setLogLevel('warn');
-    db.promise.set([{ then() {} }]);
+    db.promise.set([{}]);
     expect(info).not.toHaveBeenCalled();
 
     db.setLogLevel('info');
-    db.promise.set([{ then() {} }]);
+    db.promise.set([{}]);
     expect(info).toHaveBeenCalledTimes(1);
     expect(String(info.mock.calls[0][0])).toContain('promise Array setting!!');
   });
-
   it('emits warn logs at warn but not at error', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -89,9 +91,10 @@ describe('log levels', () => {
     db.promise.start();
     db.promise.result([[{ code: 0 }, 'error', { status: 500 }]]);
     expect(errorSpy).toHaveBeenCalled();
-    expect(errorSpy.mock.calls.some((c) => String(c[0]).includes('promise error'))).toBe(true);
+    expect(
+      errorSpy.mock.calls.some((c) => String(c[0]).includes('promise error')),
+    ).toBe(true);
   });
-
   it('keeps debug(true) and debug(false) compatibility', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
@@ -123,10 +126,11 @@ describe('log levels', () => {
     expect(result).toBe('warn');
     expect(db.getLogLevel()).toBe(before);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0][0])).toContain('invalid log level ignored');
+    expect(String(warn.mock.calls[0][0])).toContain(
+      'invalid log level ignored',
+    );
     expect(String(warn.mock.calls[0][0])).toContain('verbose');
   });
-
   it('does not warn on invalid level when current level disallows warn', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 

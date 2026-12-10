@@ -1,8 +1,6 @@
 import { getLogLevel, logAt, resetLogLevel, setLogLevel } from './logger';
-import type { LogLevel } from './logger';
 
 export type { LogLevel } from './logger';
-
 export function dbLog(msg: unknown): void {
   logAt('debug', msg);
 }

@@ -13,12 +13,8 @@ const DEFAULT_LEVEL: LogLevel = 'silent';
 let currentLevel: LogLevel = DEFAULT_LEVEL;
 
 function isLogLevel(value: unknown): value is LogLevel {
-  return (
-    typeof value === 'string' &&
-    Object.prototype.hasOwnProperty.call(LEVEL_PRIORITY, value)
-  );
+  return typeof value === 'string' && Object.hasOwn(LEVEL_PRIORITY, value);
 }
-
 function dateFormatter(d: Date): string {
   return (
     d.getFullYear() +
