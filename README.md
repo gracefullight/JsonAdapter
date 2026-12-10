@@ -510,7 +510,9 @@ only needed to work on this repository (see [Development](#development)).
 | `json_adapter.js` | **legacy JsonAdapter 1.2**, the jQuery-based build, kept for pages that must stay on jQuery (only lint-cosmetic edits since 1.x) |
 | `test/` | vitest suite (`npm test`) |
 | `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, tests) |
-| `ASP/`, `JSP/`, `CS/` | placeholder folders for the coming backend adapters |
+| `ASP/` | Classic ASP (VBScript) backend adapter for IIS (**unverified**: no automated CI/runtime test in this repo; see `ASP/README.md`) |
+| `JSP/` | Jakarta Servlet 6 / Java 21 adapter (`JsonAdapterServlet`, `UploadServlet`, tests) |
+| `CS/` | placeholder folder for the coming .NET adapter |
 | `docs/backend-contract.md` | the wire-format and security contract the adapters implement |
 | `docs/openapi.yaml` | the OpenAPI 3.1 description of the backend adapter API, shared by every adapter |
 | `CHANGELOG.md` | release notes |
