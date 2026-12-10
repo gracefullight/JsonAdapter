@@ -369,7 +369,9 @@ public sealed class V3AdapterTests
     public async Task UnrecognizedVersionHeadersAreA400Problem()
     {
         using var harness = new AdapterHarness();
-        foreach (var version in new[] { "2", "4", "9", "v3", "abc", "" })
+        // An empty header value is dropped by the HTTP client itself, so an
+        // empty value is indistinguishable from an absent header on the wire.
+        foreach (var version in new[] { "2", "4", "9", "v3", "abc" })
         {
             using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
                 "/json_adapter?" + TestHttp.Query(("name", "v3GetUser")), version: version);
