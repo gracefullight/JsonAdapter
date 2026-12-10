@@ -51,6 +51,13 @@ public sealed class JsonAdapterPagingOptions
 
     /// <summary>The page size the adapter caps ja_paging[size] at.</summary>
     public int MaxSize { get; set; } = 100;
+
+    /// <summary>
+    /// How pages are requested from the database: "limit" (default) emits
+    /// LIMIT ? OFFSET ? for SQLite, PostgreSQL and MySQL; "offset_fetch" emits
+    /// OFFSET ? ROWS FETCH NEXT ? ROWS ONLY for SQL Server 2012+.
+    /// </summary>
+    public string Dialect { get; set; } = "limit";
 }
 
 public sealed class JsonAdapterFilterOptions

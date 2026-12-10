@@ -31,6 +31,8 @@ public final class V3Engine {
     private static final ObjectMapper MAPPER = HttpSupport.mapper();
     private static final Pattern COLUMN_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_.]*$");
     private static final Pattern INTEGER_PATTERN = Pattern.compile("^-?\\d+$");
+    /** The page upper bound v2 applies (QueryEngine.MAX_PAGE); the contract keeps it for v3. */
+    private static final int MAX_PAGE = 10000;
 
     private static final Map<String, String> FILTER_OPERATORS = Map.ofEntries(
             Map.entry("eq", "="),
@@ -116,6 +118,12 @@ public final class V3Engine {
         AdapterConfig.QueryConfig query = lookup(name);
         if (!query.isV3Write()) {
             throw problem(405, "wrong_method", "Wrong method", "query " + name + " is not a write query");
+        }
+
+        if (query.sql.contains("{filters}")) {
+            // Writes take no client filters; the marker would reach the
+            // database as literal text. Refuse it as the configuration error it is.
+            throw problem(500, "server_error", "Server error", "write query " + name + " must not contain a {filters} marker");
         }
 
         Map<String, Object> params = parseParams(body.get("params"), query.params, "params");
@@ -419,6 +427,8 @@ public final class V3Engine {
         int maxSize = Math.max(1, config.pagingMaxSize);
         int defaultSize = Math.max(1, config.pagingDefaultSize);
         int size = requestedSize == null ? defaultSize : (int) Math.min(requestedSize, maxSize);
+        // The contract caps page at 10000, the same bound v2 applies.
+        page = Math.min(page, MAX_PAGE);
         long offset = (page - 1) * (long) size;
 
         long total;

@@ -462,6 +462,61 @@ describe('v3 JsonAdapterError mapping', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps the timeout running while the response body is read', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectBody: (reason: unknown) => void = () => {};
+      const body = new Promise<unknown>((_resolve, reject) => {
+        rejectBody = reject;
+      });
+      const result = db.query('q', {}, { timeout: 1000 });
+      const assertion = expect(result).rejects.toMatchObject({
+        status: 0,
+        code: 'timeout',
+      });
+      await tick();
+      fetchMock.responses[0].resolve({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: () => body,
+      } as unknown as Response);
+      // Headers arrived; the body is still pending when the deadline passes.
+      await vi.advanceTimersByTimeAsync(1000);
+      rejectBody(new DOMException('Aborted', 'AbortError'));
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the timeout running while an error body is read', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectBody: (reason: unknown) => void = () => {};
+      const body = new Promise<unknown>((_resolve, reject) => {
+        rejectBody = reject;
+      });
+      const result = db.query('q', {}, { timeout: 1000 });
+      const assertion = expect(result).rejects.toMatchObject({
+        status: 0,
+        code: 'timeout',
+      });
+      await tick();
+      fetchMock.responses[0].resolve({
+        ok: false,
+        status: 500,
+        statusText: 'Internal Server Error',
+        json: () => body,
+      } as unknown as Response);
+      await vi.advanceTimersByTimeAsync(1000);
+      rejectBody(new DOMException('Aborted', 'AbortError'));
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('v3 endpoint configuration', () => {
@@ -606,6 +661,45 @@ describe('v3 upload', () => {
     await tick();
     expect(fetchMock.calls[0].url).toBe(
       'https://api.example.com/common/adapter/upload.php',
+    );
+  });
+
+  it('keeps the query endpoint extension in the derived upload endpoint', async () => {
+    document.head.innerHTML = '';
+    const cases: [string, string][] = [
+      [
+        'https://api.example.com/common/adapter/json_adapter.php',
+        'https://api.example.com/common/adapter/upload.php',
+      ],
+      [
+        'https://api.example.com/common/adapter/json_adapter.jsp',
+        'https://api.example.com/common/adapter/upload.jsp',
+      ],
+      [
+        'https://api.example.com/common/adapter/json_adapter.asp',
+        'https://api.example.com/common/adapter/upload.asp',
+      ],
+      // the .NET routes have no extension
+      ['/json_adapter', '/upload'],
+      [
+        'https://api.example.com/json_adapter',
+        'https://api.example.com/upload',
+      ],
+    ];
+    for (const [endpoint, expected] of cases) {
+      db = await freshDb();
+      db.configure({ endpoint });
+      expect(db.configure().uploadEndpoint).toBe(expected);
+    }
+  });
+
+  it('prefers an explicitly configured upload endpoint', async () => {
+    db.configure({
+      endpoint: 'https://api.example.com/common/adapter/json_adapter.php',
+      uploadEndpoint: 'https://files.example.com/store',
+    });
+    expect(db.configure().uploadEndpoint).toBe(
+      'https://files.example.com/store',
     );
   });
 });

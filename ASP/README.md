@@ -95,9 +95,13 @@ Content-Type: application/json; charset=utf-8
 ```
 
 Filter `op` values are the canonical `eq`, `ne`, `lt`, `lte`, `gt`, `gte`,
-`in`, `notin`, `between`, `like`. Paging happens only when `page` is present;
+`in`, `notin`, `between`, `like`; the match is case-sensitive (`EQ` is refused).
+Paging happens only when `page` is present;
 `page`/`size` must be integers (`page >= 1`, `size >= 1`), `size` is clamped to
-`paging.max_size`, and a missing `size` uses `paging.default_size`.
+`paging.max_size`, `page` is capped at 10000, and a missing `size` uses
+`paging.default_size`. A write query whose SQL contains a `{filters}` marker is
+refused with `500 server_error` (a configuration error), and an image over the
+configured dimensions is refused with `413 too_large`.
 
 ### v3 responses
 

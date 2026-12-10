@@ -58,9 +58,11 @@ function ja_handle_upload_v3(array $config, array $files, array $post, bool $rea
 }
 
 /**
- * Maps the shared upload policy's refusals onto the v3 error table: an
- * oversize file is 413 too_large, a disallowed type/extension/MIME or a
- * file that fails sniffing is 415 unsupported_type, anything else is 400.
+ * Maps the shared upload policy's refusals onto the v3 error table from the
+ * explicit problem code the policy attached: an oversize file or image is
+ * 413 too_large, a disallowed type/extension/MIME or a file that fails
+ * sniffing is 415 unsupported_type, anything else is 400. The log message
+ * text is never parsed.
  *
  * @return array{0: int, 1: string, 2: string}
  */
@@ -69,19 +71,12 @@ function ja_v3_upload_error(JaError $e): array
     if ($e->status >= 500) {
         return [500, 'server_error', 'Server error'];
     }
-    $detail = $e->logDetail;
-    if (str_contains($detail, 'bytes, max')) {
-        return [413, 'too_large', 'Upload too large'];
-    }
-    if (
-        str_contains($detail, 'extension')
-        || str_contains($detail, 'mime type')
-        || str_contains($detail, 'decode as an image')
-        || str_contains($detail, 'upload type is not configured')
-    ) {
-        return [415, 'unsupported_type', 'Unsupported upload type'];
-    }
-    return [400, 'bad_request', 'Bad request'];
+    $status = $e->problemStatus ?? 400;
+    return match ($e->problemCode) {
+        'too_large' => [413, 'too_large', 'Upload too large'],
+        'unsupported_type' => [415, 'unsupported_type', 'Unsupported upload type'],
+        default => [$status, 'bad_request', 'Bad request'],
+    };
 }
 
 function ja_run_upload(array $config, array $files, array $post, bool $realUpload): array
@@ -140,14 +135,14 @@ function ja_store_upload(array $config, array $files, array $post, bool $realUpl
     $types = is_array($uploads['types'] ?? null) ? $uploads['types'] : [];
     $type = is_string($typeName) ? ($types[$typeName] ?? null) : null;
     if (!is_array($type)) {
-        throw new JaError('upload refused', 'upload type is not configured: ' . var_export($typeName, true));
+        throw new JaError('upload refused', 'upload type is not configured: ' . var_export($typeName, true), 200, 'unsupported_type', 415);
     }
 
     // Real size from the received file, not the client's claim.
     $size = (int) filesize($file['tmp_name']);
     $maxSize = (int) ($type['max_size'] ?? 0);
     if ($maxSize > 0 && $size > $maxSize) {
-        throw new JaError('upload refused', "file is $size bytes, max $maxSize");
+        throw new JaError('upload refused', "file is $size bytes, max $maxSize", 200, 'too_large', 413);
     }
 
     // Extension from the original name, checked against the allowed list.
@@ -155,7 +150,7 @@ function ja_store_upload(array $config, array $files, array $post, bool $realUpl
     $extension = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
     $allowedExtensions = is_array($type['extensions'] ?? null) ? $type['extensions'] : [];
     if ($extension === '' || !in_array($extension, $allowedExtensions, true)) {
-        throw new JaError('upload refused', "extension $extension not allowed");
+        throw new JaError('upload refused', "extension $extension not allowed", 200, 'unsupported_type', 415);
     }
 
     // MIME type determined from the content, never from the client.
@@ -167,20 +162,21 @@ function ja_store_upload(array $config, array $files, array $post, bool $realUpl
     finfo_close($finfo);
     $allowedMimes = is_array($type['mime_types'] ?? null) ? $type['mime_types'] : [];
     if (!is_string($mime) || $mime === '' || !in_array($mime, $allowedMimes, true)) {
-        throw new JaError('upload refused', "mime type " . var_export($mime, true) . " not allowed");
+        throw new JaError('upload refused', "mime type " . var_export($mime, true) . " not allowed", 200, 'unsupported_type', 415);
     }
 
     // Types with dimension limits must decode as images, within the limits.
     if (isset($type['max_width']) || isset($type['max_height']) || str_starts_with($mime, 'image/')) {
         $imageInfo = @getimagesize($file['tmp_name']);
         if ($imageInfo === false) {
-            throw new JaError('upload refused', 'file does not decode as an image');
+            throw new JaError('upload refused', 'file does not decode as an image', 200, 'unsupported_type', 415);
         }
         [$width, $height] = $imageInfo;
         $maxWidth = (int) ($type['max_width'] ?? 0);
         $maxHeight = (int) ($type['max_height'] ?? 0);
         if (($maxWidth > 0 && $width > $maxWidth) || ($maxHeight > 0 && $height > $maxHeight)) {
-            throw new JaError('upload refused', "image is {$width}x{$height}, max {$maxWidth}x{$maxHeight}");
+            // The contract maps an over-limit image to 413 too_large, like a file.
+            throw new JaError('upload refused', "image is {$width}x{$height}, max {$maxWidth}x{$maxHeight}", 200, 'too_large', 413);
         }
     }
 

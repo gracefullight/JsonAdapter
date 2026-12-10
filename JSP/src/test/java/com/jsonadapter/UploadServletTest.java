@@ -113,6 +113,25 @@ public class UploadServletTest {
     }
 
     @Test
+    void oversizeImageDimensionsAreRefusedAsTooLarge() throws Exception {
+        // A real 2x2 PNG against a 1x1 limit on the v3 wire: the contract maps
+        // an over-limit image to 413 too_large, like an oversize file.
+        config.uploadTypes.get("image").maxWidth = 1;
+        config.uploadTypes.get("image").maxHeight = 1;
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, null)
+                .header("X-JA-Version", "3");
+        req.param("folder", "doc");
+        req.param("type", "image");
+        req.part("file", new FakeServletSupport.FakePart("wide.png", png(2, 2), "image/png"));
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        servlet.doPost(req, resp);
+        assertEquals(413, resp.getStatus());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertEquals("too_large", body.get("code").asText());
+        assertEquals(0, Files.list(uploadDir).count());
+    }
+
+    @Test
     void uploadWithoutAuthHookIsRefused() throws Exception {
         config.authHookClass = null;
         servlet.initForTest(config, null);

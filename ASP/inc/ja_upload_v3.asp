@@ -7,11 +7,15 @@
 '   413 too_large       - real size over max_size, or image dimensions over the limit
 '   415 unsupported_type- extension/MIME not allowed or content does not sniff/decode
 '   500 server_error    - storing the file failed
+'
+' On Error Resume Next is scoped to the individual statements that can raise a
+' recoverable runtime error (binary body read, multipart parse, image decode,
+' file store); every validation check runs normally, so an unexpected error
+' cannot silently skip one.
 
 ' Returns Dictionary { "status": int, "body": Dictionary }.
 Function JaHandleUploadV3(config)
     Dim result, authRes
-    On Error Resume Next
 
     Set result = Server.CreateObject("Scripting.Dictionary")
 
@@ -38,17 +42,43 @@ Function JaHandleUploadV3(config)
         Exit Function
     End If
 
-    Dim totalBytes, bodyBytes
+    Dim totalBytes, bodyBytes, readErr
     totalBytes = Request.TotalBytes
     If totalBytes <= 0 Then
         JaV3Result config, result, 400, "bad_request", "Bad request", "empty request body"
         Set JaHandleUploadV3 = result
         Exit Function
     End If
+    readErr = ""
+    On Error Resume Next
     bodyBytes = Request.BinaryRead(totalBytes)
+    If Err.Number <> 0 Then
+        readErr = Err.Description
+        Err.Clear
+    End If
+    On Error GoTo 0
+    If readErr <> "" Then
+        JaLog config, "v3 upload body read failed", readErr
+        JaV3Result config, result, 500, "server_error", "Server error", "reading the request body failed"
+        Set JaHandleUploadV3 = result
+        Exit Function
+    End If
 
-    Dim parts
+    Dim parts, parseErr
+    parseErr = ""
+    On Error Resume Next
     Set parts = JaParseMultipart(bodyBytes, boundary)
+    If Err.Number <> 0 Then
+        parseErr = Err.Description
+        Err.Clear
+    End If
+    On Error GoTo 0
+    If parseErr <> "" Then
+        JaLog config, "v3 upload multipart parse failed", parseErr
+        JaV3Result config, result, 400, "bad_request", "Bad request", "malformed multipart body"
+        Set JaHandleUploadV3 = result
+        Exit Function
+    End If
     If parts("error") <> "" Then
         JaV3Result config, result, 400, "bad_request", "Bad request", parts("error")
         Set JaHandleUploadV3 = result
@@ -158,8 +188,22 @@ Function JaHandleUploadV3(config)
     End If
 
     If CLng(JaDictGet(typeDef, "max_width", 0)) > 0 Or CLng(JaDictGet(typeDef, "max_height", 0)) > 0 Or Left(detectedMime, 6) = "image/" Then
-        Dim dims, maxW, maxH
+        Dim dims, maxW, maxH, decodeErr
+        decodeErr = ""
+        On Error Resume Next
         Set dims = JaImageDimensions(fileBytes, detectedMime)
+        If Err.Number <> 0 Then
+            decodeErr = Err.Description
+            Err.Clear
+            Set dims = Nothing
+        End If
+        On Error GoTo 0
+        If decodeErr <> "" Then
+            JaLog config, "v3 upload image decode failed", decodeErr
+            JaV3Result config, result, 415, "unsupported_type", "Unsupported upload type", "file does not decode as an image"
+            Set JaHandleUploadV3 = result
+            Exit Function
+        End If
         If dims Is Nothing Then
             JaV3Result config, result, 415, "unsupported_type", "Unsupported upload type", "file does not decode as an image"
             Set JaHandleUploadV3 = result
@@ -168,6 +212,7 @@ Function JaHandleUploadV3(config)
         maxW = CLng(JaDictGet(typeDef, "max_width", 0))
         maxH = CLng(JaDictGet(typeDef, "max_height", 0))
         If (maxW > 0 And CLng(dims("width")) > maxW) Or (maxH > 0 And CLng(dims("height")) > maxH) Then
+            ' The contract maps an over-limit image to 413 too_large, like an oversize file.
             JaV3Result config, result, 413, "too_large", "Upload too large", "image dimensions exceed the configured maximum"
             Set JaHandleUploadV3 = result
             Exit Function

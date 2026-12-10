@@ -623,8 +623,10 @@ Rules:
 - `column` MUST be present in the query's filter allowlist. As defense in depth,
   columns MUST also match `^[A-Za-z_][A-Za-z0-9_.]*$` before being placed into
   SQL.
-- `op` MUST be one of the operators above. Unknown operators are refused with
-  `400 bad_request`.
+- `op` MUST be one of the operators above, spelled exactly as the lowercase
+  canonical name. The match is case-sensitive: `EQ` or `Gte` is an unknown
+  operator and is refused with `400 bad_request`. Adapters MUST NOT lowercase
+  or otherwise normalize `op`.
 - `in` and `notin` require a non-empty array. `between` requires an array of
   exactly two values. Scalar operators require a scalar value.
 - Every filter value element MUST be scalar and MUST be bound; never
@@ -633,6 +635,11 @@ Rules:
   `400 bad_request`.
 - The adapter applies only configured/validated columns and operators. Client
   input never supplies SQL fragments or operator characters.
+- A write query's SQL MUST NOT contain a `{filters}` marker: writes take no
+  client filters, so the marker could never be filled and would reach the
+  database as literal text. An adapter that finds it in a write refuses with
+  `500 server_error` (a configuration error) and logs it. Every adapter treats
+  this identically; reads keep the marker as described above.
 
 Example (filter request):
 
@@ -683,6 +690,9 @@ Rules (one rule, no silent guessing):
 - `size` above the configured maximum is clamped to the maximum.
 - A missing `size` (when `page` is present) uses the configured default size.
 - `page.page` and `page.size` in the response report the values actually applied.
+- `page` above a maximum of 10000 is clamped to 10000, the same upper bound v2
+  applies (Part A, section A.3.6); `page.page` reports the applied value. Every
+  adapter applies this cap, the ASP adapter included.
 - `page.total` is the total number of rows matching the query and filters.
 - `size` without `page` is ignored (no paging envelope is returned).
 - The total count is computed over the same filtered query.
@@ -933,6 +943,11 @@ Rules (same as v2, restated):
   `401 unauthenticated`; forbidden uploads return `403 forbidden`.
 - Store uploads outside the web root or in a location with script execution
   disabled; serve through an application path when needed.
+- An image whose decoded width or height exceeds the configured `max_width` /
+  `max_height` is refused with `413 too_large`, the same status and code as an
+  oversize file. A file that claims to be an image but does not decode stays
+  `415 unsupported_type`. Every adapter (PHP, .NET, JSP and ASP) follows this
+  mapping.
 
 Success response (HTTP `201 Created`):
 

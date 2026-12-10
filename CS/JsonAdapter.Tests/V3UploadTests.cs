@@ -79,6 +79,17 @@ public sealed class V3UploadTests
     }
 
     [Fact]
+    public async Task OversizeImageDimensionsAreA413Problem()
+    {
+        // A real 2x2 PNG against the factory's 2x2 limits is fine; a 3x3 one
+        // is over the limit and maps to 413 too_large like an oversize file.
+        using var harness = new UploadHarness();
+        using var response = await UploadRawAsync(harness, "wide.png", PngBuilder.Build(3, 3), fields: [("folder", "doc"), ("type", "image")]);
+        await V3Http.AssertProblemAsync(response, 413, "too_large");
+        Assert.Empty(Directory.GetFiles(harness.UploadDir));
+    }
+
+    [Fact]
     public async Task MissingFileFieldIsA400Problem()
     {
         using var harness = new UploadHarness();

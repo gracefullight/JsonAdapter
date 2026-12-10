@@ -301,6 +301,14 @@ final class V3Test extends TestCase
         self::assertSame('bad_request', $body['code']);
     }
 
+    public function testPageAboveTheCapIsClampedTo10000(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '10001', 'size' => '2']);
+        self::assertSame(200, $status);
+        self::assertSame(10000, $body['page']['page']);
+        self::assertSame([], $body['data']);
+    }
+
     /** @return array<string, array{0: array<string, string>}> */
     public static function badPagingProvider(): array
     {
@@ -481,6 +489,22 @@ final class V3Test extends TestCase
         self::assertSame('bad_request', $body['code']);
     }
 
+    public function testWriteQueryWithAFiltersMarkerIs500(): void
+    {
+        $base = $this->config();
+        $base['auth'] = ['hook' => static fn (): bool => true];
+        $base['v3']['queries']['badWrite'] = [
+            'kind' => 'write',
+            'connection' => 'main',
+            'sql' => 'UPDATE users SET name = :name WHERE {filters}',
+            'params' => ['name'],
+        ];
+        $config = $base;
+        [$status, $body] = $this->write($config, '{"name":"badWrite","params":{"name":"x"}}');
+        self::assertSame(500, $status);
+        self::assertSame('server_error', $body['code']);
+    }
+
     // -- auth --------------------------------------------------------------
 
     public function testNoHookLetsReadsRun(): void
@@ -617,10 +641,69 @@ final class V3Test extends TestCase
         self::assertSame('unsupported_type', $body['code']);
     }
 
+    public function testV3UploadOversizeImageIs413(): void
+    {
+        // A real 2x2 PNG against a 1x1 image limit: the contract maps an
+        // over-limit image to 413 too_large, like an oversize file.
+        $config = $this->config([
+            'auth' => ['hook' => static fn (): bool => true],
+            'uploads' => [
+                'types' => ['image' => [
+                    'extensions' => ['png'],
+                    'mime_types' => ['image/png'],
+                    'max_size' => 100000,
+                    'max_width' => 1,
+                    'max_height' => 1,
+                ]],
+            ],
+        ]);
+        [$status, $body] = $this->upload($config, 'wide.png', $this->makePng(2, 2), 'image');
+        self::assertSame(413, $status);
+        self::assertSame('too_large', $body['code']);
+        self::assertSame([], glob($this->uploadDir . '/*') ?: []);
+    }
+
+    /** A real truecolor PNG of the given size (the PNG CRC-32 equals hash('crc32b')). */
+    private function makePng(int $width, int $height): string
+    {
+        $raw = '';
+        for ($y = 0; $y < $height; $y++) {
+            $raw .= "\x00" . str_repeat("\xff\x00\x00", $width);
+        }
+        $ihdr = pack('N2C5', $width, $height, 8, 2, 0, 0, 0);
+        $chunk = static fn (string $type, string $data): string =>
+            pack('N', strlen($data)) . $type . $data . hash('crc32b', $type . $data, true);
+
+        return "\x89PNG\r\n\x1a\n"
+            . $chunk('IHDR', $ihdr)
+            . $chunk('IDAT', (string) gzcompress($raw))
+            . $chunk('IEND', '');
+    }
+
+    public function testV3UploadUndecodableImageIs415(): void
+    {
+        // Allowed extension and sniffed MIME, but the image does not decode.
+        $config = $this->config([
+            'auth' => ['hook' => static fn (): bool => true],
+            'uploads' => [
+                'types' => ['image' => [
+                    'extensions' => ['png'],
+                    'mime_types' => ['image/png'],
+                    'max_size' => 100000,
+                    'max_width' => 1,
+                    'max_height' => 1,
+                ]],
+            ],
+        ]);
+        [$status, $body] = $this->upload($config, 'fake.png', "\x89PNG\r\n\x1a\n" . str_repeat("\x00", 8), 'image');
+        self::assertSame(415, $status);
+        self::assertSame('unsupported_type', $body['code']);
+    }
+
     /**
      * @return array{0: int, 1: array}
      */
-    private function upload(array $config, string $name = 'notes.txt', string $content = "hello"): array
+    private function upload(array $config, string $name = 'notes.txt', string $content = "hello", ?string $type = null): array
     {
         $tmp = (string) tempnam(sys_get_temp_dir(), 'ja_v3_file_');
         file_put_contents($tmp, $content);
@@ -636,7 +719,11 @@ final class V3Test extends TestCase
             ],
         ];
 
-        [$status, $body] = ja_handle_upload_v3($config, $files, ['folder' => 'doc'], false);
+        $post = ['folder' => 'doc'];
+        if ($type !== null) {
+            $post['type'] = $type;
+        }
+        [$status, $body] = ja_handle_upload_v3($config, $files, $post, false);
         return [$status, $body];
     }
 }

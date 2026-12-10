@@ -73,12 +73,14 @@ CommonJS:
 const db = require('@gracefullight/json-adapter');
 ```
 
-스크립트 태그 (번들러 없이). UMD 빌드가 전역 `db`를 노출합니다:
+스크립트 태그 (번들러 없이). IIFE 빌드가 전역 `db`를 노출합니다:
 
 ``` html
 <script src="/common/adapter/json-adapter.js"></script>
 <script>
-  db.get({ name: 'getUser', param: [1] });
+  db.query('getUser', { id: 1 }).then(function (rows) {
+    console.log(rows);
+  });
 </script>
 ```
 
@@ -163,7 +165,8 @@ non-2xx 응답이면 RFC 9457 problem details 본문에서 이 값들을 채우�
 ## 2.x에서 옮기기
 
 2.x API는 deprecated 되었지만 계속 지원됩니다. 새 API는 선택 사항입니다: 새 함수를
-호출하기 전까지는 아무것도 바뀌지 않습니다.
+호출하기 전까지는 아무것도 바뀌지 않습니다. 클라이언트 호출과 어댑터별 서버 설정은
+[docs/migration-2-to-3.md](docs/migration-2-to-3.md)를 참고하세요.
 
 | 2.x | 3.0 |
 | --- | --- |
@@ -181,19 +184,15 @@ deferred 대신 reject됩니다.
 ## 바로 쓰기
 
 ``` js
-db.get({
-  host: 'main',
-  name: 'getUser',
-  param: [1],
-})
-  .done(function (data, status, response) {
-    // data는 어댑터가 돌려준 JSON
-    console.log(status, data);
-  })
-  .fail(function (response, status, cause) {
-    // status는 'error' 또는 'parsererror'
-    console.log(status, cause);
-  });
+db.configure({ endpoint: '/common/adapter/json_adapter.php' });
+
+try {
+  const rows = await db.query('getUser', { id: 1 });
+  console.log(rows);
+} catch (error) {
+  // error.status, error.code, error.title, error.detail
+  console.log(error.code, error.title);
+}
 ```
 
 ## 요청이 향하는 경로
@@ -217,6 +216,12 @@ db.get({ any: 'payload' }, 'https://api.example.com/users');
 
 custom url을 사용하면 payload는 작성한 그대로 전송됩니다 — `ja_*`로 감싸지
 않고, [filter](#dbfilter) 큐도 건드리지 않습니다.
+
+3.0 API는 `db.configure({ endpoint, uploadEndpoint })`로 엔드포인트를 런타임에
+바꿀 수도 있습니다. `uploadEndpoint`를 지정하지 않으면 query 엔드포인트의 확장자를
+유지한 채 유도합니다: `json_adapter.php` -> `upload.php`, `json_adapter.jsp` ->
+`upload.jsp`, `json_adapter.asp` -> `upload.asp`, .NET 라우트인 `/json_adapter` ->
+`/upload`.
 
 ## API
 

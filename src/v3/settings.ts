@@ -19,11 +19,20 @@ function detectedDirectory(): string | undefined {
   return slash === -1 ? undefined : src.substring(0, slash);
 }
 
+/**
+ * uploadEndpointFor derives the upload endpoint from the query endpoint by
+ * keeping its extension: json_adapter.php -> upload.php, json_adapter.jsp ->
+ * upload.jsp, json_adapter.asp -> upload.asp and /json_adapter -> /upload
+ * (the .NET routes). A deployment whose routes do not follow that shape sets
+ * uploadEndpoint explicitly.
+ */
 function uploadEndpointFor(endpoint: string): string {
   const slash = endpoint.lastIndexOf('/');
-  return slash === -1
-    ? 'upload.php'
-    : endpoint.substring(0, slash) + '/upload.php';
+  const directory = slash === -1 ? '' : endpoint.substring(0, slash + 1);
+  const file = endpoint.substring(slash + 1);
+  const dot = file.lastIndexOf('.');
+  const extension = dot > 0 ? file.substring(dot) : '';
+  return directory + 'upload' + extension;
 }
 
 interface Settings {

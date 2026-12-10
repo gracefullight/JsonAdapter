@@ -7,4 +7,8 @@
     <RootNamespace>JsonAdapter</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="JsonAdapter.Tests" />
+  </ItemGroup>
+
 </Project>

@@ -103,6 +103,7 @@ Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText)
             Set JaV3RunRead = JaProblemBody(config, 400, "bad_request", "Bad request", "page must be an integer >= 1")
             Exit Function
         End If
+        ' The contract caps page at 10000 (the v2 bound).
         If pageApplied > JA_V3_MAX_PAGE Then pageApplied = JA_V3_MAX_PAGE
         If Trim(CStr(sizeText)) = "" Then
             sizeApplied = defaultSize
@@ -160,6 +161,15 @@ Function JaV3RunWrite(config, name, paramsObj)
     End If
     If CStr(JaDictGet(queryDef, "kind", "")) <> "write" Then
         Set JaV3RunWrite = JaProblemBody(config, 405, "wrong_method", "Wrong method", "query " & CStr(name) & " is not a write")
+        Exit Function
+    End If
+
+    sql = CStr(JaDictGet(queryDef, "sql", ""))
+    If InStr(1, sql, "{filters}", vbBinaryCompare) > 0 Then
+        ' Writes take no client filters; the marker would reach the database
+        ' as literal text. Refuse it as the configuration error it is.
+        JaLog config, "v3 write has a filters marker", CStr(name)
+        Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", "write query must not contain a {filters} marker")
         Exit Function
     End If
 
@@ -388,7 +398,9 @@ Function JaV3BuildFilters(config, queryDef, filterObj)
             Exit Function
         End If
         col = JaToString(JaDictGet(filter, "column", ""))
-        opName = LCase(JaToString(JaDictGet(filter, "op", "")))
+        ' Canonical lowercase op only: the contract is case-sensitive, so
+        ' "EQ" is an unknown operator, never normalized.
+        opName = JaToString(JaDictGet(filter, "op", ""))
         JaAssign valueRaw, JaDictGet(filter, "value", Empty)
 
         If col = "" Or opName = "" Then

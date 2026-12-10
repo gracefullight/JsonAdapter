@@ -244,6 +244,13 @@ public class V3ServletTest {
     }
 
     @Test
+    void readPageAboveTheCapIsClampedTo10000() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=10001&size=2", null);
+        assertEquals(10000, body.get("page").get("page").asInt());
+        assertEquals(0, body.get("data").size());
+    }
+
+    @Test
     void readMissingNameIs400() throws Exception {
         JsonNode body = invoke("GET", "params=" + paramsJson("{}"), null);
         assertProblem(body, 400, "bad_request");
@@ -366,6 +373,13 @@ public class V3ServletTest {
     }
 
     @Test
+    void filterOperatorCaseIsCanonicalOnly() throws Exception {
+        // The contract matches op exactly: uppercase EQ is unknown, not normalized.
+        JsonNode body = filtered("[{\"column\":\"name\",\"op\":\"EQ\",\"value\":\"bob\"}]");
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
     void filterInEmptyArrayIs400() throws Exception {
         JsonNode body = filtered("[{\"column\":\"id\",\"op\":\"in\",\"value\":[]}]");
         assertProblem(body, 400, "bad_request");
@@ -432,6 +446,14 @@ public class V3ServletTest {
     void writeUnknownQueryIs404() throws Exception {
         JsonNode body = invoke("POST", null, "{\"name\":\"nope\",\"params\":{}}");
         assertProblem(body, 404, "unknown_query");
+    }
+
+    @Test
+    void writeQueryWithAFiltersMarkerIs500() throws Exception {
+        AdapterConfig.QueryConfig bad = v3Query("write", "UPDATE users SET name = :name WHERE {filters}", List.of("name"), List.of());
+        config.hosts.get("main").queries.put("badWrite", bad);
+        JsonNode body = invoke("POST", null, "{\"name\":\"badWrite\",\"params\":{\"name\":\"x\"}}");
+        assertProblem(body, 500, "server_error");
     }
 
     // --- auth ----------------------------------------------------------------
