@@ -579,7 +579,7 @@ public class V3ServletTest {
 
     @Test
     void exampleConfigLoadsWithV3Queries() throws Exception {
-        Path example = Path.of("src", "main", "resources", "jsonadapter.example.json");
+        Path example = Path.of("src", "main", "resources", "jsonadapter.example.jsonc");
         assertTrue(Files.exists(example), "example config must exist");
         AdapterConfig loaded = AdapterConfig.load(example.toString());
         AdapterConfig.QueryConfig read = loaded.hosts.get("main").queries.get("v3ListUsers");

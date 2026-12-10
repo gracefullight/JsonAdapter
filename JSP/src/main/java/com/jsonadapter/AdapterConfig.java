@@ -77,7 +77,7 @@ public final class AdapterConfig {
         }
         Path path = Path.of(location);
         try (InputStream in = Files.newInputStream(path)) {
-            if (location.endsWith(".json")) {
+            if (location.endsWith(".json") || location.endsWith(".jsonc")) {
                 ObjectMapper mapper = new ObjectMapper(JsonFactory.builder()
                         .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
                         .enable(JsonReadFeature.ALLOW_YAML_COMMENTS)

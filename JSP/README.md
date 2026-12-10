@@ -22,7 +22,7 @@ This produces `JSP/target/jsonadapter-jsp-1.0.0-SNAPSHOT.war`.
 ## Deploy (Tomcat 11 / Jakarta Servlet 6)
 
 1. Build the WAR with the command above.
-2. Copy `JSP/src/main/resources/jsonadapter.example.json` to a location on the server (for example `/etc/jsonadapter/config.json`) and edit it.
+2. Copy `JSP/src/main/resources/jsonadapter.example.jsonc` to a location on the server (for example `/etc/jsonadapter/config.json`) and edit it. The file is JSON with comments; the loader accepts `.json` and `.jsonc`.
 3. Configure the config path for the webapp. One option is a Tomcat context descriptor:
 
 ```xml
