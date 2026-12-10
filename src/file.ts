@@ -16,6 +16,7 @@ function dummyInput(name: string, value: unknown, t: number): HTMLInputElement {
 export const file = {
   /**
    * upload posts the first file of an input as multipart form data.
+   * @deprecated Use {@link upload} (v3) instead.
    * @param option   target, folder and optional type/size/pixel
    * @param callback called with the parsed server response
    */

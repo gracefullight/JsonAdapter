@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+### 3.0.0
+
+#### Added
+
+* The 3.0 promise API speaking backend protocol v3 (`X-JA-Version: 3`),
+  exported beside the unchanged 2.x API:
+  * `db.configure(options)` merges settings and returns them: `endpoint`,
+    `uploadEndpoint`, `headers` (an object or a per-request function returning
+    one, also async, for CSRF tokens), `credentials` (default `same-origin`),
+    `timeout`, `logLevel` and a custom `fetch` implementation.
+  * `db.query<T>(name, params?, options?)` runs a read and resolves with the
+    rows; with `options.page` it resolves with `{ data, page }`. TypeScript
+    overloads make the return type follow whether `page` was given. Options:
+    `filter` (`{ column, op, value }[]` with the contract's `FilterOp` union),
+    `page`, `size`, `signal`, `timeout`.
+  * `db.mutate(name, params?, options?)` runs a write and resolves with
+    `{ affected, insertId? }`.
+  * `db.upload(file, { folder, type?, signal?, onProgress? })` posts a `File`,
+    `Blob` or file input as multipart form data; `onProgress` switches it to
+    XMLHttpRequest upload progress. There is no iframe fallback.
+  * `db.where(column, op, value)` builds one filter object.
+  * `db.JsonAdapterError` is the rejection type of every v3 call: `status`,
+    `code`, `title`, `detail` and `response` come from the RFC 9457 problem
+    details body, and transport failures use status `0` with `network_error`,
+    `timeout`, `aborted` or `bad_response`.
+  * Types exported from `src/index.ts`: `JsonAdapterOptions`, `QueryOptions`,
+    `MutateOptions`, `UploadOptions`, `Filter`, `FilterOp`, `Page`, `Paged<T>`,
+    `MutateResult` and `UploadResult`. The IIFE global `db` gets the same
+    members.
+  * Without `configure` the endpoint still comes from the script directory, so
+    the IIFE build keeps working; in ESM/CJS bundles with no detectable script
+    directory, `query`, `mutate` and `upload` reject with a clear
+    `JsonAdapterError` instead of guessing `/common/adapter`.
+* README and README.ko.md document the 3.0 API and the migration from 2.x.
+
+#### Changed
+
+* The 2.x API (`get`, `post`, `put`, `delete`, `filter`, `promise`,
+  `file.upload`, `debug`) is marked `@deprecated` in JSDoc, pointing at the new
+  API. No runtime deprecation warning is emitted and 2.x behaviour is
+  unchanged; 2.x keeps speaking protocol v2.
+
 ### Added
 
 * `db.setLogLevel(level)` / `db.getLogLevel()` control client logging with levels `debug`, `info`, `warn`, `error`, and `silent`. The `LogLevel` string-union type is exported from the package. Default is `silent` to preserve the previous behavior where nothing was logged unless debug mode was enabled (including internal error/warn traces that were previously gated behind debug mode).
