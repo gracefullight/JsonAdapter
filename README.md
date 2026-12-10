@@ -478,14 +478,15 @@ Support level carried over from 1.x:
 | Backend | Notes |
 | --- | --- |
 | PHP | full support: queries, filters, custom queries, promise sessions, upload |
+| .NET (`CS/`) | full support: queries, filters, custom queries, promise sessions, upload |
 | Classic ASP | query calls and filters; the original documentation lists no promise support |
-| .NET (`CS/`) | general query calls |
 | JSP (`JSP/`) | Jakarta Servlet 6 / Java 21 adapter: queries, filters, paging, writes, uploads (see [JSP/README.md](JSP/README.md)) |
 
-The PHP adapter ships in this repository: read
+The PHP and .NET adapters ship in this repository: read
 [docs/backend-contract.md](docs/backend-contract.md) for the wire format and
-the security contract every adapter follows, and [PHP/README.md](PHP/README.md)
-to set the PHP one up. The same API is described as an OpenAPI 3.1 document in
+the security contract every adapter follows, [PHP/README.md](PHP/README.md) to
+set the PHP one up and [CS/README.md](CS/README.md) for the .NET one. The same
+API is described as an OpenAPI 3.1 document in
 [docs/openapi.yaml](docs/openapi.yaml), and every adapter — the PHP one and the
 .NET (`CS/`), JSP and Classic ASP ones — must conform to it. The client and its
 wire format remain the versioned contract here.
@@ -512,7 +513,7 @@ only needed to work on this repository (see [Development](#development)).
 | `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, tests) |
 | `ASP/` | Classic ASP (VBScript) backend adapter for IIS (**unverified**: no automated CI/runtime test in this repo; see `ASP/README.md`) |
 | `JSP/` | Jakarta Servlet 6 / Java 21 adapter (`JsonAdapterServlet`, `UploadServlet`, tests) |
-| `CS/` | placeholder folder for the coming .NET adapter |
+| `CS/` | .NET backend adapter (`JsonAdapter` project, xUnit tests) |
 | `docs/backend-contract.md` | the wire-format and security contract the adapters implement |
 | `docs/openapi.yaml` | the OpenAPI 3.1 description of the backend adapter API, shared by every adapter |
 | `CHANGELOG.md` | release notes |

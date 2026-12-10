@@ -473,16 +473,18 @@ ja_filter[0][format]=
 | Backend | 비고 |
 | --- | --- |
 | PHP (완벽한 호환) | 쿼리, filter, custom 쿼리, promise session, upload |
+| .NET (`CS/`) | 전체 지원: 쿼리, filter, custom 쿼리, promise session, upload |
 | Classic ASP | 쿼리 호출과 filter; 원 문서에 promise 기능 없음 |
-| .NET (`CS/`) | 일반적인 쿼리 호출 기능 |
-| JSP (`JSP/`) | 일반적인 쿼리 호출 기능 |
+| JSP (`JSP/`) | Jakarta Servlet 6 / Java 21 어댑터: 쿼리, filter, 페이징, 쓰기, upload ([JSP/README.md](JSP/README.md) 참고) |
 
-PHP 어댑터는 이 저장소에 포함되어 있습니다. 요청 규격과 모든 어댑터가 따르는
+PHP와 .NET 어댑터는 이 저장소에 포함되어 있습니다. 요청 규격과 모든 어댑터가 따르는
 보안 규칙은 [docs/backend-contract.md](docs/backend-contract.md)에서, PHP 어댑터
-설치는 [PHP/README.md](PHP/README.md)에서 확인하세요. 같은 API는
+설치는 [PHP/README.md](PHP/README.md)에서, .NET 어댑터 설치는
+[CS/README.md](CS/README.md)에서 확인하세요. 같은 API는
 [docs/openapi.yaml](docs/openapi.yaml)에 OpenAPI 3.1 문서로 정리되어 있고,
 .NET(`CS/`), JSP, Classic ASP 어댑터를 포함한 모든 어댑터는 이 문서를 따라야
-합니다. 이 저장소가 버전 관리하는 것은 클라이언트, 요청 규격, PHP 어댑터입니다.
+합니다. 이 저장소가 버전 관리하는 것은 클라이언트, 요청 규격, PHP 어댑터,
+.NET 어댑터입니다.
 
 ## 브라우저 지원
 
@@ -505,7 +507,7 @@ PHP 어댑터는 이 저장소에 포함되어 있습니다. 요청 규격과 �
 | `test/` | vitest 스위트 (`npm test`) |
 | `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, 테스트) |
 | `ASP/` | IIS용 Classic ASP (VBScript) 백엔드 어댑터 (**미검증**: 이 저장소에는 Classic ASP 자동 CI/런타임 테스트가 없으므로 `ASP/README.md` 참고) |\n| `JSP/` | Jakarta Servlet 6 / Java 21 어댑터 (`JsonAdapterServlet`, `UploadServlet`, 테스트) |
-| `CS/` | 준비 중인 .NET adapter placeholder 폴더 |
+| `CS/` | .NET backend adapter (`JsonAdapter` 프로젝트, xUnit 테스트) |
 | `docs/backend-contract.md` | 어댑터가 구현하는 요청 규격과 보안 규칙 |
 | `docs/openapi.yaml` | 백엔드 어댑터 API의 OpenAPI 3.1 문서, 모든 어댑터가 공유 |
 | `CHANGELOG.md` | 릴리스 노트 |
