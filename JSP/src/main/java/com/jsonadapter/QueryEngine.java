@@ -67,6 +67,7 @@ public final class QueryEngine {
             Map<String, Object> context = new LinkedHashMap<>();
             context.put("method", upperMethod);
             context.put("isWrite", isWrite);
+            context.put("is_write", isWrite);
             context.put("server", Map.of());
             context.put("headers", extractHeaders(request));
             boolean allowed;
@@ -509,14 +510,14 @@ public final class QueryEngine {
     }
 
     private static String rtrimSemicolon(String sql) {
-        String out = sql;
-        while (out.endsWith(";") || Character.isWhitespace(out.charAt(out.length() - 1))) {
-            if (out.endsWith(";")) {
+        String out = sql == null ? "" : sql;
+        while (!out.isEmpty()) {
+            char last = out.charAt(out.length() - 1);
+            if (last == ';' || Character.isWhitespace(last)) {
                 out = out.substring(0, out.length() - 1);
             } else {
-                out = out.stripTrailing();
+                break;
             }
-            if (out.isEmpty()) break;
         }
         return out;
     }
