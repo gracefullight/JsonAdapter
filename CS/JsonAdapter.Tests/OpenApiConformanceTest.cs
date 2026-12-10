@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Json.Schema;
 using Microsoft.Extensions.DependencyInjection;
@@ -99,8 +100,9 @@ public sealed class OpenApiConformanceTest
 
     private static void AssertConformsTo(JsonNode schema, JsonObject body, string what)
     {
+        using var instance = JsonDocument.Parse(body.ToJsonString());
         var result = JsonSchema.FromText(schema.ToJsonString()).Evaluate(
-            body.AsJsonElement(), new EvaluationOptions { OutputFormat = OutputFormat.List });
+            instance.RootElement, new EvaluationOptions { OutputFormat = OutputFormat.List });
         var failingNodes = string.Join("\n", result.Details
             .Where(detail => !detail.IsValid)
             .Select(detail => $"- at {detail.InstanceLocation}: schema {detail.EvaluationPath}"));
