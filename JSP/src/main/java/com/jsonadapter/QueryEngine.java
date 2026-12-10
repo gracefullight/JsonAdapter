@@ -40,9 +40,9 @@ public final class QueryEngine {
     private static final int MAX_PAGE = 10000;
 
     private final AdapterConfig config;
-    private final JsonAdapterAuth auth;
+    private final JsonAdapterAuthorizer auth;
 
-    public QueryEngine(AdapterConfig config, JsonAdapterAuth auth) {
+    public QueryEngine(AdapterConfig config, JsonAdapterAuthorizer auth) {
         this.config = config;
         this.auth = auth;
     }
@@ -67,13 +67,13 @@ public final class QueryEngine {
             context.put("is_write", isWrite);
             context.put("server", Map.of());
             context.put("headers", extractHeaders(request));
-            boolean allowed;
+            AuthResult decision;
             try {
-                allowed = auth.allow(context, request);
+                decision = auth.authorize(context, request);
             } catch (RuntimeException e) {
                 throw new JaException("unauthorized", "auth hook threw: " + e.getMessage());
             }
-            if (!allowed) {
+            if (decision != AuthResult.ALLOW) {
                 throw new JaException("unauthorized", "auth hook denied " + upperMethod + " " + type);
             }
         } else if (isWrite) {

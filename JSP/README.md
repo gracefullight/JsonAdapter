@@ -1,6 +1,6 @@
 # JsonAdapter JSP adapter
 
-Jakarta Servlet 6 (Java 21) backend adapter for [JsonAdapter](../README.md). It implements the shared [backend contract](../docs/backend-contract.md) and the [OpenAPI description](../docs/openapi.yaml).
+Jakarta Servlet 6 (Java 21) backend adapter for [JsonAdapter](../README.md). It implements the shared [backend contract](../docs/backend-contract.md) for both protocol versions: v2 (legacy, [OpenAPI](../docs/openapi.yaml)) and v3 (JsonAdapter 3.0, [OpenAPI](../docs/openapi-v3.yaml)).
 
 ## What it provides
 
@@ -22,7 +22,7 @@ This produces `JSP/target/jsonadapter-jsp-1.0.0-SNAPSHOT.war`.
 ## Deploy (Tomcat 11 / Jakarta Servlet 6)
 
 1. Build the WAR with the command above.
-2. Copy `JSP/src/main/resources/jsonadapter.example.json` to a location on the server (for example `/etc/jsonadapter/config.json`) and edit it.
+2. Copy `JSP/src/main/resources/jsonadapter.example.jsonc` to a location on the server (for example `/etc/jsonadapter/config.json`) and edit it. The file is JSON with comments; the loader accepts `.json` and `.jsonc`.
 3. Configure the config path for the webapp. One option is a Tomcat context descriptor:
 
 ```xml
@@ -38,43 +38,58 @@ The same servlet also answers `/json_adapter.php` and `/upload.php` for compatib
 
 ## Configuration
 
-The JSON config mirrors the PHP reference (`PHP/config.example.php`):
+The JSON config mirrors the PHP reference (`PHP/config.example.php`). Comments and trailing commas are accepted in JSON config files:
 
-- `defaultHost`: host used when a request omits `ja_host`.
-- `auth.hook`: fully qualified class name implementing `com.jsonadapter.JsonAdapterAuth`. When `null`, reads run without the hook but every write and every upload is refused. When set, the hook is called for reads, writes, and uploads.
-- `paging.defaultSize` / `paging.maxSize`: paging bounds (page is capped at 10000).
+- `defaultHost`: host used when a request omits `ja_host`, and the fallback connection for v3 queries without `connection`.
+- `auth.hook`: fully qualified class name implementing `com.jsonadapter.JsonAdapterAuth` (boolean) or `com.jsonadapter.JsonAdapterAuthorizer` (three-value); if it implements both, the authorizer is used. When `null`, reads run without the hook but every write and every upload is refused. When set, the hook is called for reads, writes, and uploads.
+- `paging.defaultSize` / `paging.maxSize`: paging bounds (v2 caps the page at 10000; v3 validates page/size strictly).
 - `filters.maxInValues`: maximum values allowed in `in`/`notin` filters.
 - `hosts.<name>.dsn|user|password`: JDBC connection settings.
-- `hosts.<name>.queries.<name>`: allowlisted SQL (`sql`), `write`, `custom`, and `filters` (allowed columns for dynamic filters).
-- `uploads.folders` / `uploads.types` / `uploads.defaultType`: server-owned upload policy.
+- `hosts.<name>.queries.<name>`: allowlisted SQL (`sql`) plus, for v2, `write`, `custom`, and `filters` (allowed columns for dynamic filters); for v3, `kind` (`read`/`write`), `connection`, `params` (allowed parameter names) and `filters` (allowed filter columns).
 
 ### Auth hook
 
-The hook receives a context map with `method`, `isWrite`/`is_write`, `server`, and `headers`, plus the `HttpServletRequest`. Return `true` to allow the request.
+Two hook interfaces are supported:
+
+- `JsonAdapterAuth` (the v2 hook): `boolean allow(context, request)`. It keeps working unchanged; `true` maps to `ALLOW` and `false` to `DENY`, so it never produces 401.
+- `JsonAdapterAuthorizer`: `AuthResult authorize(context, request)`, returning one of three values (the Java form of the PHP hook's `true`/`false`/`null`):
+
+| Result | Meaning |
+| --- | --- |
+| `AuthResult.ALLOW` | the request proceeds |
+| `AuthResult.DENY` | 403 forbidden (v3) / `unauthorized` (v2) |
+| `AuthResult.UNAUTHENTICATED` | 401 unauthenticated (v3); refused like a deny in v2 |
+
+Use the boolean `JsonAdapterAuth` for a simple allow/deny decision; use `JsonAdapterAuthorizer` when the adapter must distinguish "not logged in" (401) from "logged in but forbidden" (403). If a configured class implements both, the authorizer wins.
+
+A hook that throws is treated as `DENY` (logged server-side; the message only reaches the client when `debug` is on). When no hook is configured, v3 and v2 reads run and writes/uploads are refused.
+
+The hook receives a context map with `method`, `operation` (`read` / `write` / `upload`), `name` (query name, absent for uploads), `headers`, and the v2 compatibility fields `isWrite`/`is_write` and `server`, plus the `HttpServletRequest`.
 
 For writes, enforce same-origin with an exact origin comparison (never a prefix/substring match). Take the `Origin` header, or else the scheme + host + port parsed from `Referer`, and compare it with strict equality against a configured allowlist; refuse the write when neither header is present.
 
 ```java
 package com.example;
 
-import com.jsonadapter.JsonAdapterAuth;
+import com.jsonadapter.AuthResult;
+import com.jsonadapter.JsonAdapterAuthorizer;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.util.Map;
 import java.util.Set;
 
-public class OriginAuth implements JsonAdapterAuth {
+public class OriginAuth implements JsonAdapterAuthorizer {
   private static final Set<String> ALLOWED = Set.of("https://your-site.example");
 
   @Override
-  public boolean allow(Map<String, Object> context, HttpServletRequest request) {
+  public AuthResult authorize(Map<String, Object> context, HttpServletRequest request) {
     Object user = request.getSession(false) == null ? null : request.getSession(false).getAttribute("user");
     if (user == null) {
-      return false;
+      return AuthResult.UNAUTHENTICATED;
     }
     boolean isWrite = Boolean.TRUE.equals(context.get("isWrite"));
     if (!isWrite) {
-      return true;
+      return AuthResult.ALLOW;
     }
 
     String origin = request.getHeader("Origin");
@@ -91,7 +106,7 @@ public class OriginAuth implements JsonAdapterAuth {
         origin = "";
       }
     }
-    return !origin.isBlank() && ALLOWED.contains(origin);
+    return !origin.isBlank() && ALLOWED.contains(origin) ? AuthResult.ALLOW : AuthResult.DENY;
   }
 }
 ```
@@ -104,14 +119,83 @@ Configure it as:
 }
 ```
 
+## Protocol v3
+
+v3 is selected per request by the `X-JA-Version: 3` header. A request without the header is handled exactly as before (v2); any other present value is refused with `400 bad_request`. Both versions share the same endpoint files.
+
+### v3 query configuration
+
+A v3 query is a normal entry in `hosts.<name>.queries` that declares `kind`:
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `read` (GET) or `write` (POST JSON body) |
+| `connection` | host name whose `dsn` is used; defaults to `defaultHost` |
+| `sql` | fixed SQL with `:name` placeholders (`{filters}` marks the filter position in reads) |
+| `params` | allowed parameter names; every declared name must be sent |
+| `filters` | allowed filter columns (read queries only) |
+
+```json
+"v3GetUser": {
+  "kind": "read",
+  "connection": "main",
+  "sql": "SELECT id, name, age FROM users WHERE id = :id",
+  "params": ["id"]
+},
+"v3ListUsers": {
+  "kind": "read",
+  "connection": "main",
+  "sql": "SELECT id, name, age FROM users WHERE {filters} ORDER BY id",
+  "params": [],
+  "filters": ["id", "name", "age"]
+},
+"v3InsertUser": {
+  "kind": "write",
+  "connection": "main",
+  "sql": "INSERT INTO users (name, age) VALUES (:name, :age)",
+  "params": ["name", "age"]
+}
+```
+
+v2 entries (`write`, `custom`, positional `?`) keep working unchanged, and a query may be used by both versions when its SQL fits both placeholder styles.
+
+### v3 requests and responses
+
+```text
+GET /json_adapter.php?name=v3ListUsers&params=%7B%7D&filter=%5B%7B%22column%22%3A%22age%22%2C%22op%22%3A%22gte%22%2C%22value%22%3A18%7D%5D&page=1&size=20
+X-JA-Version: 3
+```
+
+```text
+POST /json_adapter.php
+X-JA-Version: 3
+Content-Type: application/json; charset=utf-8
+
+{ "name": "v3InsertUser", "params": { "name": "Ada", "age": 36 } }
+```
+
+```text
+POST /upload.php            (multipart/form-data, X-JA-Version: 3)
+```
+
+- Read success: `{ "data": [ ... ] }`, or `{ "data": [ ... ], "page": { "page": 1, "size": 20, "total": 123 } }` when `page` is present.
+- Write success: `{ "affected": 1 }`, plus `"insertId"` when the driver reports an identity.
+- Upload success: HTTP `201` with `{ "file": "...", "folder": "...", "size": 12345, "url": "..." }`.
+- Paging: `page` and `size` must be integers; `page < 1`, a non-integer `page`/`size`, or `size < 1` is `400`; `size` above `paging.maxSize` is clamped; a missing `size` uses `paging.defaultSize`; `size` without `page` is ignored.
+- Filters use canonical `op` values: `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `notin`, `between`, `like`.
+- Named parameters are validated against the query's `params` list and bound by name through `PreparedStatement` (arrays/objects are refused).
+- Method/kind mismatches are `405`, unknown names `404`, non-JSON write bodies `415`.
+
+Errors are RFC 9457 problem details with `Content-Type: application/problem+json; charset=utf-8` and a stable `code` (`bad_request`, `unauthenticated`, `forbidden`, `unknown_query`, `wrong_method`, `too_large`, `unsupported_type`, `server_error`). The `detail` field is present only when `debug` is on. Every response carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+
 ## Contract notes
 
 - Reads (`getDBFunc`, allowed `getDBCust`) run over GET only; writes (`setDBFunc`) run over POST/PUT/DELETE only.
 - `ja_paging=false` (or missing/`0`/empty) means no paging. `ja_paging=true` or `ja_paging=1` means page 1 with the default size. An object like `ja_paging[page]=2&ja_paging[size]=20` requests a specific page.
 - Dynamic filters are applied only for queries that declare an allowlisted `filters` list and contain the `{filters}` marker exactly once.
 - Uploads validate folder, extension, server-detected MIME (magic bytes), max size, and image dimensions. Client-supplied type/size/folder path/MIME are not trusted.
-- Errors return HTTP 200 with `{ "code": 0, "message": "..." }` for handled refusals (5xx only for unhandled failures), and responses include JSON/no-store/nosniff headers.
+- Errors return HTTP 200 with `{ "code": 0, "message": "..." }` for handled v2 refusals (5xx only for unhandled failures); v3 errors are RFC 9457 problem details with the real HTTP status. Every response includes JSON/no-store/nosniff headers.
 
 ## Tests
 
-JUnit 5 tests use an in-memory H2 database and servlet request/response test doubles. The suite covers the PHP-parity cases (allowlist, unknown name, filter column/sign refusal, injection-shaped values, custom type off, writes refused without auth, paging rules/caps, upload refusals) and validates real responses against `docs/openapi.yaml`.
+JUnit 5 tests use an in-memory H2 database and servlet request/response test doubles. The suite covers the PHP-parity v2 cases (allowlist, unknown name, filter column/sign refusal, injection-shaped values, custom type off, writes refused without auth, paging rules/caps, upload refusals) and v3 (reads, paging rules and clamping, every filter operator plus a refused column, writes with `insertId`, 404/405/415, version header rules, the three auth results and the no-hook rules, v3 uploads). Two conformance suites validate real responses (success and errors) against `docs/openapi.yaml` and `docs/openapi-v3.yaml`.

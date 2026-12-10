@@ -3,6 +3,9 @@ import { logAt } from './logger';
 import { state } from './state';
 import type { JaDeferred } from './types';
 
+/**
+ * @deprecated Collect v3 requests with `Promise.all` instead.
+ */
 export const promise = {
   start(): void {
     state.promiseMode = true;

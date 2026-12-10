@@ -41,6 +41,29 @@ public final class HttpSupport {
         }
     }
 
+    public static void writeProblem(HttpServletResponse response, int status, String code, String title, String detail) throws IOException {
+        response.setStatus(status);
+        response.setContentType("application/problem+json; charset=utf-8");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("Cache-Control", "no-store");
+        Map<String, Object> body = problemBody(code, title, status, detail);
+        try (PrintWriter writer = response.getWriter()) {
+            writer.write(MAPPER.writeValueAsString(body));
+        }
+    }
+
+    public static Map<String, Object> problemBody(String code, String title, int status, String detail) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("type", "about:blank");
+        body.put("title", title);
+        body.put("status", status);
+        body.put("code", code);
+        if (detail != null && !detail.isBlank()) {
+            body.put("detail", detail);
+        }
+        return body;
+    }
+
     public static Map<String, Object> errorBody(AdapterConfig config, String message, String detail) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("code", 0);
