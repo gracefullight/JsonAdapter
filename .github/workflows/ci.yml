@@ -15,3 +15,22 @@ jobs:
       - run: hk check --all
       - run: npm test
       - run: npm run build
+
+  php:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php-version: ["8.2", "8.4"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: pdo_sqlite, fileinfo
+          coverage: none
+      - name: Install dependencies
+        working-directory: PHP
+        run: composer install --no-progress --prefer-dist --no-interaction
+      - name: Run PHPUnit
+        working-directory: PHP
+        run: vendor/bin/phpunit

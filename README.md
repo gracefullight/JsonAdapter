@@ -150,7 +150,7 @@ db.get({
 | `host` | `ja_host` | backend host id (multi-database setups) |
 | `name` | `ja_name` | query name declared in the adapter |
 | `param` | `ja_param[]` | positional query parameters |
-| `paging` | `ja_paging` | only sent when set; the adapter decides the paging shape |
+| `paging` | `ja_paging` | only sent when set: `true` for page 1 at the adapter's default size, or `{ page: 2, size: 20 }` to request them explicitly |
 | `decode` | `ja_decode` | only sent when it is a boolean |
 | `type: 'custom'` | `ja_type=getDBCust` | selects the custom-query branch instead of `getDBFunc` |
 
@@ -437,7 +437,7 @@ ja_type=getDBFunc           # getDBCust when type: 'custom'
 ja_name=getUser
 ja_param[]=1
 ja_param[]=2
-ja_paging=true              # only when set
+ja_paging=true              # only when set; the object shape serializes as ja_paging[page]=2&ja_paging[size]=20
 ja_decode=true              # only when it is a boolean
 ja_filter[0][column]=age
 ja_filter[0][sign]=gt
@@ -482,11 +482,11 @@ Support level carried over from 1.x:
 | .NET (`CS/`) | general query calls |
 | JSP (`JSP/`) | general query calls |
 
-The adapter implementations themselves are **not** part of this package. The
-`PHP/`, `ASP/`, `JSP/` and `CS/` folders hold placeholders. Deploy your own
-adapter as `json_adapter.php` (and `upload.php` for uploads) in the adapter
-directory, or rewrite those paths on a backend written in another language. Only
-the client and its wire format are versioned here.
+The PHP adapter ships in this repository: read
+[docs/backend-contract.md](docs/backend-contract.md) for the wire format and
+the security contract every adapter follows, and [PHP/README.md](PHP/README.md)
+to set the PHP one up. The .NET (`CS/`), JSP and Classic ASP adapters are
+coming. The client and its wire format remain the versioned contract here.
 
 ## Browser support
 
@@ -507,7 +507,9 @@ only needed to work on this repository (see [Development](#development)).
 | `types/index.d.ts` | TypeScript declarations for the public API, including the global `db` the UMD build creates |
 | `json_adapter.js` | **legacy JsonAdapter 1.2**, the jQuery-based build, kept for pages that must stay on jQuery (only lint-cosmetic edits since 1.x) |
 | `test/` | vitest suite (`npm test`) |
-| `PHP/`, `ASP/`, `JSP/`, `CS/` | placeholder folders for backend adapters |
+| `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, tests) |
+| `ASP/`, `JSP/`, `CS/` | placeholder folders for the coming backend adapters |
+| `docs/backend-contract.md` | the wire-format and security contract the adapters implement |
 | `CHANGELOG.md` | release notes |
 
 The npm package ships `dist/`, `types/`, the legacy `json_adapter.js`,
