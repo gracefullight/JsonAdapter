@@ -14,7 +14,11 @@ export const format = {
     select?: string[],
     omit?: boolean | number,
   ): T[] {
-    const together: Record<string, T> & T[] = [] as unknown as Record<string, T> & T[];
+    const together: Record<string, T> & T[] = [] as unknown as Record<
+      string,
+      T
+    > &
+      T[];
     let length = 0;
     let selected: Record<string, 1> | null = null;
     if (select) {
