@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+* The JavaScript client source is now TypeScript 7 (`typescript@7.0.x`, checked with `tsc --noEmit`) split into modules under `src/` (`request`, `deferred`, `query-string`, `filter`, `promise`, `file`, `fill`, `format`, `debug`, `adapter-path`, `state`, `index`). The public API and runtime behavior are unchanged.
+* Builds are produced by tsup (ESM `dist/json-adapter.mjs`, CommonJS `dist/json-adapter.cjs`, IIFE `dist/json-adapter.js` with global `db`). Rollup was removed. Declarations are emitted by `tsc` into `dist/types/` (tsup dts is not used because TS 7 no longer ships the JS compiler API it depends on) and keep `export as namespace db` for script-tag users.
+* Package metadata points at the new build outputs and the `gracefullight/json-adapter` repository.
+
 ### Added
 
 * `docs/backend-contract.md`: the wire format and the security contract the
