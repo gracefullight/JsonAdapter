@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+* `db.setLogLevel(level)` / `db.getLogLevel()` control client logging with levels `debug`, `info`, `warn`, `error`, and `silent`. The `LogLevel` string-union type is exported from the package. Default is `silent` to preserve the previous behavior where nothing was logged unless debug mode was enabled (including internal error/warn traces that were previously gated behind debug mode).
+
 ### Changed
 
+* Internal client logging is routed through a single logger module that filters by level. Request/response tracing is `debug`, lifecycle messages are `info`, recoverable parameter/validation issues are `warn`, and request/upload/promise failures are `error`.
+* `db.debug()` is deprecated (JSDoc) in favor of `db.setLogLevel()`. `db.debug(true)` maps to `debug` and `db.debug(false)` restores the default level; no runtime deprecation warning is emitted.
 * The JavaScript client source is now TypeScript 7 (`typescript@7.0.x`, checked with `tsc --noEmit`) split into modules under `src/` (`request`, `deferred`, `query-string`, `filter`, `promise`, `file`, `fill`, `format`, `debug`, `adapter-path`, `state`, `index`). The public API and runtime behavior are unchanged.
 * Builds are produced by tsup (ESM `dist/json-adapter.mjs`, CommonJS `dist/json-adapter.cjs`, IIFE `dist/json-adapter.js` with global `db`). Rollup was removed. Declarations are emitted by `tsc` into `dist/types/` (tsup dts is not used because TS 7 no longer ships the JS compiler API it depends on) and keep `export as namespace db` for script-tag users.
 * Package metadata points at the new build outputs and the `gracefullight/json-adapter` repository.

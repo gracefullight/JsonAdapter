@@ -1,5 +1,5 @@
-import { dbLog } from './debug';
 import { whenAll } from './deferred';
+import { logAt } from './logger';
 import { state } from './state';
 import type { JaDeferred } from './types';
 
@@ -42,8 +42,8 @@ export const promise = {
       const xhr = entry[2];
       if (status !== 'success' || !data?.code) {
         successFlag = false;
-        dbLog('promise error : ' + i);
-        dbLog(xhr);
+        logAt('error', 'promise error : ' + i);
+        logAt('error', xhr);
         break;
       }
 
@@ -58,7 +58,7 @@ export const promise = {
    */
   set(pArray: unknown[]): void {
     if (pArray && Array.isArray(pArray)) {
-      dbLog('promise Array setting!!');
+      logAt('info', 'promise Array setting!!');
       // Accept plain thenables/deferreds as stored by callers.
       state.promiseArray = pArray as JaDeferred[];
     }

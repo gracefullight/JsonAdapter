@@ -1,4 +1,4 @@
-import { dbLog } from './debug';
+import { logAt } from './logger';
 import type { JaArgs, JaArgsCarrier, JaDeferred, JaError } from './types';
 
 function isArgsCarrier(value: unknown): value is JaArgsCarrier {
@@ -81,7 +81,7 @@ export function tap(
         : undefined,
     )
     .catch((error) => {
-      dbLog(error);
+      logAt('error', error);
     });
 }
 
