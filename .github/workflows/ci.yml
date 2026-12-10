@@ -42,3 +42,14 @@ jobs:
       - uses: jdx/mise-action@v5
       - name: Lint the OpenAPI description
         run: npx --yes @redocly/cli@2.89.0 lint docs/openapi.yaml
+
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Run Maven verify
+        run: mvn -B -f JSP/pom.xml verify
