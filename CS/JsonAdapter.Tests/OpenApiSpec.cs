@@ -74,6 +74,11 @@ internal static class OpenApiSpec
             var resolved = new JsonObject();
             foreach (var (key, property) in obj)
             {
+                // OpenAPI media keywords the strict JSON Schema dialect rejects.
+                if (key is "example" or "examples")
+                {
+                    continue;
+                }
                 resolved[key] = property is null ? null : ResolveRefs(spec, property.DeepClone());
             }
             return resolved;

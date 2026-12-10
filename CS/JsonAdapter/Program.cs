@@ -27,9 +27,11 @@ app.Map("/json_adapter", async (
     var method = http.Request.Method.ToUpperInvariant();
     var ip = http.Connection.RemoteIpAddress?.ToString();
 
-    // Protocol selection: no X-JA-Version is the v2 behavior, byte for byte;
-    // "3" selects the v3 engine; anything else is a 400 problem.
-    var version = http.Request.Headers["X-JA-Version"].ToString();
+    // Protocol selection: an absent X-JA-Version is the v2 behavior, byte
+    // for byte; "3" selects the v3 engine; any other present value —
+    // including an empty one — is a 400 problem.
+    var versionHeader = http.Request.Headers["X-JA-Version"];
+    var version = versionHeader.Count == 0 ? "" : versionHeader.ToString();
     if (version == "3")
     {
         var v3 = new QueryEngineV3(config, auth, jaLog);
@@ -76,7 +78,8 @@ app.Map("/upload", async (
     var handler = new UploadHandler(config, auth, jaLog);
     var ip = http.Connection.RemoteIpAddress?.ToString();
 
-    var version = http.Request.Headers["X-JA-Version"].ToString();
+    var versionHeader = http.Request.Headers["X-JA-Version"];
+    var version = versionHeader.Count == 0 ? "" : versionHeader.ToString();
     if (version == "3")
     {
         await (await handler.HandleV3Async(http, cancellationToken)).WriteAsync(http, cancellationToken);

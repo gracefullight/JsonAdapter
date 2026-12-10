@@ -211,24 +211,24 @@ public sealed class V3AdapterTests
     public async Task EveryCanonicalFilterOperatorRuns()
     {
         using var harness = new AdapterHarness();
-        var expected = new Dictionary<string, (string[] Names, JsonNode Value)>
+        var expected = new Dictionary<string, (string[] Names, string Column, JsonNode Value)>
         {
-            ["eq"] = (["alice"], 30),
-            ["ne"] = (["bob", "carol", "dave"], 30),
-            ["lt"] = (["carol"], 30),
-            ["lte"] = (["alice", "carol"], 30),
-            ["gt"] = (["bob", "dave"], 30),
-            ["gte"] = (["alice", "bob", "dave"], 30),
-            ["like"] = (["bob", "carol"], "%o%"),
-            ["in"] = (["alice", "dave"], new JsonArray(30, 50)),
-            ["notin"] = (["bob", "carol"], new JsonArray(30, 50)),
-            ["between"] = (["alice", "bob"], new JsonArray(30, 40)),
+            ["eq"] = (["alice"], "age", 30),
+            ["ne"] = (["bob", "carol", "dave"], "age", 30),
+            ["lt"] = (["carol"], "age", 30),
+            ["lte"] = (["alice", "carol"], "age", 30),
+            ["gt"] = (["bob", "dave"], "age", 30),
+            ["gte"] = (["alice", "bob", "dave"], "age", 30),
+            ["like"] = (["bob", "carol"], "name", "%o%"),
+            ["in"] = (["alice", "dave"], "age", new JsonArray(30, 50)),
+            ["notin"] = (["bob", "carol"], "age", new JsonArray(30, 50)),
+            ["between"] = (["alice", "bob"], "age", new JsonArray(30, 40)),
         };
-        foreach (var (op, (names, value)) in expected)
+        foreach (var (op, (names, column, value)) in expected)
         {
             var filter = new JsonArray(new JsonObject
             {
-                ["column"] = "age",
+                ["column"] = column,
                 ["op"] = op,
                 ["value"] = value.DeepClone(),
             });
