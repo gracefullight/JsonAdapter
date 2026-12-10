@@ -111,9 +111,9 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
         }
     }
 
-    public override void Dispose()
+    protected override void Dispose(bool disposing)
     {
-        base.Dispose();
+        base.Dispose(disposing);
         try
         {
             File.Delete(DbFile);
