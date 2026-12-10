@@ -478,15 +478,16 @@ Support level carried over from 1.x:
 | Backend | Notes |
 | --- | --- |
 | PHP | full support: queries, filters, custom queries, promise sessions, upload |
+| .NET (`CS/`) | full support: queries, filters, custom queries, promise sessions, upload |
 | Classic ASP | query calls and filters; the original documentation lists no promise support |
-| .NET (`CS/`) | general query calls |
 | JSP (`JSP/`) | general query calls |
 
-The PHP adapter ships in this repository: read
+The PHP and .NET adapters ship in this repository: read
 [docs/backend-contract.md](docs/backend-contract.md) for the wire format and
-the security contract every adapter follows, and [PHP/README.md](PHP/README.md)
-to set the PHP one up. The .NET (`CS/`), JSP and Classic ASP adapters are
-coming. The client and its wire format remain the versioned contract here.
+the security contract every adapter follows, [PHP/README.md](PHP/README.md) to
+set the PHP one up and [CS/README.md](CS/README.md) for the .NET one. The JSP
+and Classic ASP adapters are coming. The client and its wire format remain the
+versioned contract here.
 
 ## Browser support
 
@@ -508,7 +509,8 @@ only needed to work on this repository (see [Development](#development)).
 | `json_adapter.js` | **legacy JsonAdapter 1.2**, the jQuery-based build, kept for pages that must stay on jQuery (only lint-cosmetic edits since 1.x) |
 | `test/` | vitest suite (`npm test`) |
 | `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, tests) |
-| `ASP/`, `JSP/`, `CS/` | placeholder folders for the coming backend adapters |
+| `CS/` | .NET backend adapter (`JsonAdapter` project, xUnit tests) |
+| `ASP/`, `JSP/` | placeholder folders for the coming backend adapters |
 | `docs/backend-contract.md` | the wire-format and security contract the adapters implement |
 | `CHANGELOG.md` | release notes |
 

@@ -473,15 +473,16 @@ ja_filter[0][format]=
 | Backend | 비고 |
 | --- | --- |
 | PHP (완벽한 호환) | 쿼리, filter, custom 쿼리, promise session, upload |
+| .NET (`CS/`) | 전체 지원: 쿼리, filter, custom 쿼리, promise session, upload |
 | Classic ASP | 쿼리 호출과 filter; 원 문서에 promise 기능 없음 |
-| .NET (`CS/`) | 일반적인 쿼리 호출 기능 |
 | JSP (`JSP/`) | 일반적인 쿼리 호출 기능 |
 
-PHP 어댑터는 이 저장소에 포함되어 있습니다. 요청 규격과 모든 어댑터가 따르는
+PHP와 .NET 어댑터는 이 저장소에 포함되어 있습니다. 요청 규격과 모든 어댑터가 따르는
 보안 규칙은 [docs/backend-contract.md](docs/backend-contract.md)에서, PHP 어댑터
-설치는 [PHP/README.md](PHP/README.md)에서 확인하세요. .NET(`CS/`), JSP,
-Classic ASP 어댑터는 준비 중입니다. 이 저장소가 버전 관리하는 것은 클라이언트,
-요청 규격, PHP 어댑터입니다.
+설치는 [PHP/README.md](PHP/README.md)에서, .NET 어댑터 설치는
+[CS/README.md](CS/README.md)에서 확인하세요. JSP와 Classic ASP 어댑터는 준비
+중입니다. 이 저장소가 버전 관리하는 것은 클라이언트, 요청 규격, PHP 어댑터,
+.NET 어댑터입니다.
 
 ## 브라우저 지원
 
@@ -503,7 +504,8 @@ Classic ASP 어댑터는 준비 중입니다. 이 저장소가 버전 관리하�
 | `json_adapter.js` | **legacy JsonAdapter 1.2**, jQuery 기반 빌드. jQuery를 유지해야 하는 페이지용으로 남겨 뒀습니다 (1.x 이후 lint 수준 편집만 적용) |
 | `test/` | vitest 스위트 (`npm test`) |
 | `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, 테스트) |
-| `ASP/`, `JSP/`, `CS/` | 준비 중인 backend adapter placeholder 폴더 |
+| `CS/` | .NET backend adapter (`JsonAdapter` 프로젝트, xUnit 테스트) |
+| `ASP/`, `JSP/` | 준비 중인 backend adapter placeholder 폴더 |
 | `docs/backend-contract.md` | 어댑터가 구현하는 요청 규격과 보안 규칙 |
 | `CHANGELOG.md` | 릴리스 노트 |
 

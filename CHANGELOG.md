@@ -15,8 +15,16 @@
   configured folders, server-generated names). No framework and no Composer
   runtime dependency; PHPUnit (Composer dev dependency) covers the contract
   against SQLite in `PHP/tests/`.
+* `CS/`: the .NET backend adapter — an ASP.NET Core minimal API on .NET 10
+  (`CS/JsonAdapter`) with the same per-host query allowlist, bound parameters
+  through `System.Data.Common`, validated filters behind the `{filters}`
+  marker, `ja_paging` paging with caps, a registered `IJsonAdapterAuth` hook
+  gating writes and uploads, and the server-owned upload policy. xUnit tests
+  (`CS/JsonAdapter.Tests`) cover the contract against SQLite through
+  `WebApplicationFactory`; see `CS/README.md`.
 * CI: a `php` job running the PHPUnit suite on PHP 8.2 and 8.4 through
-  `shivammathur/setup-php`. The existing Node job is unchanged.
+  `shivammathur/setup-php`, and a `dotnet` job running `dotnet test CS` on
+  .NET 10 through `actions/setup-dotnet`. The existing Node job is unchanged.
 
 ### Changed
 
