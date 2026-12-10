@@ -475,7 +475,7 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
             total = Convert.ToInt64(await countCommand.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
         }
 
-        var pageBindings = new List<object?>(bindings.Count + 2) { ..bindings, size, offset };
+        List<object?> pageBindings = [..bindings, size, offset];
         await using var pageCommand = Prepare(connection, $"SELECT * FROM ({withFilters}) AS ja_page LIMIT ? OFFSET ?", pageBindings);
         await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
         var rows = await ReadRowsAsync(reader);

@@ -52,7 +52,7 @@ public sealed class SameOriginAuth(IOptionsMonitor<JsonAdapterOptions> options) 
 
     private static bool IsSameOrigin(string origin, string allowed)
     {
-        var allowedOrigin = OriginFromReferer(allowed);
+        var allowedOrigin = CanonicalOrigin(allowed);
         return allowedOrigin.Length > 0 && string.Equals(origin, allowedOrigin, StringComparison.OrdinalIgnoreCase);
     }
 }

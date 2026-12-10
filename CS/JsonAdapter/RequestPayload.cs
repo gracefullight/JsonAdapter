@@ -20,7 +20,7 @@ public static class RequestPayload
             var segments = ParseKey(rawKey);
             foreach (var value in values)
             {
-                Insert(root, segments, value);
+                Insert(root, segments, value ?? "");
             }
         }
         return root;
@@ -102,7 +102,7 @@ public static class RequestPayload
             var childIsList = segments[i + 1].Length == 0;
             if (segment.Length == 0)
             {
-                var child = childIsList ? new List<object?>() : new Dictionary<string, object?>(StringComparer.Ordinal);
+                object child = childIsList ? new List<object?>() : new Dictionary<string, object?>(StringComparer.Ordinal);
                 ((List<object?>)current).Add(child);
                 current = child;
                 continue;
@@ -110,7 +110,7 @@ public static class RequestPayload
             var dictionary = (Dictionary<string, object?>)current;
             if (!dictionary.TryGetValue(segment, out var existing) || existing is not (List<object?> or Dictionary<string, object?>))
             {
-                existing = childIsList ? new List<object?>() : new Dictionary<string, object?>(StringComparer.Ordinal);
+                existing = childIsList ? (object)new List<object?>() : new Dictionary<string, object?>(StringComparer.Ordinal);
                 dictionary[segment] = existing;
             }
             current = existing;
