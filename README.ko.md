@@ -73,7 +73,7 @@ const db = require('@gracefullight/json-adapter');
 스크립트 태그 (번들러 없이). UMD 빌드가 전역 `db`를 노출합니다:
 
 ``` html
-<script src="/common/adapter/json-adapter.umd.js"></script>
+<script src="/common/adapter/json-adapter.js"></script>
 <script>
   db.get({ name: 'getUser', param: [1] });
 </script>
@@ -112,7 +112,7 @@ db.get({
 * 업로드: `<JsonAdapter 스크립트가 서빙된 디렉터리>/upload.php`
 
 빌드한 파일을 어댑터와 같은 디렉터리에서 서빙해야 한다는 뜻입니다.
-`/common/adapter/json-adapter.umd.js`는 `/common/adapter/json_adapter.php`를
+`/common/adapter/json-adapter.js`는 `/common/adapter/json_adapter.php`를
 호출합니다. `<script>` 요소를 찾지 못하는 경우(로드 후 실행되는 번들 등)에는
 `/common/adapter`가 기본값으로 쓰입니다.
 
@@ -497,10 +497,10 @@ PHP 어댑터는 이 저장소에 포함되어 있습니다. 요청 규격과 �
 
 | 경로 | 내용 |
 | --- | --- |
-| `src/index.js` | JsonAdapter 2.0 소스(ESM) — 빌드가 읽는 파일 |
-| `dist/json-adapter.esm.mjs` | ESM 빌드, `npm run build`가 생성 |
-| `dist/json-adapter.umd.js` | UMD 빌드(전역 `db`), `npm run build`가 생성 |
-| `types/index.d.ts` | public API에 대한 TypeScript declarations (UMD 빌드가 만드는 전역 `db` 포함) |
+| `src/` | JsonAdapter 2.0 TypeScript 소스 모듈(`index.ts`가 public API를 re-export) |
+| `dist/json-adapter.mjs` | ESM 빌드, `npm run build`가 생성 |
+| `dist/json-adapter.js` | IIFE 빌드(전역 `db`), `npm run build`가 생성 |
+| `dist/types/index.d.ts` | public API에 대한 TypeScript declarations (IIFE 빌드가 만드는 전역 `db` 포함) |
 | `json_adapter.js` | **legacy JsonAdapter 1.2**, jQuery 기반 빌드. jQuery를 유지해야 하는 페이지용으로 남겨 뒀습니다 (1.x 이후 lint 수준 편집만 적용) |
 | `test/` | vitest 스위트 (`npm test`) |
 | `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, 테스트) |
@@ -509,7 +509,7 @@ PHP 어댑터는 이 저장소에 포함되어 있습니다. 요청 규격과 �
 | `docs/openapi.yaml` | 백엔드 어댑터 API의 OpenAPI 3.1 문서, 모든 어댑터가 공유 |
 | `CHANGELOG.md` | 릴리스 노트 |
 
-npm 패키지에는 `dist/`, `types/`, legacy `json_adapter.js`, `README.md`,
+npm 패키지에는 `dist/`, legacy `json_adapter.js`, `README.md`,
 `README.ko.md`, `CHANGELOG.md`가 포함됩니다.
 
 ## jQuery 버전에서 옮기기
@@ -523,7 +523,7 @@ npm 패키지에는 `dist/`, `types/`, legacy `json_adapter.js`, `README.md`,
    <script src="/common/adapter/json_adapter.js"></script>
 
    <!-- after -->
-   <script src="/common/adapter/json-adapter.umd.js"></script>
+   <script src="/common/adapter/json-adapter.js"></script>
    ```
 
    `json_adapter.js`(1.2)는 jQuery를 아직 제거할 수 없는 페이지를 위해 여전히
@@ -567,15 +567,18 @@ mise run hooks
 ``` bash
 npm ci
 npm run lint
+npx tsc --noEmit
 npm test
 npm run build
 ```
+
+소스는 TypeScript(`tsc --noEmit`, TypeScript 7)로 작성하고 tsup으로 번들합니다(ESM `dist/json-adapter.mjs`, CommonJS `dist/json-adapter.cjs`, 전역 `db` IIFE `dist/json-adapter.js`). 선언 파일은 `tsc`가 `dist/types/`로 생성합니다.
 
 `npm run lint`와 `npm run format`은 Biome(`biome check`)이고, 같은 검사가 hk
 (`hk.pkl`)를 통해 pre-commit에서도 돕니다. 배포되는 패키지는 `engines.node`를
 `>=18`로 선언하고 `fetch`만 있으면 동작합니다 — Node 26은 이 저장소를
 개발·테스트하는 버전이지 라이브러리의 요구사항이 아닙니다. CI
-(`.github/workflows/ci.yml`)는 hk 검사, test suite, build를 Node 26에서
+(`.github/workflows/ci.yml`)는 hk 검사, 타입 검사, test suite, build를 Node 26에서
 실행합니다.
 
 # TODO

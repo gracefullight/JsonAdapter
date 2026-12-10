@@ -13,6 +13,7 @@ jobs:
       - uses: jdx/mise-action@v5
       - run: npm ci
       - run: hk check --all
+      - run: npx tsc --noEmit
       - run: npm test
       - run: npm run build
 
