@@ -75,9 +75,7 @@ export function tap(
 ): void {
   native
     .then(
-      onOk
-        ? (value) => onOk.apply(undefined, toArgs(value))
-        : undefined,
+      onOk ? (value) => onOk.apply(undefined, toArgs(value)) : undefined,
       onErr
         ? (reason) => onErr.apply(undefined, toErrorArgs(reason))
         : undefined,
@@ -107,7 +105,10 @@ export function wrap(native: Promise<JaArgs>): JaDeferred {
 
   const deferred = {
     // biome-ignore lint/suspicious/noThenProperty: jQuery-style deferred API
-    then(onOk?: ((...args: unknown[]) => unknown) | null, onErr?: ((...args: unknown[]) => unknown) | null) {
+    then(
+      onOk?: ((...args: unknown[]) => unknown) | null,
+      onErr?: ((...args: unknown[]) => unknown) | null,
+    ) {
       return wrap(
         native.then(
           onOk

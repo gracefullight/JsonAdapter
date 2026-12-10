@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 const dtsPath = 'dist/types/index.d.ts';
 if (!existsSync(dtsPath)) {
