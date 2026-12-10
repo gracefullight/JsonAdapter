@@ -448,7 +448,7 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
         {
             ["affected"] = affected,
         };
-        var insertId = TryGetInsertId(connection);
+        var insertId = await TryGetInsertIdAsync(connection, cancellationToken);
         if (insertId is not null)
         {
             data["insert_id"] = insertId;
@@ -555,10 +555,12 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
 
     /// <summary>
     /// DbCommand has no portable last-insert-id. The well-known driver
-    /// properties cover SQLite (LastInsertRowId) and MySQL (LastInsertedId);
-    /// providers without one report no insert_id, as the contract allows.
+    /// properties cover MySQL (LastInsertedId); Microsoft.Data.Sqlite exposes
+    /// none at all, so there the engine's own last_insert_rowid() is read on
+    /// the same connection. Providers with neither report no insert_id, as
+    /// the contract allows.
     /// </summary>
-    private static string? TryGetInsertId(DbConnection connection)
+    private static async Task<string?> TryGetInsertIdAsync(DbConnection connection, CancellationToken cancellationToken)
     {
         foreach (var propertyName in (string[])["LastInsertRowId", "LastInsertedId", "LastInsertId"])
         {
@@ -576,7 +578,19 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
                 }
             }
         }
-        return null;
+        if (!connection.GetType().FullName.StartsWith("Microsoft.Data.Sqlite", StringComparison.Ordinal))
+        {
+            return null;
+        }
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT last_insert_rowid()";
+        var reported = await command.ExecuteScalarAsync(cancellationToken);
+        if (reported is null or DBNull)
+        {
+            return null;
+        }
+        var rowId = Convert.ToInt64(reported, CultureInfo.InvariantCulture);
+        return rowId == 0 ? null : rowId.ToString(CultureInfo.InvariantCulture);
     }
 
     private static object? Field(Dictionary<string, object?> payload, string key) => payload.TryGetValue(key, out var value) ? value : null;
