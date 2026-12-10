@@ -60,7 +60,24 @@ internal static class TestHttp
     public static async Task<(int Status, JsonObject Body)> ReadAsync(HttpResponseMessage response)
     {
         var json = await response.Content.ReadAsStringAsync();
-        var body = Assert.IsType<JsonObject>(JsonNode.Parse(json));
+        JsonNode? parsed;
+        try
+        {
+            parsed = JsonNode.Parse(json);
+        }
+        catch (JsonException e)
+        {
+            throw new InvalidOperationException(
+                $"[{(int)response.StatusCode}] response is not JSON ({e.Message}): {json}", e);
+        }
+        if (parsed is not JsonObject body)
+        {
+            throw new InvalidOperationException($"[{(int)response.StatusCode}] response is not a JSON object: {json}");
+        }
+        if ((int)response.StatusCode >= 500)
+        {
+            throw new InvalidOperationException($"[{(int)response.StatusCode}] server error response: {json}");
+        }
         return ((int)response.StatusCode, body);
     }
 }
