@@ -58,9 +58,9 @@ servers:
 
 tags:
   - name: queries
-    description: v3 query endpoint (GET read, POST write) selected by X-JA-Version: 3.
+    description: "v3 query endpoint (GET read, POST write) selected by X-JA-Version: 3."
   - name: uploads
-    description: v3 upload endpoint selected by X-JA-Version: 3.
+    description: "v3 upload endpoint selected by X-JA-Version: 3."
 
 paths:
   /json_adapter:
@@ -271,24 +271,6 @@ components:
         type: string
         enum:
           - "3"
-    JaCallFrom:
-      name: x-ja-callfrom
-      in: header
-      required: false
-      description: |
-        URL of the calling page. Client-supplied, and NEVER trusted for
-        authorization: the auth hook must not rely on it alone.
-      schema:
-        type: string
-    JaCallTime:
-      name: x-ja-calltime
-      in: header
-      required: false
-      description: |
-        Unix time in seconds, sent by the client. Client-supplied, and never
-        trusted.
-      schema:
-        type: integer
 
   headers:
     XContentTypeOptions:
@@ -444,6 +426,13 @@ components:
         detail:
           type: string
           description: Optional diagnostic detail; present only when adapter debug is enabled.
+
+    Row:
+      description: |
+        One result row. Keys are the columns selected by the allowlisted query;
+        values are whatever the database driver reports.
+      type: object
+      additionalProperties: true
 
     V3ReadSuccess:
       description: v3 read success without paging.
