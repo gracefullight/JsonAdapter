@@ -190,6 +190,23 @@ never run a read query.
 
 ### 3.6 Paging
 
+The adapter first decides whether `ja_paging` requests paging. On GET every
+scalar is a query-string string, so the client's `paging: false` arrives as
+the literal string `"false"` and MUST be treated as paging off: a non-empty
+string is not automatically truthy. The decision rule is:
+
+| `ja_paging` value | Paging requested? |
+| --- | --- |
+| an object/array: `{ "page": 2, "size": 20 }`, or GET `ja_paging[page]=2&ja_paging[size]=20` | yes |
+| boolean `true` | yes |
+| boolean `false` | no |
+| string `"true"` or `"1"` (case-insensitive) | yes |
+| string `"false"`, `"0"` or `""` (case-insensitive) | no |
+| `null`, or the field absent | no |
+
+The reference adapter implements this decision in `ja_paging_requested()` in
+`PHP/src/database.php`.
+
 Paging is a read-only concern and everything the client sends lives in
 `ja_paging`: `true`, `"true"` or `1` means page 1 at the adapter's default
 page size, and an object carries the requested inputs as `page` and `size`

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -419,6 +420,48 @@ final class AdapterTest extends TestCase
         ]);
         self::assertSame(1, $body['code']);
         self::assertSame(3, $body['page']['total']);
+    }
+
+    #[DataProvider('pagingQueryStringProvider')]
+    public function testPagingFlagFromGetQueryString(mixed $paging, bool $paged, int $rowCount, array $expectedPage): void
+    {
+        [$status, $body] = $this->query('GET', [
+            'ja_type' => 'getDBFunc',
+            'ja_name' => 'listUsers',
+            'ja_paging' => $paging,
+        ]);
+
+        self::assertSame(200, $status);
+        self::assertSame(1, $body['code']);
+        self::assertCount($rowCount, $body['data']);
+
+        if ($paged) {
+            self::assertIsArray($body['page']);
+            self::assertSame($expectedPage['page'], $body['page']['page']);
+            self::assertSame($expectedPage['size'], $body['page']['size']);
+            self::assertSame($expectedPage['total'], $body['page']['total']);
+            self::assertSame($expectedPage['total_pages'], $body['page']['total_pages']);
+        } else {
+            self::assertArrayNotHasKey('page', $body);
+        }
+    }
+
+    /**
+     * GET ja_paging query-string shapes: the strings "false", "0" and
+     * "true", and the ja_paging[page]/ja_paging[size] object. parse_str
+     * hands the adapter strings and arrays, so the literal "false" must
+     * not turn paging on.
+     *
+     * @return array<string, array{0: mixed, 1: bool, 2: int, 3: array<string, int>}>
+     */
+    public static function pagingQueryStringProvider(): array
+    {
+        return [
+            'false string turns paging off' => ['false', false, 4, []],
+            'zero string turns paging off' => ['0', false, 4, []],
+            'true string turns paging on' => ['true', true, 2, ['page' => 1, 'size' => 2, 'total' => 4, 'total_pages' => 2]],
+            'page/size object turns paging on' => [['page' => '2', 'size' => '5'], true, 1, ['page' => 2, 'size' => 3, 'total' => 4, 'total_pages' => 2]],
+        ];
     }
 
     public function testInFilterRefusesListsOverTheCap(): void
