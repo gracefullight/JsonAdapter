@@ -103,9 +103,11 @@ public sealed class OpenApiConformanceTest
         using var instance = JsonDocument.Parse(body.ToJsonString());
         var result = JsonSchema.FromText(schema.ToJsonString()).Evaluate(
             instance.RootElement, new EvaluationOptions { OutputFormat = OutputFormat.List });
-        var failingNodes = string.Join("\n", result.Details
-            .Where(detail => !detail.IsValid)
-            .Select(detail => $"- at {detail.InstanceLocation}: schema {detail.EvaluationPath}"));
+        var failingNodes = result.Details is null
+            ? string.Empty
+            : string.Join("\n", result.Details
+                .Where(detail => !detail.IsValid)
+                .Select(detail => $"- at {detail.InstanceLocation}: schema {detail.EvaluationPath}"));
         Assert.True(
             result.IsValid,
             $"{what} does not conform to docs/openapi.yaml.\n{failingNodes}\nbody: {body.ToJsonString()}");
