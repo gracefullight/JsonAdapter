@@ -1,0 +1,231 @@
+package com.jsonadapter;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+
+public final class AdapterConfig {
+    public boolean debug;
+    public String log;
+    public String defaultHost = "main";
+    public String authHookClass;
+    public int pagingDefaultSize = 20;
+    public int pagingMaxSize = 100;
+    public int filtersMaxInValues = 100;
+    public final Map<String, HostConfig> hosts = new LinkedHashMap<>();
+    public final Map<String, UploadFolder> uploadFolders = new LinkedHashMap<>();
+    public final Map<String, UploadType> uploadTypes = new LinkedHashMap<>();
+    public String uploadDefaultType = "document";
+
+    public static final class HostConfig {
+        public String dsn;
+        public String user;
+        public String password;
+        public final Map<String, QueryConfig> queries = new LinkedHashMap<>();
+    }
+
+    public static final class QueryConfig {
+        public String sql;
+        public boolean write;
+        public boolean custom;
+        public final List<String> filters = new ArrayList<>();
+    }
+
+    public static final class UploadFolder {
+        public String dir;
+        public String url = "";
+    }
+
+    public static final class UploadType {
+        public final List<String> extensions = new ArrayList<>();
+        public final List<String> mimeTypes = new ArrayList<>();
+        public long maxSize;
+        public int maxWidth;
+        public int maxHeight;
+    }
+
+    public static AdapterConfig load(String location) throws IOException {
+        if (location == null || location.isBlank()) {
+            throw new IOException("jsonadapter.config is not set");
+        }
+        Path path = Path.of(location);
+        try (InputStream in = Files.newInputStream(path)) {
+            if (location.endsWith(".json")) {
+                return fromJson(new ObjectMapper().readTree(in));
+            }
+            Properties props = new Properties();
+            props.load(in);
+            return fromProperties(props);
+        }
+    }
+
+    static AdapterConfig fromJson(JsonNode root) {
+        AdapterConfig cfg = new AdapterConfig();
+        cfg.debug = root.path("debug").asBoolean(false);
+        cfg.log = textOrNull(root.get("log"));
+        cfg.defaultHost = root.path("defaultHost").asText("main");
+        JsonNode auth = root.get("auth");
+        cfg.authHookClass = auth == null ? null : textOrNull(auth.get("hook"));
+        cfg.pagingDefaultSize = Math.max(1, root.path("paging").path("defaultSize").asInt(20));
+        cfg.pagingMaxSize = Math.max(1, root.path("paging").path("maxSize").asInt(100));
+        cfg.filtersMaxInValues = Math.max(1, root.path("filters").path("maxInValues").asInt(100));
+
+        JsonNode hosts = root.path("hosts");
+        if (hosts.isObject()) {
+            hosts.fieldNames().forEachRemaining(hostName -> {
+                JsonNode h = hosts.get(hostName);
+                HostConfig host = new HostConfig();
+                host.dsn = h.path("dsn").asText("");
+                host.user = textOrNull(h.get("user"));
+                host.password = textOrNull(h.get("password"));
+                JsonNode queries = h.path("queries");
+                if (queries.isObject()) {
+                    queries.fieldNames().forEachRemaining(qName -> {
+                        JsonNode q = queries.get(qName);
+                        QueryConfig qc = new QueryConfig();
+                        qc.sql = q.path("sql").asText("");
+                        qc.write = q.path("write").asBoolean(false);
+                        qc.custom = q.path("custom").asBoolean(false);
+                        JsonNode filters = q.get("filters");
+                        if (filters != null && filters.isArray()) {
+                            for (JsonNode f : filters) {
+                                qc.filters.add(f.asText());
+                            }
+                        }
+                        host.queries.put(qName, qc);
+                    });
+                }
+                cfg.hosts.put(hostName, host);
+            });
+        }
+
+        JsonNode uploads = root.path("uploads");
+        cfg.uploadDefaultType = uploads.path("defaultType").asText("document");
+        JsonNode folders = uploads.path("folders");
+        if (folders.isObject()) {
+            folders.fieldNames().forEachRemaining(name -> {
+                JsonNode f = folders.get(name);
+                UploadFolder folder = new UploadFolder();
+                folder.dir = f.path("dir").asText("");
+                folder.url = f.path("url").asText("");
+                cfg.uploadFolders.put(name, folder);
+            });
+        }
+        JsonNode types = uploads.path("types");
+        if (types.isObject()) {
+            types.fieldNames().forEachRemaining(name -> {
+                JsonNode t = types.get(name);
+                UploadType type = new UploadType();
+                addStrings(type.extensions, t.get("extensions"));
+                addStrings(type.mimeTypes, t.get("mimeTypes"));
+                type.maxSize = t.path("maxSize").asLong(0);
+                type.maxWidth = t.path("maxWidth").asInt(0);
+                type.maxHeight = t.path("maxHeight").asInt(0);
+                cfg.uploadTypes.put(name, type);
+            });
+        }
+        return cfg;
+    }
+
+    static AdapterConfig fromProperties(Properties props) {
+        AdapterConfig cfg = new AdapterConfig();
+        cfg.debug = Boolean.parseBoolean(props.getProperty("debug", "false"));
+        cfg.log = blankToNull(props.getProperty("log"));
+        cfg.defaultHost = props.getProperty("defaultHost", "main");
+        cfg.authHookClass = blankToNull(props.getProperty("auth.hook"));
+        cfg.pagingDefaultSize = Integer.parseInt(props.getProperty("paging.defaultSize", "20"));
+        cfg.pagingMaxSize = Integer.parseInt(props.getProperty("paging.maxSize", "100"));
+        cfg.filtersMaxInValues = Integer.parseInt(props.getProperty("filters.maxInValues", "100"));
+        String hostName = props.getProperty("host.name", cfg.defaultHost);
+        HostConfig host = new HostConfig();
+        host.dsn = props.getProperty("host.dsn", "");
+        host.user = blankToNull(props.getProperty("host.user"));
+        host.password = blankToNull(props.getProperty("host.password"));
+        String names = props.getProperty("host.queries", "");
+        for (String qName : names.split(",")) {
+            String name = qName.trim();
+            if (name.isEmpty()) {
+                continue;
+            }
+            QueryConfig qc = new QueryConfig();
+            qc.sql = props.getProperty("query." + name + ".sql", "");
+            qc.write = Boolean.parseBoolean(props.getProperty("query." + name + ".write", "false"));
+            qc.custom = Boolean.parseBoolean(props.getProperty("query." + name + ".custom", "false"));
+            String filters = props.getProperty("query." + name + ".filters", "");
+            for (String f : filters.split(",")) {
+                String col = f.trim();
+                if (!col.isEmpty()) {
+                    qc.filters.add(col);
+                }
+            }
+            host.queries.put(name, qc);
+        }
+        cfg.hosts.put(hostName, host);
+        cfg.uploadDefaultType = props.getProperty("uploads.defaultType", "document");
+        String folderNames = props.getProperty("uploads.folders", "");
+        for (String fn : folderNames.split(",")) {
+            String name = fn.trim();
+            if (name.isEmpty()) {
+                continue;
+            }
+            UploadFolder folder = new UploadFolder();
+            folder.dir = props.getProperty("upload.folder." + name + ".dir", "");
+            folder.url = props.getProperty("upload.folder." + name + ".url", "");
+            cfg.uploadFolders.put(name, folder);
+        }
+        String typeNames = props.getProperty("uploads.types", "");
+        for (String tn : typeNames.split(",")) {
+            String name = tn.trim();
+            if (name.isEmpty()) {
+                continue;
+            }
+            UploadType type = new UploadType();
+            addCsv(type.extensions, props.getProperty("upload.type." + name + ".extensions", ""));
+            addCsv(type.mimeTypes, props.getProperty("upload.type." + name + ".mimeTypes", ""));
+            type.maxSize = Long.parseLong(props.getProperty("upload.type." + name + ".maxSize", "0"));
+            type.maxWidth = Integer.parseInt(props.getProperty("upload.type." + name + ".maxWidth", "0"));
+            type.maxHeight = Integer.parseInt(props.getProperty("upload.type." + name + ".maxHeight", "0"));
+            cfg.uploadTypes.put(name, type);
+        }
+        return cfg;
+    }
+
+    private static void addStrings(List<String> target, JsonNode node) {
+        if (node == null || !node.isArray()) {
+            return;
+        }
+        for (JsonNode item : node) {
+            target.add(item.asText());
+        }
+    }
+
+    private static void addCsv(List<String> target, String csv) {
+        for (String item : csv.split(",")) {
+            String v = item.trim();
+            if (!v.isEmpty()) {
+                target.add(v);
+            }
+        }
+    }
+
+    private static String textOrNull(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        String value = node.asText();
+        return value.isBlank() ? null : value;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+}

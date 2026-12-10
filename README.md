@@ -480,7 +480,7 @@ Support level carried over from 1.x:
 | PHP | full support: queries, filters, custom queries, promise sessions, upload |
 | Classic ASP | query calls and filters; the original documentation lists no promise support |
 | .NET (`CS/`) | general query calls |
-| JSP (`JSP/`) | general query calls |
+| JSP (`JSP/`) | Jakarta Servlet 6 / Java 21 adapter: queries, filters, paging, writes, uploads (see [JSP/README.md](JSP/README.md)) |
 
 The PHP adapter ships in this repository: read
 [docs/backend-contract.md](docs/backend-contract.md) for the wire format and

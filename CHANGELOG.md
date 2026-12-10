@@ -34,6 +34,12 @@
   dependencies.
 * CI: an `openapi` job that lints `docs/openapi.yaml` with Redocly CLI
   (`npx @redocly/cli@2.89.0 lint docs/openapi.yaml`).
+* `JSP/`: a Jakarta Servlet 6 (Java 21) Maven adapter with `JsonAdapterServlet`
+  and `UploadServlet` (plus `json_adapter.jsp`/`upload.jsp` forwards), JDBC
+  `PreparedStatement` execution, Jackson JSON handling, JSON/properties config,
+  a `JsonAdapterAuth` hook, JUnit 5 + H2 tests covering the PHP-parity contract
+  cases, and an OpenAPI conformance test that validates real responses against
+  `docs/openapi.yaml`. CI runs it as a `java` job (`mvn -B -f JSP/pom.xml verify`).
 
 ### Changed
 
