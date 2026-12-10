@@ -18,7 +18,11 @@ Function JaConfig()
     ' visible. Development only: production keeps details in the log.
     cfg.Add "debug", False
 
-    ' Absolute path to a log file, or "" to use Server.MapPath("ja_adapter.log").
+    ' Absolute path to a log file OUTSIDE the web root, or "" for no log file.
+    ' The default writes nothing: a log inside the web root (the old
+    ' Server.MapPath("ja_adapter.log") default) could be downloaded from IIS.
+    ' A relative path, or one that resolves under the web root, is refused
+    ' (nothing is written). Keep the file in e.g. C:\inetpub\logs\ or App_Data.
     cfg.Add "log", ""
 
     ' Host used when a request carries no ja_host (1.x pages never sent it).

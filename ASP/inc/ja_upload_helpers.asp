@@ -39,13 +39,101 @@ Function JaPathJoin(dirPath, fileName)
     End If
 End Function
 
-Function JaRandomHex(byteCount)
-    ' Best-effort server-generated name. VBScript has no CSPRNG; we mix
-    ' Scriptlet.TypeLib GUIDs (when available) with Timer/Randomize.
-    Dim s, i, guid
+' Largest max_size across the configured upload type groups, 0 when none sets one.
+Function JaMaxConfiguredUploadSize(config)
+    Dim uploads, typesDict, key, size, largest
+    JaMaxConfiguredUploadSize = 0
+    Set uploads = JaDictGetDict(config, "uploads")
+    Set typesDict = JaDictGetDict(uploads, "types")
+    largest = 0
+    For Each key In typesDict.Keys
+        size = CLng(JaDictGet(typesDict(key), "max_size", 0))
+        If size > largest Then largest = size
+    Next
+    JaMaxConfiguredUploadSize = largest
+End Function
+
+' Upper bound for a multipart upload body before it is read into memory:
+' the largest configured max_size plus an allowance for multipart boundaries,
+' part headers and the small text fields. 0 when no type sets max_size.
+Function JaMaxUploadBodyBytes(config)
+    Dim maxSize
+    maxSize = JaMaxConfiguredUploadSize(config)
+    If maxSize <= 0 Then
+        JaMaxUploadBodyBytes = 0
+    Else
+        JaMaxUploadBodyBytes = maxSize + 65536
+    End If
+End Function
+
+' Hex of a byte array (CAPICOM.Utilities and similar COM sources), or "".
+Function JaByteArrayToHex(bytes)
+    Dim i, hx
+    JaByteArrayToHex = ""
+    On Error Resume Next
+    hx = ""
+    For i = 0 To UBound(bytes)
+        hx = hx & Right("0" & Hex(bytes(i)), 2)
+    Next
+    If Err.Number <> 0 Then
+        Err.Clear
+        hx = ""
+    End If
+    On Error GoTo 0
+    JaByteArrayToHex = hx
+End Function
+
+' Hex from a cryptographic source, or "" when none is available.
+' Tried in order: CAPICOM.Utilities (the Windows CSPRNG), then the .NET
+' RNGCryptoServiceProvider when mscorlib is registered for COM interop.
+Function JaCryptoRandomHex(byteCount)
+    Dim s, capiBytes, netBytes, util, rng, hx, allZero, i
     s = ""
     On Error Resume Next
+
+    Set util = CreateObject("CAPICOM.Utilities")
+    If Err.Number = 0 Then
+        capiBytes = util.GetRandom(byteCount)
+        If Err.Number = 0 Then s = JaByteArrayToHex(capiBytes)
+    End If
+    Err.Clear
+    Set util = Nothing
+
+    If Len(s) < byteCount * 2 Then
+        Set rng = CreateObject("System.Security.Cryptography.RNGCryptoServiceProvider")
+        If Err.Number = 0 Then
+            ReDim netBytes(byteCount - 1)
+            rng.GetBytes netBytes
+            If Err.Number = 0 Then
+                ' Interop can leave the buffer zeroed instead of raising; only
+                ' accept it when at least one byte is non-zero.
+                hx = ""
+                allZero = True
+                For i = 0 To UBound(netBytes)
+                    hx = hx & Right("0" & Hex(netBytes(i)), 2)
+                    If netBytes(i) <> 0 Then allZero = False
+                Next
+                If Not allZero Then s = hx
+            End If
+        End If
+        Err.Clear
+        Set rng = Nothing
+    End If
+
+    On Error GoTo 0
+    JaCryptoRandomHex = s
+End Function
+
+Function JaRandomHex(byteCount, config)
+    ' Server-generated upload name. Prefer a cryptographic source, then
+    ' Scriptlet.TypeLib GUIDs, and only then Rnd() (logged: not unique-safe).
+    ' Callers keep the file-exists collision check.
+    Dim s, i, guid
+    s = JaCryptoRandomHex(byteCount)
+
+    On Error Resume Next
     For i = 1 To 4
+        If Len(s) >= byteCount * 2 Then Exit For
         guid = CreateObject("Scriptlet.TypeLib").Guid
         If Err.Number <> 0 Then
             Err.Clear
@@ -55,8 +143,9 @@ Function JaRandomHex(byteCount)
     Next
     On Error GoTo 0
 
-    s = LCase(Replace(s, "-", ""))
+    s = LCase(s)
     If Len(s) < (byteCount * 2) Then
+        JaLog config, "weak random fallback", "no CSPRNG or Scriptlet.TypeLib; using Rnd()"
         Randomize Timer
         Do While Len(s) < (byteCount * 2)
             s = s & Right("0" & Hex(Int(Rnd() * 256)), 2)
