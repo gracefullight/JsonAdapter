@@ -6,6 +6,8 @@
 요청 규격은 하나이고, 백엔드 어댑터는 PHP·Classic ASP·JSP·.NET을 대상으로 합니다.
 
 - [설치](#설치)
+- [3.0 API](#30-api)
+- [2.x에서 옮기기](#2x에서-옮기기)
 - [바로 쓰기](#바로-쓰기)
 - [요청이 향하는 경로](#요청이-향하는-경로)
 - [API](#api)
@@ -86,6 +88,95 @@ const db = require('@gracefullight/json-adapter');
 CDN 빌드도 같은 방식으로 동작하지만, 요청 경로는 스크립트 자신의 디렉터 기준으로
 정해집니다([요청이 향하는 경로](#요청이-향하는-경로)). CDN에 올려두면 백엔드에
 도달할 수 없으므로 own origin에서 서빙하세요.
+
+## 3.0 API
+
+3.0 API는 `X-JA-Version: 3`으로 protocol v3를 사용하는 promise 기반 API입니다.
+2.x API 옆에 나란히 있으며, 2.x는 바뀌지 않고 그대로 v2로 동작합니다. 요청 규격은
+[docs/backend-contract.md](docs/backend-contract.md)의 Part B를 참고하세요.
+
+``` js
+import * as db from '@gracefullight/json-adapter';
+
+db.configure({
+  endpoint: '/common/adapter/json_adapter.php',
+  uploadEndpoint: '/common/adapter/upload.php', // 선택
+  headers: () => ({ 'X-CSRF-Token': document.querySelector('meta[name=csrf]').content }),
+  credentials: 'same-origin',   // 기본값
+  timeout: 10000,              // 선택, ms
+  logLevel: 'warn',            // 선택
+});
+
+// 일반 조회: row 배열로 resolve됩니다
+const user = await db.query('getUser', { id: 7 });
+
+// filter와 페이징을 쓰는 조회: { data, page }로 resolve됩니다
+const { data, page } = await db.query(
+  'listUsers',
+  { status: 'active' },
+  {
+    filter: [db.where('age', 'gte', 18), { column: 'name', op: 'like', value: 'A%' }],
+    page: 1,
+    size: 20,
+  },
+);
+
+// 쓰기
+const { affected, insertId } = await db.mutate('updateUser', { id: 7, name: 'Grace' });
+
+// File, Blob 또는 <input type="file"> 요소 업로드
+const stored = await db.upload(fileInput, {
+  folder: 'images',
+  type: 'image',
+  onProgress: ({ percent }) => console.log(percent + '%'),
+});
+
+// 에러 처리
+try {
+  await db.query('missing');
+} catch (error) {
+  if (error instanceof db.JsonAdapterError) {
+    // error.status, error.code, error.title, error.detail, error.response
+  }
+}
+```
+
+| 호출 | 용도 |
+| --- | --- |
+| `db.configure(options)` | 설정을 병합하고 현재 값을 반환: `endpoint`, `uploadEndpoint`, `headers`(객체 또는 요청마다 실행되는 함수), `credentials`, `timeout`, `logLevel`, `fetch` |
+| `db.query<T>(name, params?, options?)` | 조회; `options`: `filter`, `page`, `size`, `signal`, `timeout` |
+| `db.mutate(name, params?, options?)` | 쓰기; `options`: `signal`, `timeout` |
+| `db.upload(file, { folder, type?, signal?, onProgress? })` | multipart 업로드 |
+| `db.where(column, op, value)` | filter 객체 하나를 만듭니다 |
+| `db.JsonAdapterError` | 모든 v3 호출의 rejection 타입 |
+
+`configure` 없이도 엔드포인트는 스크립트가 서빙된 디렉터리에서 정해지므로 IIFE
+빌드는 이전처럼 동작합니다. ESM/CJS 번들에는 감지할 script 디렉터리가 없으므로 먼저
+엔드포인트를 설정해야 하며, 그렇지 않으면 `query`, `mutate`, `upload`가 이를 설명하는
+`JsonAdapterError`로 reject합니다.
+
+`JsonAdapterError`는 `status`, `code`, `title`, `detail`, `response`를 가집니다.
+non-2xx 응답이면 RFC 9457 problem details 본문에서 이 값들을 채우고, 전송 실패는
+`status` `0`에 `network_error`, `timeout`, `aborted`, `bad_response` 중 하나의
+`code`를 사용합니다.
+
+## 2.x에서 옮기기
+
+2.x API는 deprecated 되었지만 계속 지원됩니다. 새 API는 선택 사항입니다: 새 함수를
+호출하기 전까지는 아무것도 바뀌지 않습니다.
+
+| 2.x | 3.0 |
+| --- | --- |
+| `db.get({ host, name, param })` | `db.query(name, params)` |
+| `db.post` / `db.put` / `db.delete` | 서버에 선언한 write 쿼리와 함께 `db.mutate(name, params)` |
+| `db.filter(col, sign, value)` 후 `db.get(...)` | `db.query(name, params, { filter: [...] })` (또는 `db.where(col, op, value)`) |
+| `db.promise.start()` / `db.promise.end()` | `Promise.all([...])` |
+| `db.file.upload({ target, folder }, cb)` | `db.upload(fileInput, { folder })` |
+| `db.debug(true)` | `db.configure({ logLevel: 'debug' })` (또는 `db.setLogLevel`) |
+
+3.0 API에는 전역 filter 큐가 없습니다: filter는 호출마다 전달합니다. 엔드포인트는
+런타임에 설정할 수 있고(`db.configure({ endpoint })`), 에러는 jQuery-style
+deferred 대신 reject됩니다.
 
 ## 바로 쓰기
 

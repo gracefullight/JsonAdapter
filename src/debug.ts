@@ -7,8 +7,9 @@ export function dbLog(msg: unknown): void {
 
 /**
  * Enables or disables debug logging.
- * @deprecated Use `setLogLevel()` instead. `debug(true)` maps to level `debug`;
- * `debug(false)` restores the default level.
+ * @deprecated Use `setLogLevel()` or `configure({ logLevel })` instead.
+ * `debug(true)` maps to level `debug`; `debug(false)` restores the default
+ * level.
  */
 export function debug(bool: boolean | number): void {
   if (typeof bool === 'boolean') {

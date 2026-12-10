@@ -14,6 +14,8 @@
  *                  promises are used internally, while requests keep the
  *                  jQuery-style .done/.fail/.always interface. ESM and
  *                  UMD builds with TypeScript declarations.
+ * v3.0     202612  promise API speaking protocol v3: configure, query,
+ *                  mutate, upload and JsonAdapterError beside the 2.x API.
  */
 
 import { request } from './request';
@@ -28,6 +30,32 @@ export { format } from './format';
 export type { LogLevel } from './logger';
 export { promise } from './promise';
 export type { JaDeferred, JaFilter, JaParams, JaUploadOptions } from './types';
+export type { ProblemDetails } from './v3/error';
+export { JsonAdapterError } from './v3/error';
+export type { QueryParams } from './v3/query';
+export { mutate, query, where } from './v3/query';
+export { configure } from './v3/settings';
+export type {
+  Filter,
+  FilterOp,
+  JsonAdapterHeaders,
+  JsonAdapterOptions,
+  JsonAdapterSettings,
+  MutateOptions,
+  MutateResult,
+  Page,
+  Paged,
+  QueryOptions,
+  RequestOptions,
+  UploadOptions,
+  UploadResult,
+} from './v3/types';
+export { upload } from './v3/upload';
+
+/**
+ * Runs a SELECT query through the 2.x (protocol v2) wire format.
+ * @deprecated Use {@link query} (v3) instead.
+ */
 export function get(p: JaParams, url?: string): JaDeferred {
   const params = url
     ? p
@@ -46,6 +74,10 @@ export function get(p: JaParams, url?: string): JaDeferred {
   return request('get', params, url);
 }
 
+/**
+ * Runs an INSERT query through the 2.x (protocol v2) wire format.
+ * @deprecated Use {@link mutate} (v3) with a write query instead.
+ */
 export function post(p: JaParams, url?: string): JaDeferred {
   const params = url
     ? p
@@ -58,6 +90,10 @@ export function post(p: JaParams, url?: string): JaDeferred {
   return request('post', params, url);
 }
 
+/**
+ * Runs an UPDATE query through the 2.x (protocol v2) wire format.
+ * @deprecated Use {@link mutate} (v3) with a write query instead.
+ */
 export function put(p: JaParams, url?: string): JaDeferred {
   const params = url
     ? p
@@ -74,6 +110,10 @@ export function put(p: JaParams, url?: string): JaDeferred {
   return request('put', params, url);
 }
 
+/**
+ * Runs a DELETE query through the 2.x (protocol v2) wire format.
+ * @deprecated Use {@link mutate} (v3) with a write query instead.
+ */
 function del(p: JaParams, url?: string): JaDeferred {
   const params = url
     ? p

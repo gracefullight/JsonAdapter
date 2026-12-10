@@ -1,0 +1,105 @@
+import { errorResponse, problemError, transportError } from './error';
+import {
+  credentialsMode,
+  defaultTimeout,
+  fetchImpl,
+  resolveHeaders,
+} from './settings';
+
+/** Every v3 request carries this header. */
+export const VERSION_HEADER = { 'X-JA-Version': '3' };
+
+interface TransportOptions {
+  method: 'GET' | 'POST';
+  url: string;
+  body?: BodyInit;
+  contentType?: string;
+  signal?: AbortSignal;
+  timeout?: number;
+  /** extra per-request headers (e.g. upload-specific ones) */
+  headers?: Record<string, string>;
+}
+
+/**
+ * send performs one v3 request and resolves with the parsed JSON body.
+ * Any failure rejects with a JsonAdapterError: HTTP errors carry the
+ * problem details, transport failures use status 0.
+ */
+export async function send<T>(options: TransportOptions): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...VERSION_HEADER,
+    ...(await resolveHeaders()),
+    ...(options.headers || {}),
+  };
+  if (options.contentType) {
+    headers['Content-Type'] = options.contentType;
+  }
+
+  const timeout = options.timeout ?? defaultTimeout();
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) {
+      throw transportError('aborted', 'The request was aborted.');
+    }
+    options.signal.addEventListener('abort', onAbort);
+  }
+  if (timeout !== undefined && timeout > 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeout);
+  }
+
+  let response: Response;
+  try {
+    response = await fetchImpl()(options.url, {
+      method: options.method,
+      headers,
+      body: options.body,
+      credentials: credentialsMode(),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (timedOut) {
+      throw transportError(
+        'timeout',
+        'The request timed out after ' + timeout + ' ms.',
+        error,
+      );
+    }
+    if (options.signal?.aborted) {
+      throw transportError('aborted', 'The request was aborted.', error);
+    }
+    throw transportError(
+      'network_error',
+      error instanceof Error ? error.message : 'Network request failed.',
+      error,
+    );
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  if (!response.ok) {
+    const problem = await errorResponse(response);
+    throw problemError(response, problem);
+  }
+
+  try {
+    return (await response.json()) as T;
+  } catch (error) {
+    throw transportError(
+      'bad_response',
+      'The server response was not valid JSON.',
+      error,
+    );
+  }
+}
