@@ -16,11 +16,17 @@ export interface JaParams {
 
 export interface JaDeferred<T = unknown> {
   then<TResult = unknown>(
-    onFulfilled?: ((...args: unknown[]) => TResult | PromiseLike<TResult>) | null,
-    onRejected?: ((...args: unknown[]) => TResult | PromiseLike<TResult>) | null,
+    onFulfilled?:
+      | ((...args: unknown[]) => TResult | PromiseLike<TResult>)
+      | null,
+    onRejected?:
+      | ((...args: unknown[]) => TResult | PromiseLike<TResult>)
+      | null,
   ): JaDeferred<TResult>;
   catch<TResult = unknown>(
-    onRejected?: ((...args: unknown[]) => TResult | PromiseLike<TResult>) | null,
+    onRejected?:
+      | ((...args: unknown[]) => TResult | PromiseLike<TResult>)
+      | null,
   ): JaDeferred<T | TResult>;
   finally(onFinally?: (() => void) | null): JaDeferred<T>;
   /** jQuery-style success handler; the deferred itself is returned */

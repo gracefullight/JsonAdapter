@@ -30,7 +30,9 @@ export const promise = {
 
     let successFlag = true;
     const lengthFlag = state.promiseCount === 1;
-    const entries = (lengthFlag ? [args] : Array.prototype.slice.call(args)) as ArrayLike<unknown>[];
+    const entries = (
+      lengthFlag ? [args] : Array.prototype.slice.call(args)
+    ) as ArrayLike<unknown>[];
 
     const resultArr: unknown[] = [];
     for (let i = 0; i < entries.length; i++) {
