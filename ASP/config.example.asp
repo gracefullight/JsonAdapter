@@ -36,9 +36,11 @@ Function JaConfig()
     cfg.Add "auth", auth
 
     ' Read paging bounds.
+    ' dialect: "limit" (MySQL/PostgreSQL/SQLite, default) or "offset_fetch" (SQL Server 2012+).
     Set paging = Server.CreateObject("Scripting.Dictionary")
     paging.Add "default_size", 20
     paging.Add "max_size", 100
+    paging.Add "dialect", "limit"
     cfg.Add "paging", paging
 
     ' Longest value list an in/notin filter may carry.

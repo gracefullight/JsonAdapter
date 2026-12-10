@@ -171,9 +171,9 @@ Function JaRecordsetToArray(rs)
             Set fld = rs.Fields(i)
             JaAssign val, fld.Value
             If IsNull(val) Or IsEmpty(val) Then
-                dict.Add LCase(fld.Name), Null
+                dict.Add CStr(fld.Name), Null
             Else
-                dict.Add LCase(fld.Name), val
+                dict.Add CStr(fld.Name), val
             End If
         Next
         Set rows(rowCount) = dict

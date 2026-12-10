@@ -146,10 +146,26 @@ Function JaExecutePaged(conn, config, payload, sql, fragment, bindings)
     Set rsCount = Nothing
     Set cmdCount = Nothing
 
-    pageSql = "SELECT * FROM (" & withFilters & ") AS ja_page LIMIT ? OFFSET ?"
+    Dim dialect
+    dialect = "limit"
+    If config.Exists("paging") Then
+        If JaIsDict(config("paging")) Then
+            dialect = LCase(JaToString(JaDictGet(config("paging"), "dialect", "limit")))
+        End If
+    End If
+
     Set pageBindings = JaCloneBindings(bindings)
-    JaAppendBinding pageBindings, sizeVal
-    JaAppendBinding pageBindings, offset
+    If dialect = "offset_fetch" Then
+        ' SQL Server 2012+ style.
+        pageSql = "SELECT * FROM (" & withFilters & ") AS ja_page ORDER BY (SELECT NULL) OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
+        JaAppendBinding pageBindings, offset
+        JaAppendBinding pageBindings, sizeVal
+    Else
+        ' MySQL/PostgreSQL/SQLite style (default).
+        pageSql = "SELECT * FROM (" & withFilters & ") AS ja_page LIMIT ? OFFSET ?"
+        JaAppendBinding pageBindings, sizeVal
+        JaAppendBinding pageBindings, offset
+    End If
 
     Set cmdPage = JaBuildCommand(conn, pageSql, pageBindings, res)
     If res("error") <> "" Then

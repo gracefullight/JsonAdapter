@@ -7,23 +7,10 @@
 Dim JA_CONFIG
 Set JA_CONFIG = Nothing
 
-Sub JaLoadConfig()
-    Dim cfgPath
-    If Not JA_CONFIG Is Nothing Then Exit Sub
-    cfgPath = Server.MapPath("../config.asp")
-    If Not JaFileExists(cfgPath) Then
-        cfgPath = Server.MapPath("config.asp")
-    End If
-    If Not JaFileExists(cfgPath) Then
-        Err.Raise vbObjectError + 5201, "JaConfig", "config.asp is missing; copy config.example.asp to config.asp"
-    End If
-    ' config.asp must define JaConfig() returning a Scripting.Dictionary.
-    Set JA_CONFIG = JaConfig()
-End Sub
-
 Function JaGetConfig()
+    ' config.asp must be included by the endpoint and must define JaConfig().
     If JA_CONFIG Is Nothing Then
-        JaLoadConfig
+        Set JA_CONFIG = JaConfig()
     End If
     Set JaGetConfig = JA_CONFIG
 End Function
@@ -254,5 +241,35 @@ Function JaMethodIsWrite(method, jaType)
     JaMethodIsWrite = False
     If UCase(CStr(method)) = "GET" Then Exit Function
     If CStr(jaType) = "setDBFunc" Then JaMethodIsWrite = True
+End Function
+
+Function JaAuthConfigured(config)
+    Dim auth
+    JaAuthConfigured = False
+    If config Is Nothing Then Exit Function
+    If Not config.Exists("auth") Then Exit Function
+    Set auth = config("auth")
+    If auth.Exists("enabled") Then
+        JaAuthConfigured = (auth("enabled") = True)
+    End If
+End Function
+
+Function JaDictGetDict(parent, key)
+    Dim v
+    If parent Is Nothing Then
+        Set JaDictGetDict = Server.CreateObject("Scripting.Dictionary")
+        Exit Function
+    End If
+    If Not parent.Exists(key) Then
+        Set JaDictGetDict = Server.CreateObject("Scripting.Dictionary")
+        Exit Function
+    End If
+    If IsObject(parent(key)) Then
+        If TypeName(parent(key)) = "Dictionary" Then
+            Set JaDictGetDict = parent(key)
+            Exit Function
+        End If
+    End If
+    Set JaDictGetDict = Server.CreateObject("Scripting.Dictionary")
 End Function
 %>
