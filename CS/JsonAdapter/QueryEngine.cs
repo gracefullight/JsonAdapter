@@ -300,6 +300,11 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
     /// </summary>
     private static List<object?> NormalizeParams(object? ps)
     {
+        // No ja_param at all binds nothing (PHP passes $payload['ja_param'] ?? []).
+        if (ps is null)
+        {
+            return [];
+        }
         // PHP's parse_str hands indexed keys as an array too, so a Dictionary
         // is accepted here the same way ja_normalize_filters accepts one.
         var list = ps switch
