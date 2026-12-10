@@ -1,0 +1,288 @@
+package com.jsonadapter;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintWriter;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+public final class HttpSupport {
+    private static final Logger LOG = Logger.getLogger(HttpSupport.class.getName());
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private HttpSupport() {
+    }
+
+    public static ObjectMapper mapper() {
+        return MAPPER;
+    }
+
+    public static void writeJson(HttpServletResponse response, int status, Map<String, Object> body) throws IOException {
+        response.setStatus(status);
+        response.setContentType("application/json; charset=utf-8");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("Cache-Control", "no-store");
+        try (PrintWriter writer = response.getWriter()) {
+            writer.write(MAPPER.writeValueAsString(body));
+        }
+    }
+
+    public static Map<String, Object> errorBody(AdapterConfig config, String message, String detail) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", 0);
+        body.put("message", message);
+        if (config != null && config.debug && detail != null && !detail.isBlank()) {
+            body.put("detail", detail);
+        }
+        return body;
+    }
+
+    public static void log(AdapterConfig config, String message, String detail) {
+        if (detail == null || detail.isBlank()) {
+            LOG.warning(message);
+        } else {
+            LOG.log(Level.WARNING, message + " :: " + detail);
+        }
+    }
+
+    public static Map<String, Object> parseQueryPayload(HttpServletRequest request) throws IOException {
+        String method = request.getMethod().toUpperCase();
+        if ("GET".equals(method)) {
+            return parseQueryString(request.getQueryString());
+        }
+        String contentType = request.getContentType() == null ? "" : request.getContentType().toLowerCase();
+        if (contentType.contains("application/json")) {
+            try (InputStream in = request.getInputStream()) {
+                if (in == null) {
+                    return new LinkedHashMap<>();
+                }
+                byte[] bytes = in.readAllBytes();
+                if (bytes.length == 0) {
+                    return new LinkedHashMap<>();
+                }
+                JsonNode node = MAPPER.readTree(bytes);
+                if (!node.isObject()) {
+                    throw new JaException("bad request", "JSON body must be an object");
+                }
+                return toPlainMap((ObjectNode) node);
+            }
+        }
+        // Fallback for form-encoded bodies.
+        return parseQueryString(request.getReader().lines().reduce("", (a, b) -> a + b));
+    }
+
+    public static Map<String, Object> parseQueryString(String queryString) {
+        Map<String, Object> root = new LinkedHashMap<>();
+        if (queryString == null || queryString.isBlank()) {
+            return root;
+        }
+        String[] pairs = queryString.split("&");
+        for (String pair : pairs) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            int eq = pair.indexOf('=');
+            String rawKey = eq >= 0 ? pair.substring(0, eq) : pair;
+            String rawValue = eq >= 0 ? pair.substring(eq + 1) : "";
+            String key = urlDecode(rawKey);
+            String value = urlDecode(rawValue);
+            assignQueryValue(root, key, value);
+        }
+        return root;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void assignQueryValue(Map<String, Object> root, String key, String value) {
+        // Supports shapes like ja_param[]=1, ja_param[0][key]=v, ja_paging[page]=2, ja_filter[0][column]=age
+        List<String> parts = parseKeyParts(key);
+        if (parts.isEmpty()) {
+            return;
+        }
+        Object current = root;
+        for (int i = 0; i < parts.size(); i++) {
+            String part = parts.get(i);
+            boolean last = i == parts.size() - 1;
+            String next = last ? null : parts.get(i + 1);
+            boolean nextIndex = next != null && isIndexToken(next);
+
+            if (current instanceof Map) {
+                Map<String, Object> map = (Map<String, Object>) current;
+                if (last) {
+                    if ("".equals(part)) {
+                        // key[]=value => append
+                        // Represent as list under special "" is not expected; treat as scalar.
+                        map.put(part, value);
+                    } else {
+                        Object existing = map.get(part);
+                        if (existing instanceof List && "".equals(next)) {
+                            ((List<Object>) existing).add(value);
+                        } else {
+                            map.put(part, value);
+                        }
+                    }
+                } else if ("".equals(part)) {
+                    // Should not happen for top-level; ignore.
+                    return;
+                } else {
+                    Object existing = map.get(part);
+                    if (existing == null) {
+                        Object created = nextIndex ? new ArrayList<Object>() : new LinkedHashMap<String, Object>();
+                        // handle param[]=1 style where next is "" in list context
+                        if ("".equals(next)) {
+                            created = new ArrayList<Object>();
+                        }
+                        map.put(part, created);
+                        current = created;
+                    } else {
+                        current = existing;
+                    }
+                }
+            } else if (current instanceof List) {
+                List<Object> list = (List<Object>) current;
+                if ("".equals(part)) {
+                    if (last) {
+                        list.add(value);
+                        return;
+                    }
+                    Object created = "".equals(next) || nextIndex ? new ArrayList<Object>() : new LinkedHashMap<String, Object>();
+                    if ("".equals(next)) {
+                        // nested [] not expected
+                        created = value;
+                        list.add(created);
+                        return;
+                    }
+                    list.add(created);
+                    current = created;
+                } else if (isIndexToken(part)) {
+                    int index = Integer.parseInt(part);
+                    while (list.size() <= index) {
+                        list.add(null);
+                    }
+                    if (last) {
+                        list.set(index, value);
+                        return;
+                    }
+                    Object existing = list.get(index);
+                    if (existing == null) {
+                        Object created = "".equals(next) ? new ArrayList<Object>() : (nextIndex ? new ArrayList<Object>() : new LinkedHashMap<String, Object>());
+                        list.set(index, created);
+                        current = created;
+                    } else {
+                        current = existing;
+                    }
+                } else {
+                    // Mixed shape not expected; ignore.
+                    return;
+                }
+            } else {
+                return;
+            }
+        }
+    }
+
+    private static List<String> parseKeyParts(String key) {
+        List<String> parts = new ArrayList<>();
+        int start = 0;
+        int bracket = key.indexOf('[');
+        if (bracket < 0) {
+            parts.add(key);
+            return parts;
+        }
+        parts.add(key.substring(0, bracket));
+        start = bracket;
+        while (start < key.length()) {
+            int end = key.indexOf(']', start);
+            if (end < 0) {
+                parts.add(key.substring(start + 1));
+                break;
+            }
+            parts.add(key.substring(start + 1, end));
+            start = end + 1;
+            if (start < key.length() && key.charAt(start) != '[') {
+                // malformed remainder
+                parts.add(key.substring(start));
+                break;
+            }
+        }
+        return parts;
+    }
+
+    private static boolean isIndexToken(String token) {
+        if (token == null || token.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < token.length(); i++) {
+            if (!Character.isDigit(token.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String urlDecode(String value) {
+        return URLDecoder.decode(value, StandardCharsets.UTF_8);
+    }
+
+    public static Map<String, Object> toPlainMap(ObjectNode node) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        node.fieldNames().forEachRemaining(name -> map.put(name, toPlainValue(node.get(name))));
+        return map;
+    }
+
+    public static Object toPlainValue(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isObject()) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            node.fieldNames().forEachRemaining(name -> map.put(name, toPlainValue(node.get(name))));
+            return map;
+        }
+        if (node.isArray()) {
+            List<Object> list = new ArrayList<>();
+            for (JsonNode item : node) {
+                list.add(toPlainValue(item));
+            }
+            return list;
+        }
+        if (node.isBoolean()) {
+            return node.booleanValue();
+        }
+        if (node.isIntegralNumber()) {
+            if (node.canConvertToLong()) {
+                long v = node.longValue();
+                if (v >= Integer.MIN_VALUE && v <= Integer.MAX_VALUE) {
+                    return (int) v;
+                }
+                return v;
+            }
+            return node.numberValue();
+        }
+        if (node.isNumber()) {
+            return node.numberValue();
+        }
+        return node.asText();
+    }
+
+    public static String jsonString(Object value) {
+        try {
+            return MAPPER.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            return String.valueOf(value);
+        }
+    }
+}

@@ -8,6 +8,11 @@ reference implementation lives in [`PHP/`](../PHP/README.md).
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
+The same contract is available as an OpenAPI 3.1 document:
+[openapi.yaml](openapi.yaml). It is one description for all four adapters, each
+of which must conform to it — the PHP adapter proves that its responses match
+the document in `PHP/tests/OpenApiConformanceTest.php`.
+
 ## 1. Endpoints and deployment
 
 An adapter serves two endpoints next to the built JsonAdapter script:
@@ -184,6 +189,23 @@ Anything else is refused: GET never runs a write query, and POST/PUT/DELETE
 never run a read query.
 
 ### 3.6 Paging
+
+The adapter first decides whether `ja_paging` requests paging. On GET every
+scalar is a query-string string, so the client's `paging: false` arrives as
+the literal string `"false"` and MUST be treated as paging off: a non-empty
+string is not automatically truthy. The decision rule is:
+
+| `ja_paging` value | Paging requested? |
+| --- | --- |
+| an object/array: `{ "page": 2, "size": 20 }`, or GET `ja_paging[page]=2&ja_paging[size]=20` | yes |
+| boolean `true` | yes |
+| boolean `false` | no |
+| string `"true"` or `"1"` (case-insensitive) | yes |
+| string `"false"`, `"0"` or `""` (case-insensitive) | no |
+| `null`, or the field absent | no |
+
+The reference adapter implements this decision in `ja_paging_requested()` in
+`PHP/src/database.php`.
 
 Paging is a read-only concern and everything the client sends lives in
 `ja_paging`: `true`, `"true"` or `1` means page 1 at the adapter's default

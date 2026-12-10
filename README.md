@@ -480,14 +480,16 @@ Support level carried over from 1.x:
 | PHP | full support: queries, filters, custom queries, promise sessions, upload |
 | .NET (`CS/`) | full support: queries, filters, custom queries, promise sessions, upload |
 | Classic ASP | query calls and filters; the original documentation lists no promise support |
-| JSP (`JSP/`) | general query calls |
+| JSP (`JSP/`) | Jakarta Servlet 6 / Java 21 adapter: queries, filters, paging, writes, uploads (see [JSP/README.md](JSP/README.md)) |
 
 The PHP and .NET adapters ship in this repository: read
 [docs/backend-contract.md](docs/backend-contract.md) for the wire format and
 the security contract every adapter follows, [PHP/README.md](PHP/README.md) to
-set the PHP one up and [CS/README.md](CS/README.md) for the .NET one. The JSP
-and Classic ASP adapters are coming. The client and its wire format remain the
-versioned contract here.
+set the PHP one up and [CS/README.md](CS/README.md) for the .NET one. The same
+API is described as an OpenAPI 3.1 document in
+[docs/openapi.yaml](docs/openapi.yaml), and every adapter — the PHP one and the
+.NET (`CS/`), JSP and Classic ASP ones — must conform to it. The client and its
+wire format remain the versioned contract here.
 
 ## Browser support
 
@@ -512,6 +514,7 @@ only needed to work on this repository (see [Development](#development)).
 | `CS/` | .NET backend adapter (`JsonAdapter` project, xUnit tests) |
 | `ASP/`, `JSP/` | placeholder folders for the coming backend adapters |
 | `docs/backend-contract.md` | the wire-format and security contract the adapters implement |
+| `docs/openapi.yaml` | the OpenAPI 3.1 description of the backend adapter API, shared by every adapter |
 | `CHANGELOG.md` | release notes |
 
 The npm package ships `dist/`, `types/`, the legacy `json_adapter.js`,
