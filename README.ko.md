@@ -479,9 +479,10 @@ ja_filter[0][format]=
 
 PHP 어댑터는 이 저장소에 포함되어 있습니다. 요청 규격과 모든 어댑터가 따르는
 보안 규칙은 [docs/backend-contract.md](docs/backend-contract.md)에서, PHP 어댑터
-설치는 [PHP/README.md](PHP/README.md)에서 확인하세요. .NET(`CS/`), JSP,
-Classic ASP 어댑터는 준비 중입니다. 이 저장소가 버전 관리하는 것은 클라이언트,
-요청 규격, PHP 어댑터입니다.
+설치는 [PHP/README.md](PHP/README.md)에서 확인하세요. 같은 API는
+[docs/openapi.yaml](docs/openapi.yaml)에 OpenAPI 3.1 문서로 정리되어 있고,
+.NET(`CS/`), JSP, Classic ASP 어댑터를 포함한 모든 어댑터는 이 문서를 따라야
+합니다. 이 저장소가 버전 관리하는 것은 클라이언트, 요청 규격, PHP 어댑터입니다.
 
 ## 브라우저 지원
 
@@ -505,6 +506,7 @@ Classic ASP 어댑터는 준비 중입니다. 이 저장소가 버전 관리하�
 | `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, 테스트) |
 | `ASP/`, `JSP/`, `CS/` | 준비 중인 backend adapter placeholder 폴더 |
 | `docs/backend-contract.md` | 어댑터가 구현하는 요청 규격과 보안 규칙 |
+| `docs/openapi.yaml` | 백엔드 어댑터 API의 OpenAPI 3.1 문서, 모든 어댑터가 공유 |
 | `CHANGELOG.md` | 릴리스 노트 |
 
 npm 패키지에는 `dist/`, `types/`, legacy `json_adapter.js`, `README.md`,

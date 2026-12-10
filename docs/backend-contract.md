@@ -8,6 +8,11 @@ reference implementation lives in [`PHP/`](../PHP/README.md).
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
+The same contract is available as an OpenAPI 3.1 document:
+[openapi.yaml](openapi.yaml). It is one description for all four adapters, each
+of which must conform to it — the PHP adapter proves that its responses match
+the document in `PHP/tests/OpenApiConformanceTest.php`.
+
 ## 1. Endpoints and deployment
 
 An adapter serves two endpoints next to the built JsonAdapter script:

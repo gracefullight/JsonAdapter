@@ -3,7 +3,10 @@
 The reference implementation of the JsonAdapter backend contract
 ([../docs/backend-contract.md](../docs/backend-contract.md)) in plain PHP:
 8.2 or newer, PDO with prepared statements, no framework, and no Composer
-runtime dependency.
+runtime dependency. The API is also described as an OpenAPI 3.1 document
+([../docs/openapi.yaml](../docs/openapi.yaml)) that every adapter must conform
+to; `tests/OpenApiConformanceTest.php` validates this adapter's real responses
+against it.
 
 ## Files
 
