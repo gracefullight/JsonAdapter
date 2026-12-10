@@ -16,7 +16,7 @@ var app = builder.Build();
 app.Map("/json_adapter", async (
     HttpContext http,
     IOptionsMonitor<JsonAdapterOptions> options,
-    IJsonAdapterAuth? auth,
+    [FromServices] IJsonAdapterAuth? auth,
     JaLogger jaLog,
     CancellationToken cancellationToken) =>
 {
@@ -48,7 +48,7 @@ app.Map("/json_adapter", async (
 app.Map("/upload", async (
     HttpContext http,
     IOptionsMonitor<JsonAdapterOptions> options,
-    IJsonAdapterAuth? auth,
+    [FromServices] IJsonAdapterAuth? auth,
     JaLogger jaLog,
     CancellationToken cancellationToken) =>
 {

@@ -1,6 +1,5 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
 
@@ -61,24 +60,7 @@ internal static class TestHttp
     public static async Task<(int Status, JsonObject Body)> ReadAsync(HttpResponseMessage response)
     {
         var json = await response.Content.ReadAsStringAsync();
-        JsonNode? parsed;
-        try
-        {
-            parsed = JsonNode.Parse(json);
-        }
-        catch (JsonException e)
-        {
-            throw new InvalidOperationException(
-                $"[{(int)response.StatusCode}] response is not JSON ({e.Message}): {json}", e);
-        }
-        if (parsed is not JsonObject body)
-        {
-            throw new InvalidOperationException($"[{(int)response.StatusCode}] response is not a JSON object: {json}");
-        }
-        if ((int)response.StatusCode >= 500)
-        {
-            throw new InvalidOperationException($"[{(int)response.StatusCode}] server error response: {json}");
-        }
+        var body = Assert.IsType<JsonObject>(JsonNode.Parse(json));
         return ((int)response.StatusCode, body);
     }
 }

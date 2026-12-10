@@ -151,7 +151,8 @@ public sealed class AuthDeniedTests
         Assert.Equal("unauthorized", body["message"]!.GetValue<string>());
 
         var (_, read) = await TestHttp.GetAsync(harness.Client, ("ja_type", "getDBFunc"), ("ja_name", "listUsers"));
-        Assert.Equal(4, AdapterTests.Count(read));
+        Assert.Equal(0, read["code"]!.GetValue<int>());
+        Assert.Equal("unauthorized", read["message"]!.GetValue<string>());
     }
 
     [Fact]

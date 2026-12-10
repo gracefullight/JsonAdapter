@@ -34,7 +34,7 @@ public sealed class UploadTests
     [Fact]
     public async Task UploadWithoutAuthHookIsRefused()
     {
-        using var harness = new UploadHarness(configureServices: null);
+        using var harness = new UploadHarness(configureServices: _ => { });
         var (status, body) = await harness.UploadAsync("holiday.png", PngBuilder.Build(1, 1),
             ("folder", "doc"), ("type", "image"));
         Assert.Equal(200, status);

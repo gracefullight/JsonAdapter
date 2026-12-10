@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace JsonAdapter;
@@ -396,7 +397,12 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
         return connection;
     }
 
-    /// <summary>Prepares after checking the placeholder count, so a config/client mismatch is a refusal instead of a database error.</summary>
+    /// <summary>
+    /// Prepares after checking the placeholder count, so a config/client mismatch is a refusal instead of a database error.
+    /// The config's ? placeholders are rewritten to named @p0… parameters: Microsoft.Data.Sqlite only binds
+    /// collection parameters by name, so an unnamed ? would stay unbound ("Must add values for the
+    /// following parameters"). Named parameters work across the common ADO.NET providers.
+    /// </summary>
     private static DbCommand Prepare(DbConnection connection, string sql, List<object?> bindings)
     {
         var placeholderCount = CountPlaceholders(sql);
@@ -405,15 +411,33 @@ public sealed partial class QueryEngine(JsonAdapterOptions config, IJsonAdapterA
             throw new JaError("invalid parameter", $"statement needs {placeholderCount} bound values, got {bindings.Count}");
         }
         var command = connection.CreateCommand();
-        command.CommandText = sql;
+        command.CommandText = NamePlaceholders(sql);
         for (var i = 0; i < bindings.Count; i++)
         {
             var parameter = command.CreateParameter();
-            parameter.ParameterName = "p" + i.ToString(CultureInfo.InvariantCulture);
+            parameter.ParameterName = "@p" + i.ToString(CultureInfo.InvariantCulture);
             parameter.Value = bindings[i] ?? DBNull.Value;
             command.Parameters.Add(parameter);
         }
         return command;
+    }
+
+    /// <summary>Rewrites every ? into the named @p0, @p1, … parameter, in occurrence order — the same occurrences CountPlaceholders counts.</summary>
+    private static string NamePlaceholders(string sql)
+    {
+        var named = new StringBuilder(sql.Length);
+        var index = 0;
+        foreach (var character in sql)
+        {
+            if (character == '?')
+            {
+                named.Append("@p").Append(index.ToString(CultureInfo.InvariantCulture));
+                index++;
+                continue;
+            }
+            named.Append(character);
+        }
+        return named.ToString();
     }
 
     private static async Task<(int, Dictionary<string, object?>)> ExecuteWriteAsync(DbConnection connection, string sql, string fragment, List<object?> bindings, CancellationToken cancellationToken)

@@ -175,7 +175,7 @@ public sealed class AdapterHarness : IDisposable
 
     public AdapterHarness(
         Action<IServiceCollection>? configureServices = null,
-        bool debug = true,
+        bool debug = false,
         Dictionary<string, string?>? extraConfig = null)
     {
         Factory = new JsonAdapterFactory(configureServices, debug, extraConfig: extraConfig);

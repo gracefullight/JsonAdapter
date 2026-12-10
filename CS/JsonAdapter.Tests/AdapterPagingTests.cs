@@ -1,4 +1,6 @@
 using System.Text.Json.Nodes;
+using JsonAdapter;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace JsonAdapter.Tests;
@@ -154,18 +156,20 @@ public sealed class AdapterPagingTests
     }
 
     [Fact]
-    public async Task AWriteStyleRequestOverGetIsNotPaged()
+    public async Task AWriteIsNeverPagedEvenWhenJaPagingIsPresent()
     {
-        using var harness = new AdapterHarness();
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
         var payload = new JsonObject
         {
-            ["ja_type"] = "getDBFunc",
-            ["ja_name"] = "listUsers",
+            ["ja_type"] = "setDBFunc",
+            ["ja_name"] = "insertUser",
+            ["ja_param"] = new JsonArray("eve", 99),
             ["ja_paging"] = new JsonObject { ["page"] = 1, ["size"] = 2 },
         };
         var (status, body) = await TestHttp.SendAsync(harness.Client, HttpMethod.Post, payload);
         Assert.Equal(200, status);
-        Assert.Equal(4, AdapterTests.Count(body));
+        Assert.Equal(1, body["code"]!.GetValue<int>());
+        Assert.Equal(1, ((JsonObject)body["data"]!)["affected"]!.GetValue<int>());
         Assert.False(body.ContainsKey("page"));
     }
 
