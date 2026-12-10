@@ -8,23 +8,24 @@ reference implementation lives in [`PHP/`](../PHP/README.md).
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
-The same contract is available as an OpenAPI 3.1 document:
-[openapi.yaml](openapi.yaml). It is one description for all four adapters, each
-of which must conform to it — the PHP adapter proves that its responses match
-the document in `PHP/tests/OpenApiConformanceTest.php`.
+The same contract is available as OpenAPI 3.1 documents:
+[openapi.yaml](openapi.yaml) describes v2, and [openapi-v3.yaml](openapi-v3.yaml)
+describes v3. Each adapter must conform to the document for the protocol version
+it implements — the PHP adapter proves that its v2 responses match
+[openapi.yaml](openapi.yaml) in `PHP/tests/OpenApiConformanceTest.php`.
 
 This document covers two protocol versions:
 
 - **v2 (legacy, still supported)** — the original wire format used by existing
   pages. Adapters MUST keep accepting v2 requests unchanged.
 - **v3** — the 3.0 wire format. A request selects v3 by sending the
-  `X-JA-Version: 3` header; a request with no `X-JA-Version` header is v2.
+  `X-JA-Version: 3` header. A request with no `X-JA-Version` header is v2.
 
 ## Version selection and compatibility
 
 | Topic | v2 (legacy, still supported) | v3 |
 | --- | --- | --- |
-| Version selection | No `X-JA-Version` header (or any value other than `3`) | `X-JA-Version: 3` header |
+| Version selection | No `X-JA-Version` header (missing header means v2) | `X-JA-Version: 3` header; a present value other than `3` is refused with `400 bad_request` (reserved for future versions) |
 | Endpoints | `json_adapter.*`, `upload.*` | Same endpoint files |
 | Operation choice | Client sends `ja_type` (`getDBFunc` / `getDBCust` / `setDBFunc`) and HTTP method | Server decides from the configured query kind (`read` / `write`) |
 | Read | `GET` with `ja_type=getDBFunc` (or `getDBCust`) | `GET` with `name`, `params`, optional `filter`, optional `page`/`size` |
@@ -384,8 +385,13 @@ v3 uses the same endpoint files as v2 (for example `json_adapter.php` and
 
 | Header | Protocol |
 | --- | --- |
+| missing | v2 (legacy) |
 | `X-JA-Version: 3` | v3 |
-| missing / any other value | v2 (legacy) |
+| present with any other value | refused with `400 bad_request` (reserved for future versions) |
+
+A missing `X-JA-Version` header means v2. A present value other than `3` MUST be
+refused with `400 bad_request` and code `bad_request`; it MUST NOT be treated as
+v2. This keeps future protocol versions unambiguous.
 
 The `X-JA-Version` header is a normal custom header. Cross-origin browser
 requests that include it trigger a CORS preflight, which is part of the CSRF
@@ -477,8 +483,10 @@ Cache-Control: no-store
 ```
 
 The configured query MUST declare `kind: write` (or equivalent). A write query
-called with `GET` is refused with `405 wrong_method`. Writes take no client
-filters; any WHERE clause belongs to the server-side query definition.
+called with `GET` is refused with `405 wrong_method`. A POST whose `Content-Type`
+is not `application/json` (or a JSON media type with that base type) is refused
+with `415 unsupported_type`. Writes take no client filters; any WHERE clause
+belongs to the server-side query definition.
 
 Example (write):
 
@@ -666,14 +674,17 @@ response includes a `page` object:
 }
 ```
 
-Rules:
+Rules (one rule, no silent guessing):
 
-- `page.page` is the 1-based page number actually applied.
-- `page.size` is the page size actually applied.
+- `page` and `size` MUST be integers.
+- `page` below 1, a non-integer `page`, or a non-integer `size` is refused with
+  `400 bad_request`.
+- `size` below 1 is refused with `400 bad_request`.
+- `size` above the configured maximum is clamped to the maximum.
+- A missing `size` (when `page` is present) uses the configured default size.
+- `page.page` and `page.size` in the response report the values actually applied.
 - `page.total` is the total number of rows matching the query and filters.
-- Adapters MUST bound `page` and `size` to configured limits. Invalid or missing
-  `size` falls back to the configured default size. Invalid `page` falls back to
-  page 1.
+- `size` without `page` is ignored (no paging envelope is returned).
 - The total count is computed over the same filtered query.
 
 #### Write
@@ -717,13 +728,13 @@ Error mapping:
 
 | Status | `code` | When |
 | --- | --- | --- |
-| 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values that cannot be safely normalized by rule |
+| 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values (non-integer `page`/`size`, `page` below 1, `size` below 1), or a present `X-JA-Version` value other than `3` |
 | 401 | `unauthenticated` | no authenticated identity when the auth hook requires one |
-| 403 | `forbidden` | auth hook refused the request |
+| 403 | `forbidden` | auth hook refused the request (including a hook that throws) or no hook is configured for a write/upload |
 | 404 | `unknown_query` | query name is not in the server allowlist |
 | 405 | `wrong_method` | read query called with POST, or write query called with GET; also unsupported HTTP methods for the endpoint |
 | 413 | `too_large` | upload exceeds configured size limit |
-| 415 | `unsupported_type` | upload content type/extension is not allowed, or content sniffing rejects the file |
+| 415 | `unsupported_type` | non-JSON `Content-Type` for a v3 write body, or upload content type/extension not allowed / content sniffing rejects the file |
 | 500 | `server_error` | unexpected/internal failure |
 
 Example (unknown query):
@@ -842,10 +853,30 @@ Example (debug enabled detail):
 ### B.8. Authentication, CSRF, and response headers
 
 The auth hook is required for every write and every upload. For reads, the hook
-MAY be used by the integrating site to enforce authentication/authorization;
-when the site requires auth and the request is not authenticated, the adapter
-returns `401 unauthenticated`; when authenticated but not allowed, it returns
-`403 forbidden`.
+MAY be used by the integrating site to enforce authentication/authorization.
+
+Auth hook result (so 401 and 403 are decidable):
+
+- The hook returns one of three outcomes: `allow`, `deny`, or
+  `unauthenticated`.
+- Per language mapping: PHP returns `true` (allow), `false` (deny), or `null`
+  (unauthenticated). .NET, Java, and ASP MUST use the equivalent three-value
+  result (for example an enum) or a nullable boolean with the same meaning
+  (`true` = allow, `false` = deny, `null` = unauthenticated) and MUST document
+  which form they use.
+- `allow`: the request proceeds.
+- `deny`: the adapter refuses the request with `403 forbidden`.
+- `unauthenticated`: the adapter refuses the request with `401 unauthenticated`.
+- A hook that throws/raises an exception is treated as `403 forbidden` (the
+  exception is logged server-side; no detail is leaked to the client unless
+  debug is on).
+
+When no hook is configured:
+
+- v3 writes and uploads are refused with `403 forbidden` (and the adapter MUST
+  log that the hook is missing). This preserves the v2 "unconfigured write is
+  refused" safety rule.
+- v3 reads run without the hook, as in v2.
 
 The hook receives request context including:
 
@@ -971,13 +1002,13 @@ Cache-Control: no-store
 
 ### B.10. v3 checklist for adapters
 
-1. Detect `X-JA-Version: 3`; otherwise handle the request as v2 unchanged.
+1. Detect `X-JA-Version`: missing means v2 unchanged; `3` means v3; any other present value is refused with `400 bad_request`.
 2. Route reads to `GET` + query config `kind: read`; route writes to `POST` + query config `kind: write`.
 3. Refuse method/kind mismatches with `405 wrong_method`.
 4. Resolve queries by server-side name only; return `404 unknown_query` for unknown names.
 5. Bind named params by name; refuse missing/unknown params with `400 bad_request`.
 6. Validate filters against the query allowlist and operator rules; bind filter values.
-7. Apply paging only when `page` is present; bound `page`/`size`; return `page.total`.
-8. Enforce auth hook for writes/uploads and return RFC 9457 errors.
+7. Apply paging only when `page` is present; enforce integer `page`/`size` rules (no silent guessing), clamp `size` above max, default missing `size`, report applied `page.size`, and return `page.total`.
+8. Enforce auth hook result mapping (`allow`/`deny`/`unauthenticated`; PHP `true`/`false`/`null`; .NET/Java/ASP equivalent) and return RFC 9457 errors; no hook configured means writes/uploads `403` (logged) and reads run.
 9. Apply v2-equivalent upload safety rules and return the v3 upload success/error shapes.
 10. Emit `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response.
