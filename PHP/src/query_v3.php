@@ -155,6 +155,11 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType): arr
     if ($queryDef['kind'] !== 'write') {
         throw new JaV3Problem('Wrong method', 405, 'wrong_method', "query $name is a read");
     }
+    if (str_contains((string) $queryDef['sql'], '{filters}')) {
+        // Writes take no client filters; the marker would reach the database
+        // as literal text. Refuse it as the configuration error it is.
+        throw new JaV3Problem('Server error', 500, 'server_error', "write query $name must not contain a {filters} marker");
+    }
 
     ja_v3_authorize($config, 'write', $name);
 
@@ -358,6 +363,7 @@ function ja_v3_paging(array $config, array $query): ?array
     if ($page < 1) {
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'page must be at least 1');
     }
+    $page = min($page, JA_MAX_PAGE);
     $size = $defaultSize;
     if (array_key_exists('size', $query)) {
         $size = ja_v3_integer($query['size'], 'size');

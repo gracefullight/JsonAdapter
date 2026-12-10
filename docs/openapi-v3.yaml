@@ -25,8 +25,9 @@ info:
     - Filters use canonical op values (eq, ne, lt, lte, gt, gte, in, notin,
       between, like) and only allowlisted columns.
     - Paging: page/size must be integers; page<1, non-integer page/size, or
-      size<1 is 400 bad_request; size above max is clamped to max; missing size
-      uses default; page.size reports the applied size; size without page is ignored.
+      size<1 is 400 bad_request; size above max is clamped to max; page above
+      10000 is clamped to 10000; missing size uses default; page.size reports
+      the applied size; size without page is ignored.
     - Success: read {data} or {data,page}; write {affected, insertId?}; upload 201.
     - Errors: RFC 9457 application/problem+json with stable code.
     - Auth hook returns allow/deny/unauthenticated (PHP true/false/null;
@@ -79,8 +80,9 @@ paths:
         is a read and which connection it uses. No ja_host, no ja_type, no custom/raw query.
         Paging happens only when page is present. page and size must be integers;
         page < 1, non-integer page/size, or size < 1 is 400 bad_request; size above
-        the configured maximum is clamped to the maximum; missing size uses the
-        configured default; size without page is ignored.
+        the configured maximum is clamped to the maximum; page above 10000 is
+        clamped to 10000; missing size uses the configured default; size without
+        page is ignored.
       parameters:
         - $ref: "#/components/parameters/XJaVersionRequired"
         - name: name
@@ -109,6 +111,7 @@ paths:
           description: |
             1-based page number. Paging happens only when page is present.
             Must be an integer >= 1; a non-integer or below-1 value is 400 bad_request.
+            A value above 10000 is clamped to 10000.
           schema:
             type: integer
             minimum: 1

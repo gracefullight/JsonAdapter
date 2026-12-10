@@ -11,10 +11,17 @@ declare(strict_types=1);
 
 final class JaError extends RuntimeException
 {
+    /**
+     * @param string|null $problemCode stable v3 code (too_large, unsupported_type, …)
+     *   carried so v3 handlers map refusals by code instead of parsing log text
+     * @param int|null $problemStatus the v3 HTTP status for that code
+     */
     public function __construct(
         public readonly string $clientMessage,
         public readonly string $logDetail = '',
         public readonly int $status = 200,
+        public readonly ?string $problemCode = null,
+        public readonly ?int $problemStatus = null,
     ) {
         parent::__construct($logDetail !== '' ? $logDetail : $clientMessage);
     }

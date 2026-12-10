@@ -41,6 +41,9 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     [GeneratedRegex(@"(?<!:):[A-Za-z_][A-Za-z0-9_]*")]
     private static partial Regex NamedParameterPattern();
 
+    /// <summary>The page number never exceeds this even when the client asks for more (contract B.6, the v2 bound).</summary>
+    public const int MaxPage = 10000;
+
     public async Task<JaV3Response> HandleAsync(HttpContext http, string method, CancellationToken cancellationToken)
     {
         var ip = http.Connection.RemoteIpAddress?.ToString();
@@ -232,6 +235,12 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         {
             throw new JaError("server error", $"query {name} has more than one {{filters}} marker", 500, "server_error");
         }
+        if (kind == "write" && sql.Contains("{filters}", StringComparison.Ordinal))
+        {
+            // Writes take no client filters, so the marker could never be
+            // filled; it would reach the database as literal text.
+            throw new JaError("server error", $"write query {name} must not contain a {{filters}} marker", 500, "server_error");
+        }
 
         var fragment = "1 = 1";
         var bindings = new Dictionary<string, object?>(requestParams);
@@ -395,6 +404,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         {
             throw new JaError("bad request", "page is below 1", 400, "bad_request");
         }
+        page = Math.Min(page, MaxPage);
         long size;
         if (sizeText is null)
         {
@@ -423,7 +433,14 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             ["ja_limit"] = size,
             ["ja_offset"] = offset,
         };
-        await using var pageCommand = Prepare(connection, $"SELECT * FROM ({withFilters}) AS ja_page LIMIT :ja_limit OFFSET :ja_offset", pageBindings);
+        // The dialect option (Paging.Dialect) picks the provider's paging
+        // syntax: LIMIT/OFFSET for SQLite, PostgreSQL and MySQL, OFFSET/FETCH
+        // for SQL Server. OFFSET is bound before the FETCH size there.
+        var dialect = (config.Paging.Dialect ?? "").Trim().ToLowerInvariant();
+        var pageSql = dialect == "offset_fetch"
+            ? $"SELECT * FROM ({withFilters}) AS ja_page ORDER BY (SELECT NULL) OFFSET :ja_offset ROWS FETCH NEXT :ja_limit ROWS ONLY"
+            : $"SELECT * FROM ({withFilters}) AS ja_page LIMIT :ja_limit OFFSET :ja_offset";
+        await using var pageCommand = Prepare(connection, pageSql, pageBindings);
         await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
         var rows = await JaDatabase.ReadRowsAsync(reader);
 
@@ -450,20 +467,36 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     }
 
     /// <summary>
-    /// Binds by name: the :name tokens of the configured SQL match the
-    /// request's named parameters, :ja_f0… the filter values and
-    /// :ja_limit/:ja_offset the paging. Microsoft.Data.Sqlite accepts a
-    /// parameter added without its : prefix, as do the other common ADO.NET
-    /// providers for their named forms.
+    /// The ADO.NET parameter prefix: @name is the marker SqlClient,
+    /// MySqlConnector, Microsoft.Data.Sqlite and Npgsql all accept, while
+    /// bare :name works only on SQLite and Npgsql.
+    /// </summary>
+    private const string ParameterPrefix = "@";
+
+    /// <summary>
+    /// Rewrites the :name tokens of the SQL to @name so every common ADO.NET
+    /// provider binds them. A double colon is a cast (::text), not a
+    /// parameter, and is left alone; the configured SQL is server-authored,
+    /// so colons inside string literals stay out of scope.
+    /// </summary>
+    internal static string RewriteParameters(string sql)
+    {
+        return NamedParameterPattern().Replace(sql, match => ParameterPrefix + match.Value[1..]);
+    }
+
+    /// <summary>
+    /// Binds by name: the rewritten @name tokens of the configured SQL match
+    /// the request's named parameters, @ja_f0… the filter values and
+    /// @ja_limit/@ja_offset the paging.
     /// </summary>
     private static DbCommand Prepare(DbConnection connection, string sql, Dictionary<string, object?> bindings)
     {
         var command = connection.CreateCommand();
-        command.CommandText = sql;
+        command.CommandText = RewriteParameters(sql);
         foreach (var (parameterName, value) in bindings)
         {
             var parameter = command.CreateParameter();
-            parameter.ParameterName = parameterName;
+            parameter.ParameterName = ParameterPrefix + parameterName;
             parameter.Value = value ?? DBNull.Value;
             command.Parameters.Add(parameter);
         }

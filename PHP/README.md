@@ -178,8 +178,9 @@ status, code}`, plus `detail` only when `debug` is on. The codes are
 
 Paging happens only when `page` is present. `page` and `size` must be
 integers; `page < 1`, a non-integer `page`/`size`, or `size < 1` is
-`400 bad_request`. `size` above `paging.max_size` is clamped, a missing
-`size` uses `paging.default_size`, and `size` without `page` is ignored.
+`400 bad_request`. `size` above `paging.max_size` is clamped, `page` is capped
+at 10000, a missing `size` uses `paging.default_size`, and `size` without
+`page` is ignored.
 
 ## Tests
 

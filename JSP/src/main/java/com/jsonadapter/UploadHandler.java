@@ -114,7 +114,8 @@ public final class UploadHandler {
                 int width = image.getWidth();
                 int height = image.getHeight();
                 if ((type.maxWidth > 0 && width > type.maxWidth) || (type.maxHeight > 0 && height > type.maxHeight)) {
-                    throw v3 ? v3Error(415, "unsupported_type", "Unsupported upload type", "image is " + width + "x" + height + ", max " + type.maxWidth + "x" + type.maxHeight)
+                    // The contract maps an over-limit image to 413 too_large, like an oversize file.
+                    throw v3 ? v3Error(413, "too_large", "Upload too large", "image is " + width + "x" + height + ", max " + type.maxWidth + "x" + type.maxHeight)
                             : new JaException("upload refused", "image is " + width + "x" + height + ", max " + type.maxWidth + "x" + type.maxHeight);
                 }
             }

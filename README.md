@@ -78,7 +78,9 @@ Script tag (no bundler). The IIFE build exposes a global `db`:
 ``` html
 <script src="/common/adapter/json-adapter.js"></script>
 <script>
-  db.get({ name: 'getUser', param: [1] });
+  db.query('getUser', { id: 1 }).then(function (rows) {
+    console.log(rows);
+  });
 </script>
 ```
 
@@ -164,7 +166,8 @@ or `bad_response`.
 ## Migrating from 2.x
 
 The 2.x API is deprecated but still supported. The new API is opt-in: nothing
-changes until you call the new functions.
+changes until you call the new functions. [docs/migration-2-to-3.md](docs/migration-2-to-3.md)
+covers the client calls and each adapter's server configuration in full.
 
 | 2.x | 3.0 |
 | --- | --- |
@@ -182,19 +185,15 @@ instead of resolving through a jQuery-style deferred.
 ## Quick start
 
 ``` js
-db.get({
-  host: 'main',
-  name: 'getUser',
-  param: [1],
-})
-  .done(function (data, status, response) {
-    // data is the JSON the adapter returned
-    console.log(status, data);
-  })
-  .fail(function (response, status, cause) {
-    // status is 'error' or 'parsererror'
-    console.log(status, cause);
-  });
+db.configure({ endpoint: '/common/adapter/json_adapter.php' });
+
+try {
+  const rows = await db.query('getUser', { id: 1 });
+  console.log(rows);
+} catch (error) {
+  // error.status, error.code, error.title, error.detail
+  console.log(error.code, error.title);
+}
 ```
 
 ## Where requests go
@@ -218,6 +217,13 @@ db.get({ any: 'payload' }, 'https://api.example.com/users');
 
 With a custom url the payload is sent exactly as you wrote it — no `ja_*`
 wrapping — and the [filter](#dbfilter) queue is left untouched.
+
+The 3.0 API can also change the endpoints at runtime with
+`db.configure({ endpoint, uploadEndpoint })`. When `uploadEndpoint` is not
+configured, it is derived from the query endpoint by keeping its extension:
+`json_adapter.php` -> `upload.php`, `json_adapter.jsp` -> `upload.jsp`,
+`json_adapter.asp` -> `upload.asp`, and `/json_adapter` -> `/upload` for the
+.NET routes.
 
 ## API
 

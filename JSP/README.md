@@ -181,8 +181,9 @@ POST /upload.php            (multipart/form-data, X-JA-Version: 3)
 - Read success: `{ "data": [ ... ] }`, or `{ "data": [ ... ], "page": { "page": 1, "size": 20, "total": 123 } }` when `page` is present.
 - Write success: `{ "affected": 1 }`, plus `"insertId"` when the driver reports an identity.
 - Upload success: HTTP `201` with `{ "file": "...", "folder": "...", "size": 12345, "url": "..." }`.
-- Paging: `page` and `size` must be integers; `page < 1`, a non-integer `page`/`size`, or `size < 1` is `400`; `size` above `paging.maxSize` is clamped; a missing `size` uses `paging.defaultSize`; `size` without `page` is ignored.
-- Filters use canonical `op` values: `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `notin`, `between`, `like`.
+- Paging: `page` and `size` must be integers; `page < 1`, a non-integer `page`/`size`, or `size < 1` is `400`; `size` above `paging.maxSize` is clamped, `page` is capped at 10000; a missing `size` uses `paging.defaultSize`; `size` without `page` is ignored.
+- Filters use canonical `op` values: `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `notin`, `between`, `like` (case-sensitive: `EQ` is refused).
+- A write query whose SQL contains a `{filters}` marker is refused with `500 server_error` (a configuration error), and an image over the configured dimensions is refused with `413 too_large`.
 - Named parameters are validated against the query's `params` list and bound by name through `PreparedStatement` (arrays/objects are refused).
 - Method/kind mismatches are `405`, unknown names `404`, non-JSON write bodies `415`.
 

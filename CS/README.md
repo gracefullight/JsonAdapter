@@ -69,12 +69,17 @@ is used by the tests), parameterized commands only, and no other dependency.
   exactly once, directly after `WHERE`; the adapter replaces it with the
   validated conditions, or with `1 = 1` when there are none. Filters sent to
   a query without the marker are refused.
-- `Paging` — `DefaultSize` and `MaxSize` for reads. The client sends the
+- `Paging` — `DefaultSize` and `MaxSize` for reads, and `Dialect`
+  (`limit` by default, or `offset_fetch`). The client sends the
   whole paging request inside `ja_paging`: `true`/`"true"`/`1` means page 1
   at `DefaultSize`, or `{ page: 2, size: 20 }` requests them explicitly (the
   GET query string serializes it as
   `ja_paging[page]=2&ja_paging[size]=20`). The size is capped at `MaxSize`
   and the page at 10000. There is no `ja_page`/`ja_size`.
+  `Dialect` picks the paging SQL: `limit` emits `LIMIT @ja_limit OFFSET
+  @ja_offset` (SQLite, PostgreSQL, MySQL) and `offset_fetch` emits `OFFSET
+  @ja_offset ROWS FETCH NEXT @ja_limit ROWS ONLY` with an `ORDER BY` for SQL
+  Server 2012+. The same option applies to v3 reads.
 - `Filters.MaxInValues` — the longest value list an in/notin filter accepts.
 - `Uploads.Folders` — the client folder name mapped to a server directory
   and an optional public URL.
@@ -128,8 +133,14 @@ The v3 wire format is specified in
   `Kind` decides the operation: `read` runs on GET, `write` on POST; a
   mismatch is refused with `405 wrong_method`.
 - `Sql` carries only named `:name` placeholders (a double colon is a cast,
-  not a parameter). Values are bound by name, never concatenated; a request
-  value outside `Params`, or a declared name the request omits, is `400`.
+  not a parameter). The engine rewrites them to `@name` before binding, the
+  marker SqlClient, MySqlConnector, Microsoft.Data.Sqlite and Npgsql all
+  accept (a `::` cast is left untouched). Values are bound by name, never
+  concatenated; a request value outside `Params`, or a declared name the
+  request omits, is `400`.
+- A write query must not contain a `{filters}` marker: writes take no client
+  filters, so it is refused with `500 server_error` (a configuration error)
+  instead of reaching the database as literal text.
 - A read that accepts dynamic conditions contains the `{filters}` marker
   exactly once, directly after `WHERE` — the same marker as v2 — and lists
   the columns under `Filters`. Filters are objects `{column, op, value}`
@@ -225,8 +236,8 @@ and the version selection — plus conformance against `docs/openapi-v3.yaml`.
 
 - Paging and COUNT(*) wrap the query as
   `SELECT * FROM (<query>) LIMIT ? OFFSET ?` — SQLite, PostgreSQL and MySQL
-  accept it; for SQL Server translate `LIMIT/OFFSET` to `OFFSET/FETCH` (or
-  set the provider's compatibility level that accepts them).
+  accept it; SQL Server uses `Paging.Dialect: "offset_fetch"` for
+  `OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`.
 - The `DATE` format hint normalizes strings with
   `DateTime.TryParse` (invariant culture) and 8-digit numbers as
   `yyyyMMdd`; unknown hints are ignored.
@@ -235,7 +246,8 @@ and the version selection — plus conformance against `docs/openapi-v3.yaml`.
   without one report no `insert_id`, as the contract allows. v3 reports the
   same value as `insertId` (a number, not a string) and omits it when the
   driver has none.
-- v3 named parameters are bound as bare names (`ParameterName = "id"` for
-  `:id`) — Microsoft.Data.Sqlite, Npgsql, MySqlConnector and
-  Microsoft.Data.SqlClient all accept this; adjust `Prepare` in
-  `QueryEngineV3.cs` if a provider does not.
+- v3 named parameters are rewritten from `:name` to `@name` and bound as
+  `ParameterName = "@id"` for `:id` — the marker Microsoft.Data.Sqlite,
+  Npgsql, MySqlConnector and Microsoft.Data.SqlClient all accept. The
+  rewrite skips `::` casts; adjust `QueryEngineV3.RewriteParameters` if a
+  provider wants another prefix.

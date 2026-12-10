@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 3.0.0
 
-### 3.0.0
+JsonAdapter 3.0 adds a promise-based client API speaking protocol v3, and the
+v3 contract in all four backend adapters (PHP, .NET, JSP and Classic ASP).
+The 2.x API and protocol v2 keep working unchanged: a request without the
+`X-JA-Version` header is served exactly as before.
 
-#### Added
+### Added
 
 * The 3.0 promise API speaking backend protocol v3 (`X-JA-Version: 3`),
   exported beside the unchanged 2.x API:
@@ -21,7 +24,7 @@
     `{ affected, insertId? }`.
   * `db.upload(file, { folder, type?, signal?, onProgress? })` posts a `File`,
     `Blob` or file input as multipart form data; `onProgress` switches it to
-    XMLHttpRequest upload progress. There is no iframe fallback.
+    `XMLHttpRequest` upload progress. There is no iframe fallback.
   * `db.where(column, op, value)` builds one filter object.
   * `db.JsonAdapterError` is the rejection type of every v3 call: `status`,
     `code`, `title`, `detail` and `response` come from the RFC 9457 problem
@@ -35,33 +38,21 @@
     the IIFE build keeps working; in ESM/CJS bundles with no detectable script
     directory, `query`, `mutate` and `upload` reject with a clear
     `JsonAdapterError` instead of guessing `/common/adapter`.
-* README and README.ko.md document the 3.0 API and the migration from 2.x.
-
-#### Changed
-
-* The 2.x API (`get`, `post`, `put`, `delete`, `filter`, `promise`,
-  `file.upload`, `debug`) is marked `@deprecated` in JSDoc, pointing at the new
-  API. No runtime deprecation warning is emitted and 2.x behaviour is
-  unchanged; 2.x keeps speaking protocol v2.
-
-### Added
-
 * `db.setLogLevel(level)` / `db.getLogLevel()` control client logging with levels `debug`, `info`, `warn`, `error`, and `silent`. The `LogLevel` string-union type is exported from the package. Default is `silent` to preserve the previous behavior where nothing was logged unless debug mode was enabled (including internal error/warn traces that were previously gated behind debug mode).
-
-### Changed
-
-* Internal client logging is routed through a single logger module that filters by level. Request/response tracing is `debug`, lifecycle messages are `info`, recoverable parameter/validation issues are `warn`, and request/upload/promise failures are `error`.
-* `db.debug()` is deprecated (JSDoc) in favor of `db.setLogLevel()`. `db.debug(true)` maps to `debug` and `db.debug(false)` restores the default level; no runtime deprecation warning is emitted.
-* The JavaScript client source is now TypeScript 7 (`typescript@7.0.x`, checked with `tsc --noEmit`) split into modules under `src/` (`request`, `deferred`, `query-string`, `filter`, `promise`, `file`, `fill`, `format`, `debug`, `adapter-path`, `state`, `index`). The public API and runtime behavior are unchanged.
-* Builds are produced by tsup (ESM `dist/json-adapter.mjs`, CommonJS `dist/json-adapter.cjs`, IIFE `dist/json-adapter.js` with global `db`). Rollup was removed. Declarations are emitted by `tsc` into `dist/types/` (tsup dts is not used because TS 7 no longer ships the JS compiler API it depends on) and keep `export as namespace db` for script-tag users.
-* Package metadata points at the new build outputs and the `gracefullight/json-adapter` repository.
-
-### Added
-
+* `docs/backend-contract.md` Part B and `docs/openapi-v3.yaml`: the protocol v3
+  wire format and the adapter rules it shares (version selection, named
+  queries and parameters, canonical filter operators, strict paging, RFC 9457
+  problem details, the three-value auth result, uploads).
+* Protocol v3 in every backend adapter, served beside v2 from the same
+  endpoint files: the PHP adapter (`src/query_v3.php`), the .NET adapter
+  (`QueryEngineV3.cs`), the JSP adapter (`V3Engine.java`) and the Classic ASP
+  adapter (`inc/ja_v3.asp`, `inc/ja_v3_db.asp`, `inc/ja_upload_v3.asp`).
+* `docs/migration-2-to-3.md`: the v2-to-v3 migration guide for client calls
+  and for each adapter's server configuration.
 * `docs/backend-contract.md`: the wire format and the security contract the
   backend adapters implement, written so the .NET, JSP and Classic ASP
   adapters can be built from it alone.
-* `PHP/`: the PHP backend adapter (`json_adapter.php`, `upload.php`) — PHP
+* `PHP/`: the PHP backend adapter (`json_adapter.php`, `upload.php`) - PHP
   8.2+, PDO with prepared statements, queries run only from a per-host
   allowlist, validated filters behind a `{filters}` marker, bounded paging,
   a mandatory auth hook for writes and uploads, and a server-owned upload
@@ -69,33 +60,13 @@
   configured folders, server-generated names). No framework and no Composer
   runtime dependency; PHPUnit (Composer dev dependency) covers the contract
   against SQLite in `PHP/tests/`.
-* `CS/`: the .NET backend adapter — an ASP.NET Core minimal API on .NET 10
+* `CS/`: the .NET backend adapter - an ASP.NET Core minimal API on .NET 10
   (`CS/JsonAdapter`) with the same per-host query allowlist, bound parameters
   through `System.Data.Common`, validated filters behind the `{filters}`
   marker, `ja_paging` paging with caps, a registered `IJsonAdapterAuth` hook
   gating writes and uploads, and the server-owned upload policy. xUnit tests
   (`CS/JsonAdapter.Tests`) cover the contract against SQLite through
   `WebApplicationFactory`; see `CS/README.md`.
-* CI: a `php` job running the PHPUnit suite on PHP 8.2 and 8.4 through
-  `shivammathur/setup-php`, and a `dotnet` job running `dotnet test CS` on
-  .NET 10 through `actions/setup-dotnet`. The existing Node job is unchanged.
-* `docs/openapi.yaml`: the backend adapter API as an OpenAPI 3.1 document —
-  one description shared by the PHP, .NET, JSP and Classic ASP adapters. It
-  covers the query endpoint (GET with the `$.param` query string,
-  POST/PUT/DELETE with the JSON body), the multipart upload endpoint, the
-  response envelopes (read, paged read with the `page` envelope, write with
-  `affected`/`insert_id`, upload, and the `{code: 0, message}` error body at
-  HTTP 200 for refusals and 5xx for failures), the response headers, the sign
-  enum, and the security rules (allowlist, bound parameters, the `{filters}`
-  marker, the auth hook and the same-origin check) in the descriptions. Every
-  adapter must conform to it.
-* `PHP/tests/OpenApiConformanceTest.php`: PHPUnit conformance tests that
-  validate the adapter's real responses — a plain read, a paged read, a
-  write, a refusal and an upload result — against `docs/openapi.yaml`, using
-  the `symfony/yaml` and `justinrainbow/json-schema` Composer dev
-  dependencies.
-* CI: an `openapi` job that lints `docs/openapi.yaml` with Redocly CLI
-  (`npx @redocly/cli@2.89.0 lint docs/openapi.yaml`).
 * `ASP/`: the Classic ASP (VBScript) backend adapter for IIS
   (`json_adapter.asp`, `upload.asp`, shared includes under `inc/`, and
   `config.example.asp`). It follows the same contract as the PHP reference:
@@ -110,16 +81,45 @@
   **Unverified:** Classic ASP cannot run in GitHub Actions in this repo, so
   there is no automated runtime test; `ASP/README.md` documents IIS setup and
   a manual checklist covering the PHP test cases.
-* CI: an `asp` job that checks `ASP/` files are valid UTF-8 without a BOM.
 * `JSP/`: a Jakarta Servlet 6 (Java 21) Maven adapter with `JsonAdapterServlet`
   and `UploadServlet` (plus `json_adapter.jsp`/`upload.jsp` forwards), JDBC
   `PreparedStatement` execution, Jackson JSON handling, JSON/properties config,
   a `JsonAdapterAuth` hook, JUnit 5 + H2 tests covering the PHP-parity contract
   cases, and an OpenAPI conformance test that validates real responses against
   `docs/openapi.yaml`. CI runs it as a `java` job (`mvn -B -f JSP/pom.xml verify`).
+* `docs/openapi.yaml`: the backend adapter API as an OpenAPI 3.1 document -
+  one description shared by the PHP, .NET, JSP and Classic ASP adapters. It
+  covers the query endpoint (GET with the `$.param` query string,
+  POST/PUT/DELETE with the JSON body), the multipart upload endpoint, the
+  response envelopes (read, paged read with the `page` envelope, write with
+  `affected`/`insert_id`, upload, and the `{code: 0, message}` error body at
+  HTTP 200 for refusals and 5xx for failures), the response headers, the sign
+  enum, and the security rules (allowlist, bound parameters, the `{filters}`
+  marker, the auth hook and the same-origin check) in the descriptions. Every
+  adapter must conform to it.
+* `PHP/tests/OpenApiConformanceTest.php`: PHPUnit conformance tests that
+  validate the adapter's real responses - a plain read, a paged read, a
+  write, a refusal and an upload result - against `docs/openapi.yaml`, using
+  the `symfony/yaml` and `justinrainbow/json-schema` Composer dev
+  dependencies.
+* CI jobs for every adapter: `php` (PHPUnit on PHP 8.2 and 8.4 through
+  `shivammathur/setup-php`), `dotnet` (`dotnet test CS` on .NET 10 through
+  `actions/setup-dotnet`), `java` (`mvn -B -f JSP/pom.xml verify`), `asp` (a
+  static check: UTF-8 without BOM, includes resolve, VBScript blocks balance,
+  v3 problem codes match the contract) and `openapi` (Redocly CLI lint of
+  both descriptions).
 
 ### Changed
 
+* The 2.x API (`get`, `post`, `put`, `delete`, `filter`, `promise`,
+  `file.upload`, `debug`) is marked `@deprecated` in JSDoc, pointing at the new
+  API. No runtime deprecation warning is emitted and 2.x behaviour is
+  unchanged; 2.x keeps speaking protocol v2.
+* Internal client logging is routed through a single logger module that filters by level. Request/response tracing is `debug`, lifecycle messages are `info`, recoverable parameter/validation issues are `warn`, and request/upload/promise failures are `error`.
+* `db.debug()` is deprecated (JSDoc) in favor of `db.setLogLevel()`. `db.debug(true)` maps to `debug` and `db.debug(false)` restores the default level; no runtime deprecation warning is emitted.
+* The JavaScript client source is TypeScript 7 (`typescript@7.0.x`, checked with `tsc --noEmit`) split into modules under `src/` (`request`, `deferred`, `query-string`, `filter`, `promise`, `file`, `fill`, `format`, `debug`, `adapter-path`, `state`, `index`, and the v3 modules under `src/v3/`). The public API and runtime behavior are unchanged.
+* Builds are produced by tsup (ESM `dist/json-adapter.mjs`, CommonJS `dist/json-adapter.cjs`, IIFE `dist/json-adapter.js` with global `db`). Rollup was removed. Declarations are emitted by `tsc` into `dist/types/` (tsup dts is not used because TS 7 no longer ships the JS compiler API it depends on) and keep `export as namespace db` for script-tag users.
+* Package metadata points at the new build outputs and the `gracefullight/json-adapter` repository.
 * Linting and formatting moved from ESLint to Biome: `eslint.config.mjs` is
   gone, replaced by `biome.json` with `@biomejs/biome` 2.6.10 as an exact
   devDependency. `npm run lint` runs `biome check` and `npm run format` runs
@@ -132,6 +132,30 @@
 * CI is a single job on Node 26 provisioned by `jdx/mise-action`: it runs
   `hk check --all`, `npm test` and `npm run build` on `actions/checkout` v7.
   The Node.js 22/24 matrix is gone.
+
+### Fixed
+
+* The v3 client derives the upload endpoint from the query endpoint by
+  keeping its extension (`json_adapter.jsp` -> `upload.jsp`
+  and `json_adapter.asp` -> `upload.asp`, not `upload.php`), and
+  `/json_adapter` -> `/upload` for the .NET routes.
+* The v3 client request timeout now covers reading the response body, not just
+  receiving the headers: a server that sends headers and stalls the body is
+  rejected with `timeout` instead of hanging.
+* The PHP v3 upload maps `413 too_large` and `415 unsupported_type` from an
+  explicit code on the refusal instead of searching the log message text.
+* The .NET v3 engine rewrites `:name` placeholders to `@name` (leaving `::`
+  casts alone), so SqlClient and MySqlConnector bind them too, and
+  `Paging.Dialect` (`limit` | `offset_fetch`) pages SQL Server with
+  `OFFSET ... FETCH NEXT`.
+* The adapters agree on the contract's edge cases: an image over the
+  configured dimensions is `413 too_large` everywhere, filter `op` names are
+  matched case-sensitively in canonical lowercase everywhere, the page number
+  is capped at 10000 everywhere, and a write query whose SQL contains
+  `{filters}` is `500 server_error` everywhere.
+* The Classic ASP v3 upload narrows `On Error Resume Next` to the individual
+  statements that need it, so an unexpected error cannot silently skip a
+  validation check.
 
 ## 2.0.0
 

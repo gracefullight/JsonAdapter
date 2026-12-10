@@ -1,3 +1,4 @@
+import type { ProblemDetails } from './error';
 import { errorResponse, problemError, transportError } from './error';
 import {
   credentialsMode,
@@ -54,6 +55,23 @@ export async function send<T>(options: TransportOptions): Promise<T> {
     }, timeout);
   }
 
+  const cleanup = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onAbort);
+    }
+  };
+  const timeoutError = (cause?: unknown) =>
+    transportError(
+      'timeout',
+      'The request timed out after ' + timeout + ' ms.',
+      cause,
+    );
+  const abortedError = (cause?: unknown) =>
+    transportError('aborted', 'The request was aborted.', cause);
+
   let response: Response;
   try {
     response = await fetchImpl()(options.url, {
@@ -64,42 +82,53 @@ export async function send<T>(options: TransportOptions): Promise<T> {
       signal: controller.signal,
     });
   } catch (error) {
+    cleanup();
     if (timedOut) {
-      throw transportError(
-        'timeout',
-        'The request timed out after ' + timeout + ' ms.',
-        error,
-      );
+      throw timeoutError(error);
     }
     if (options.signal?.aborted) {
-      throw transportError('aborted', 'The request was aborted.', error);
+      throw abortedError(error);
     }
     throw transportError(
       'network_error',
       error instanceof Error ? error.message : 'Network request failed.',
       error,
     );
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-    if (options.signal) {
-      options.signal.removeEventListener('abort', onAbort);
-    }
   }
 
+  // The timeout keeps running while the body is read: a server that sends
+  // headers and then stalls must not hang the caller past its deadline.
   if (!response.ok) {
-    const problem = await errorResponse(response);
+    let problem: ProblemDetails | null;
+    try {
+      problem = await errorResponse(response);
+    } finally {
+      cleanup();
+    }
+    if (timedOut) {
+      throw timeoutError();
+    }
+    if (options.signal?.aborted) {
+      throw abortedError();
+    }
     throw problemError(response, problem);
   }
 
   try {
     return (await response.json()) as T;
   } catch (error) {
+    if (timedOut) {
+      throw timeoutError(error);
+    }
+    if (options.signal?.aborted) {
+      throw abortedError(error);
+    }
     throw transportError(
       'bad_response',
       'The server response was not valid JSON.',
       error,
     );
+  } finally {
+    cleanup();
   }
 }

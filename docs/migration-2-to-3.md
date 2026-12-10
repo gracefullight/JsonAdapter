@@ -1,0 +1,167 @@
+# Migrating from JsonAdapter 2.x to 3.0
+
+3.0 adds the promise API that speaks protocol v3. Nothing breaks on upgrade:
+the 2.x API is still there (marked deprecated in JSDoc only) and keeps
+speaking protocol v2. A request without the `X-JA-Version` header is served by
+the v2 rules, so a page that never calls the new functions behaves exactly as
+before.
+
+The wire contract is [backend-contract.md](backend-contract.md) (Part B is v3)
+and [openapi-v3.yaml](openapi-v3.yaml).
+
+## Client
+
+The new API is opt-in: configure it once, then call `query`, `mutate` and
+`upload` instead of `get`, `post`/`put`/`delete` and `file.upload`.
+
+``` js
+import * as db from '@gracefullight/json-adapter';
+
+db.configure({
+  endpoint: '/common/adapter/json_adapter.php',
+  // uploadEndpoint defaults to the query endpoint with its extension
+  // (upload.php, upload.jsp, upload.asp, or /upload for /json_adapter)
+  headers: () => ({ 'X-CSRF-Token': document.querySelector('meta[name=csrf]').content }),
+  credentials: 'same-origin',
+  timeout: 10000,
+});
+```
+
+| 2.x | 3.0 |
+| --- | --- |
+| `db.get({ host, name, param })` | `db.query(name, params)` |
+| `db.post` / `db.put` / `db.delete` | `db.mutate(name, params)` with a write query defined on the server |
+| `db.filter(col, sign, value)` then `db.get(...)` | `db.query(name, params, { filter: [...] })` (or `db.where(col, op, value)`) |
+| `db.get({ paging: { page, size } })` | `db.query(name, params, { page, size })` |
+| `db.promise.start()` / `db.promise.end()` | `Promise.all([...])` |
+| `db.file.upload({ target, folder }, cb)` | `db.upload(fileInput, { folder })` |
+| `db.debug(true)` | `db.configure({ logLevel: 'debug' })` (or `db.setLogLevel`) |
+
+Differences to know about:
+
+* There is no global filter queue: filters are passed per call, and the v3
+  operators are the canonical `eq, ne, lt, lte, gt, gte, in, notin, between,
+  like` (the old `sign` aliases such as `i`, `ni`, `btw` are v2-only).
+* Errors reject with a `JsonAdapterError` (`status`, `code`, `title`,
+  `detail`, `response`) instead of resolving through a jQuery-style deferred.
+  Transport failures use status `0` with `network_error`, `timeout`,
+  `aborted` or `bad_response`.
+* The endpoint is configurable at runtime (`db.configure({ endpoint })`).
+  Without it, the IIFE build still detects the script directory; in ESM/CJS
+  bundles `query`, `mutate` and `upload` reject until it is configured.
+* `db.upload` takes a `File`, `Blob` or file input, has no iframe fallback,
+  and reports progress through `onProgress` (XMLHttpRequest) when given.
+
+## Server
+
+v3 is served by the same endpoint files as v2; the adapter selects it from
+the `X-JA-Version: 3` header. The v2 configuration and queries keep working,
+so a migration can be incremental: add v3 query definitions, move a call
+site, then remove the v2 one.
+
+The general shape is the same in every adapter: a v3 query is a named entry
+with a `kind` (`read` or `write`), a connection, fixed SQL with named
+`:name` placeholders and the optional `{filters}` marker for reads, the
+declared parameter names and the allowed filter columns. Reads are `GET`
+(`name`, `params`, `filter`, `page`, `size`), writes are `POST` with a JSON
+body `{ "name", "params" }`.
+
+### PHP (`PHP/config.example.php`)
+
+v3 queries live under `v3.queries.<name>`; `connection` names a key under
+`hosts` (its DSN is reused):
+
+``` php
+'v3' => [
+    'queries' => [
+        'listUsers' => [
+            'kind' => 'read',
+            'connection' => 'main',
+            'sql' => 'SELECT id, name FROM users WHERE {filters} ORDER BY id',
+            'params' => [],
+            'filters' => ['id', 'name'],
+        ],
+        'updateUser' => [
+            'kind' => 'write',
+            'connection' => 'main',
+            'sql' => 'UPDATE users SET name = :name WHERE id = :id',
+            'params' => ['name', 'id'],
+        ],
+    ],
+],
+```
+
+The auth hook gains a three-value result (`true` allow, `false` deny -> 403,
+`null` unauthenticated -> 401) and the context fields `operation` and
+`name`. A hook written for v2 (returns a boolean) keeps working.
+
+### .NET (`CS/JsonAdapter/appsettings.json`)
+
+`V3.Connections` holds the databases by name and `V3.Queries` the allowlist:
+
+``` json
+"V3": {
+  "Connections": {
+    "main": { "Provider": "Microsoft.Data.Sqlite", "ConnectionString": "Data Source=json_adapter.db" }
+  },
+  "Queries": {
+    "getUser": {
+      "Kind": "read",
+      "Connection": "main",
+      "Sql": "SELECT id, name FROM users WHERE id = :id",
+      "Params": ["id"]
+    }
+  }
+}
+```
+
+`Paging.Dialect` (`limit` | `offset_fetch`) picks `LIMIT/OFFSET` or
+`OFFSET ... FETCH NEXT` for the paged reads. `IJsonAdapterAuth` gains
+`AuthorizeV3Async`, whose `JsonAdapterAuthResult` (`Allow`, `Deny`,
+`Unauthenticated`) maps to the three outcomes; the default implementation
+maps the v2 boolean.
+
+### JSP (`JSP/src/main/resources/jsonadapter.example.jsonc`)
+
+A v3 query is a normal entry under `hosts.<name>.queries` that declares
+`kind`, `connection`, `params` and `filters`:
+
+``` json
+"v3ListUsers": {
+  "kind": "read",
+  "connection": "main",
+  "sql": "SELECT id, name FROM users WHERE {filters} ORDER BY id",
+  "params": [],
+  "filters": ["id", "name"]
+}
+```
+
+The hook class may implement the boolean `JsonAdapterAuth` (unchanged) or
+the three-value `JsonAdapterAuthorizer` (`ALLOW`, `DENY`, `UNAUTHENTICATED`).
+
+### Classic ASP (`ASP/config.example.asp`)
+
+v3 queries live in `cfg("queries")`, built with `JaV3QueryDef`, and
+`cfg("connections")` maps names to ADO connection strings:
+
+``` asp
+Set queries3 = Server.CreateObject("Scripting.Dictionary")
+queries3.Add "listUsersV3", JaV3QueryDef( _
+    "read", "main", _
+    "SELECT id, name FROM users WHERE {filters}", _
+    Array(), Array("id", "name"))
+cfg.Add "queries", queries3
+```
+
+The hook (`JaAuthAllow`) returns `True` (allow), `False` (deny -> 403) or
+`Null` (unauthenticated -> 401) for v3; v2 keeps comparing the result to
+`True`.
+
+## Behaviour the adapters agree on in 3.0
+
+* Filter `op` is matched case-sensitively in canonical lowercase.
+* `page` is rejected below 1 and capped at 10000; `size` is clamped to the
+  configured maximum.
+* An image over the configured width/height is `413 too_large`.
+* A write query whose SQL contains `{filters}` is `500 server_error` (a
+  configuration error).
