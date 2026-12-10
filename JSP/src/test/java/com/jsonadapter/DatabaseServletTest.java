@@ -21,7 +21,7 @@ public class DatabaseServletTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:dbtest;DB_CLOSE_DELAY=-1")) {
+        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:dbtest;DB_CLOSE_DELAY=-1", "sa", "")) {
             try (Statement st = conn.createStatement()) {
                 st.execute("DROP TABLE IF EXISTS users");
                 st.execute("CREATE TABLE users (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100), age INT, created_at VARCHAR(20))");
