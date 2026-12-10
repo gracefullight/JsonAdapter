@@ -46,7 +46,7 @@ JsonAdapter 2.0은 jQuery를 요구하지 않습니다. 요청은 `fetch`와 nat
 그 후에는 `dist/`가 있습니다):
 
 ``` bash
-npm install github:gracefullight/JsonAdapter
+npm install github:gracefullight/json-adapter
 ```
 
 배포 후에는:

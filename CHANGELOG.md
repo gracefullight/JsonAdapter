@@ -138,7 +138,7 @@ pull request #1.
 * The package is named `@gracefullight/json-adapter` with
   `publishConfig.access: public` — the unscoped `json-adapter` name on npm
   belongs to an unrelated package. It is not published yet; until it is, install
-  it from GitHub with `npm install github:gracefullight/JsonAdapter` (the
+  it from GitHub with `npm install github:gracefullight/json-adapter` (the
   `prepare` script builds `dist/` during the install).
 
 ### Fixed
