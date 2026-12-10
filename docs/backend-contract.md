@@ -8,12 +8,50 @@ reference implementation lives in [`PHP/`](../PHP/README.md).
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
-The same contract is available as an OpenAPI 3.1 document:
-[openapi.yaml](openapi.yaml). It is one description for all four adapters, each
-of which must conform to it — the PHP adapter proves that its responses match
-the document in `PHP/tests/OpenApiConformanceTest.php`.
+The same contract is available as OpenAPI 3.1 documents:
+[openapi.yaml](openapi.yaml) describes v2, and [openapi-v3.yaml](openapi-v3.yaml)
+describes v3. Each adapter must conform to the document for the protocol version
+it implements — the PHP adapter proves that its v2 responses match
+[openapi.yaml](openapi.yaml) in `PHP/tests/OpenApiConformanceTest.php`.
 
-## 1. Endpoints and deployment
+This document covers two protocol versions:
+
+- **v2 (legacy, still supported)** — the original wire format used by existing
+  pages. Adapters MUST keep accepting v2 requests unchanged.
+- **v3** — the 3.0 wire format. A request selects v3 by sending the
+  `X-JA-Version: 3` header. A request with no `X-JA-Version` header is v2.
+
+## Version selection and compatibility
+
+| Topic | v2 (legacy, still supported) | v3 |
+| --- | --- | --- |
+| Version selection | No `X-JA-Version` header (missing header means v2) | `X-JA-Version: 3` header; a present value other than `3` is refused with `400 bad_request` (reserved for future versions) |
+| Endpoints | `json_adapter.*`, `upload.*` | Same endpoint files |
+| Operation choice | Client sends `ja_type` (`getDBFunc` / `getDBCust` / `setDBFunc`) and HTTP method | Server decides from the configured query kind (`read` / `write`) |
+| Read | `GET` with `ja_type=getDBFunc` (or `getDBCust`) | `GET` with `name`, `params`, optional `filter`, optional `page`/`size` |
+| Write | `POST` / `PUT` / `DELETE` with `ja_type=setDBFunc` | `POST` JSON body `{ "name", "params" }` |
+| Delete / update | Separate HTTP verbs carrying `setDBFunc` | A write query; the query's SQL defines the effect |
+| Database selection | Client sends `ja_host` | No `host`; each query declares its connection in server config |
+| Custom/raw query | `ja_type=getDBCust` / `getDBCust` flag | Removed; no client-selected custom query |
+| Parameters | Positional `ja_param` array bound to `?` in order | Named `params` object bound to `:name` placeholders |
+| Filters | `ja_filter` objects with `sign` aliases (`i`, `ni`, `btw`, ...) | `filter` objects with canonical `op` values |
+| Success envelope | `{ "code": 1, "data": ... }` for reads and writes | Read: `{ "data": ... }` or `{ "data": ..., "page": ... }`; write: `{ "affected": n, "insertId"?: n }` |
+| Handled error | HTTP 200 with `{ "code": 0, "message": "..." }` | HTTP 4xx/5xx with RFC 9457 `application/problem+json` |
+| Error detail | `detail` only when debug is on | `detail` only when debug is on |
+
+v2 and v3 share the same deployment model, the same server-side allowlist
+principle, the same filter-column allowlist rule, the same upload safety rules,
+and the same response safety headers. Adapters MAY serve both versions from one
+endpoint implementation.
+
+---
+
+## Part A — v2 (legacy, still supported)
+
+The v2 protocol is the original JsonAdapter wire format. Adapters MUST continue
+to accept v2 requests exactly as described here so existing pages keep working.
+
+### A.1. Endpoints and deployment
 
 An adapter serves two endpoints next to the built JsonAdapter script:
 
@@ -25,12 +63,12 @@ An adapter serves two endpoints next to the built JsonAdapter script:
 The client resolves both relative to the directory its own script was served
 from. There is no runtime option to change them.
 
-## 2. Wire format
+### A.2. Wire format
 
-### 2.1 Query requests
+#### A.2.1 Query requests
 
 Every query request carries the same logical payload. The HTTP method decides
-how it is transported and which operations are allowed (section 3.5):
+how it is transported and which operations are allowed (section A.3.5):
 
 | Field | Meaning |
 | --- | --- |
@@ -38,9 +76,9 @@ how it is transported and which operations are allowed (section 3.5):
 | `ja_type` | `getDBFunc` (read), `getDBCust` (custom read), `setDBFunc` (write) |
 | `ja_name` | query name; the adapter looks this up in its server-side allowlist |
 | `ja_param` | positional parameter values, one element per SQL placeholder |
-| `ja_paging` | the paging request (only on reads): `true`, `"true"` or `1` for page 1 at the adapter's default size, or `{ "page": 2, "size": 20 }` — GET serializes that object as `ja_paging[page]=2&ja_paging[size]=20`. The adapter MUST bound both values (section 3.6) |
+| `ja_paging` | the paging request (only on reads): `true`, `"true"` or `1` for page 1 at the adapter's default size, or `{ "page": 2, "size": 20 }` — GET serializes that object as `ja_paging[page]=2&ja_paging[size]=20`. The adapter MUST bound both values (section A.3.6) |
 | `ja_decode` | reserved; the reference adapter ignores it |
-| `ja_filter` | zero or more dynamic conditions (section 2.3); never on plain inserts |
+| `ja_filter` | zero or more dynamic conditions (section A.2.3); never on plain inserts |
 
 `GET` transports the payload as a query string, serialized the way jQuery's
 `$.param` does (scalars become `ja_param[]=1`; objects become
@@ -78,14 +116,14 @@ object; a flat object is bound as its values in key order. Deeper nesting MUST
 be refused. `GET` values are always strings after parsing — adapters SHOULD
 let the database driver coerce types.
 
-### 2.2 Upload requests
+#### A.2.2 Upload requests
 
 `upload.php` receives a `multipart/form-data` POST with the fields:
 
 | Field | Meaning |
 | --- | --- |
 | `file` | the uploaded file |
-| `folder` | client-chosen destination folder **name** (section 3.7) |
+| `folder` | client-chosen destination folder **name** (section A.3.7) |
 | `type` | optional client hint (`image`, `video`, `document`, `excel`, …) selecting a configured rule group |
 | `size` | client-claimed maximum size in MB — MUST be ignored |
 | `width`, `height` | client-claimed maximum dimensions — MUST be ignored |
@@ -94,14 +132,14 @@ The client renders the response body as text and parses it as JSON (in old
 browsers it reads the text out of a hidden iframe). The response MUST
 therefore be pure JSON with no HTML wrapper — including error responses.
 
-### 2.3 Filters
+#### A.2.3 Filters
 
 A filter is one dynamic condition:
 
 | Field | Meaning |
 | --- | --- |
 | `column` | column name |
-| `sign` | comparison type, case-insensitive (section 3.3) |
+| `sign` | comparison type, case-insensitive (section A.3.3) |
 | `value` | comparison value; an array for the multi-value signs |
 | `format` | formatting hint, e.g. `DATE`; unknown values MUST be ignored |
 
@@ -110,9 +148,9 @@ The client already rejects non-array values for `btw`, `between`, `in`, `i`,
 `notin` and `ni`; the adapter MUST re-validate everything (clients do not
 have to be trusted to enforce anything).
 
-## 3. Security contract
+### A.3. Security contract
 
-### 3.1 Allowlisted queries
+#### A.3.1 Allowlisted queries
 
 * Queries run only by name from a server-side allowlist: a configuration file
   maps `ja_name` to a fixed SQL statement with placeholders, per `ja_host`.
@@ -125,7 +163,7 @@ have to be trusted to enforce anything).
 * The number of bound values MUST equal the number of placeholders in the
   final statement. A mismatch is an error.
 
-### 3.2 Parameter binding
+#### A.3.2 Parameter binding
 
 Every value — `ja_param` entries and filter values alike — MUST reach the
 database as a bound parameter through the platform's parameter-binding API
@@ -133,7 +171,7 @@ database as a bound parameter through the platform's parameter-binding API
 forbidden. Values are never cast, unescaped or partially trusted before
 binding.
 
-### 3.3 Filters
+#### A.3.3 Filters
 
 A filter is only applied when all of the following hold; otherwise the
 adapter MUST refuse the request:
@@ -172,13 +210,13 @@ adapter MUST refuse the request:
 (`Y-m-d`); any other value is ignored. `format` never changes the operator
 or the column.
 
-### 3.4 Custom queries
+#### A.3.4 Custom queries
 
 `ja_type=getDBCust` selects the custom-query branch. It MUST be refused
 unless the named query is explicitly marked as allowed for it (the reference
 adapter's `custom` flag). Default: refused.
 
-### 3.5 HTTP methods
+#### A.3.5 HTTP methods
 
 | Method | Allowed `ja_type` | Rule |
 | --- | --- | --- |
@@ -188,7 +226,7 @@ adapter's `custom` flag). Default: refused.
 Anything else is refused: GET never runs a write query, and POST/PUT/DELETE
 never run a read query.
 
-### 3.6 Paging
+#### A.3.6 Paging
 
 The adapter first decides whether `ja_paging` requests paging. On GET every
 scalar is a query-string string, so the client's `paging: false` arrives as
@@ -217,7 +255,7 @@ and `paging.default_size`, caps `size` at `paging.max_size`, caps the page at
 10000, and answers with the paging envelope below. Total row count is taken
 from `SELECT COUNT(*)` over the same filtered statement.
 
-### 3.7 Authentication, CSRF and uploads
+#### A.3.7 Authentication, CSRF and uploads
 
 * The adapter MUST expose an authentication hook the integrating site
   implements (session check, same-origin or token check on writes). The
@@ -262,7 +300,7 @@ Upload rules:
 * An image claiming to be an image (a `type` group with dimension limits)
   MUST be decoded to verify dimensions; failure to decode is a refusal.
 
-### 3.8 Errors
+#### A.3.8 Errors
 
 * Handled errors (unknown query, invalid filter, refused write, bad upload,
   …) answer HTTP 200 with the error body below, so the client's success
@@ -279,7 +317,7 @@ The error body, always:
 { "code": 0, "message": "unknown query" }
 ```
 
-### 3.9 Responses
+#### A.3.9 Responses
 
 * Success (read): `{ "code": 1, "data": [ …rows ] }`, plus
   `"page": { "page": 1, "size": 20, "total": 123, "total_pages": 7 }` when
@@ -299,7 +337,7 @@ The client treats a truthy `code` as success (`db.promise.result`) and parses
 every 2xx body as JSON; a non-2xx status or a non-JSON body surfaces as a
 `fail` with `error`/`parsererror`.
 
-## 4. Reference adapter (PHP)
+### A.4. Reference adapter (PHP)
 
 * `PHP/json_adapter.php`, `PHP/upload.php`: endpoints.
 * `PHP/src/http.php`: configuration load, request parsing, JSON responses,
@@ -317,7 +355,7 @@ Configuration keys: `debug`, `log`, `default_host`, `auth.hook`,
 `uploads.{folders,types,default_type}` — see `PHP/config.example.php` and
 [`PHP/README.md`](../PHP/README.md).
 
-## 5. Checklist for another-language adapters
+### A.5. Checklist for another-language adapters
 
 1. Parse both transports (query string with `$.param` shapes, JSON body).
 2. Load host → connection and query → SQL from a server-side config.
@@ -331,3 +369,646 @@ Configuration keys: `debug`, `log`, `default_host`, `auth.hook`,
 8. Enforce the upload policy server-side; generate file names; store safely.
 9. Answer with the JSON shapes and headers above; log details server-side.
 10. Reproduce the PHPUnit coverage in the platform's test suite.
+
+---
+
+## Part B — v3 (JsonAdapter 3.0)
+
+v3 is added beside v2. A v3 request is identified by the `X-JA-Version: 3`
+header. A request without that header is v2 and MUST be handled by the v2
+rules above. Adapters MUST keep accepting v2 requests unchanged.
+
+### B.1. Endpoints and version selection
+
+v3 uses the same endpoint files as v2 (for example `json_adapter.php` and
+`upload.php`). The adapter selects the protocol by request header:
+
+| Header | Protocol |
+| --- | --- |
+| missing | v2 (legacy) |
+| `X-JA-Version: 3` | v3 |
+| present with any other value | refused with `400 bad_request` (reserved for future versions) |
+
+A missing `X-JA-Version` header means v2. A present value other than `3` MUST be
+refused with `400 bad_request` and code `bad_request`; it MUST NOT be treated as
+v2. This keeps future protocol versions unambiguous.
+
+The `X-JA-Version` header is a normal custom header. Cross-origin browser
+requests that include it trigger a CORS preflight, which is part of the CSRF
+defence described in section B.8.
+
+### B.2. Operations
+
+v3 has two data operations. The operation is decided by the server's query
+configuration, not by the client. The client never sends a database host, a
+query type, or a raw/custom query.
+
+#### B.2.1 Read
+
+- Method: `GET`
+- Query-string fields:
+  - `name` (string, required): query name from the server allowlist.
+  - `params` (string, required when the query declares parameters): a
+    URL-encoded JSON object whose keys are parameter names.
+  - `filter` (string, optional): a URL-encoded JSON array of filter objects.
+  - `page` (integer, optional): 1-based page number. Paging happens only when
+    `page` is present.
+  - `size` (integer, optional): page size; meaningful only when `page` is
+    present.
+
+The configured query MUST declare `kind: read` (or equivalent). A read query
+called with `POST` is refused with `405 wrong_method`.
+
+Example (read without paging):
+
+```http
+GET /common/adapter/json_adapter.php?name=getUser&params=%7B%22id%22%3A7%7D HTTP/1.1
+X-JA-Version: 3
+Accept: application/json
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "data": [
+    { "id": 7, "name": "Ada" }
+  ]
+}
+```
+
+Example (read with paging and a filter):
+
+```http
+GET /common/adapter/json_adapter.php?name=listUsers&params=%7B%22status%22%3A%22active%22%7D&filter=%5B%7B%22column%22%3A%22age%22%2C%22op%22%3A%22gte%22%2C%22value%22%3A18%7D%5D&page=1&size=20 HTTP/1.1
+X-JA-Version: 3
+Accept: application/json
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "data": [
+    { "id": 7, "name": "Ada", "age": 36 }
+  ],
+  "page": {
+    "page": 1,
+    "size": 20,
+    "total": 1
+  }
+}
+```
+
+#### B.2.2 Write
+
+- Method: `POST`
+- Request header: `Content-Type: application/json; charset=utf-8`
+- JSON body:
+
+```json
+{
+  "name": "updateUser",
+  "params": {
+    "name": "Grace",
+    "id": 7
+  }
+}
+```
+
+The configured query MUST declare `kind: write` (or equivalent). A write query
+called with `GET` is refused with `405 wrong_method`. A POST whose `Content-Type`
+is not `application/json` (or a JSON media type with that base type) is refused
+with `415 unsupported_type`. Writes take no client filters; any WHERE clause
+belongs to the server-side query definition.
+
+Example (write):
+
+```http
+POST /common/adapter/json_adapter.php HTTP/1.1
+X-JA-Version: 3
+Content-Type: application/json; charset=utf-8
+
+{
+  "name": "updateUser",
+  "params": {
+    "name": "Grace",
+    "id": 7
+  }
+}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "affected": 1
+}
+```
+
+When the database reports an inserted identity, the adapter includes it:
+
+```json
+{
+  "affected": 1,
+  "insertId": 42
+}
+```
+
+`insertId` is a number when the driver reports a numeric identity; adapters MAY
+return a string when the underlying driver reports a non-numeric identity.
+
+### B.3. Query configuration
+
+Each v3 query is defined in server-side configuration. The client supplies only
+the query `name` and bound `params`.
+
+A v3 query definition MUST declare:
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `read` or `write` |
+| `connection` / host binding | the server-side database connection to use |
+| `sql` | fixed SQL text containing only named placeholders such as `:id` |
+| `params` | the allowed parameter names for this query |
+| `filters` | for read queries that accept filters: the allowlisted column names |
+
+Rules:
+
+- The query name MUST exist in the server allowlist. An unknown name is refused
+  with `404 unknown_query`.
+- The query's `kind` MUST match the HTTP method. A mismatch is refused with
+  `405 wrong_method`.
+- There is no `host` field in the v3 request and no client-selected connection.
+- There is no `custom`/raw query mode in v3. Every executable query is a named
+  server-side definition.
+
+### B.4. Named parameters
+
+v3 queries use named placeholders in SQL, for example:
+
+```sql
+SELECT id, name FROM users WHERE id = :id
+```
+
+The client supplies values as a JSON object:
+
+```json
+{ "id": 7 }
+```
+
+Rules:
+
+- Each query declares its parameter names. A missing declared parameter is
+  refused with `400 bad_request`.
+- An unknown parameter key not declared by the query is refused with
+  `400 bad_request`.
+- Parameter values MUST be bound by name through the platform's
+  parameter-binding API. Values are never concatenated into SQL.
+- Parameter values are scalars (`string`, `number`, `boolean`, `null`). Arrays
+  and objects are refused with `400 bad_request` unless a future contract
+  revision defines them explicitly.
+- Adapters MUST NOT rely on object key order for binding semantics; binding is
+  by parameter name.
+
+For v2 requests, adapters continue to bind positional `?` placeholders as
+defined in Part A.
+
+### B.5. Filters (read only)
+
+v3 filters are sent only on read requests. Writes take no client filters.
+
+Filter JSON shape:
+
+```json
+[
+  { "column": "age", "op": "gte", "value": 18 }
+]
+```
+
+Each filter object:
+
+| Field | Meaning |
+| --- | --- |
+| `column` | column name; MUST be in the query's configured filter allowlist |
+| `op` | comparison operator (lowercase canonical name) |
+| `value` | comparison value; array for `in`, `notin`, `between` |
+
+Allowed operators:
+
+| `op` | SQL operator | Value shape |
+| --- | --- | --- |
+| `eq` | `=` | scalar |
+| `ne` | `<>` | scalar |
+| `lt` | `<` | scalar |
+| `lte` | `<=` | scalar |
+| `gt` | `>` | scalar |
+| `gte` | `>=` | scalar |
+| `in` | `IN (...)` | non-empty array of scalars |
+| `notin` | `NOT IN (...)` | non-empty array of scalars |
+| `between` | `BETWEEN ? AND ?` | array of exactly 2 scalars |
+| `like` | `LIKE` | scalar string/pattern value |
+
+Rules:
+
+- `column` MUST be present in the query's filter allowlist. As defense in depth,
+  columns MUST also match `^[A-Za-z_][A-Za-z0-9_.]*$` before being placed into
+  SQL.
+- `op` MUST be one of the operators above. Unknown operators are refused with
+  `400 bad_request`.
+- `in` and `notin` require a non-empty array. `between` requires an array of
+  exactly two values. Scalar operators require a scalar value.
+- Every filter value element MUST be scalar and MUST be bound; never
+  concatenated.
+- A filter sent to a query that does not allow filters is refused with
+  `400 bad_request`.
+- The adapter applies only configured/validated columns and operators. Client
+  input never supplies SQL fragments or operator characters.
+
+Example (filter request):
+
+```http
+GET /common/adapter/json_adapter.php?name=listUsers&params=%7B%7D&filter=%5B%7B%22column%22%3A%22status%22%2C%22op%22%3A%22eq%22%2C%22value%22%3A%22active%22%7D%2C%7B%22column%22%3A%22age%22%2C%22op%22%3A%22between%22%2C%22value%22%3A%5B18%2C65%5D%7D%5D HTTP/1.1
+X-JA-Version: 3
+```
+
+### B.6. Success responses
+
+v3 success responses use HTTP `200` with `Content-Type: application/json;
+charset=utf-8` (except upload, which uses HTTP `201`).
+
+#### Read without paging
+
+```json
+{
+  "data": [
+    { "id": 7, "name": "Ada" }
+  ]
+}
+```
+
+#### Read with paging
+
+Paging is requested only when `page` is present. When `page` is present, the
+response includes a `page` object:
+
+```json
+{
+  "data": [
+    { "id": 7, "name": "Ada" }
+  ],
+  "page": {
+    "page": 1,
+    "size": 20,
+    "total": 123
+  }
+}
+```
+
+Rules (one rule, no silent guessing):
+
+- `page` and `size` MUST be integers.
+- `page` below 1, a non-integer `page`, or a non-integer `size` is refused with
+  `400 bad_request`.
+- `size` below 1 is refused with `400 bad_request`.
+- `size` above the configured maximum is clamped to the maximum.
+- A missing `size` (when `page` is present) uses the configured default size.
+- `page.page` and `page.size` in the response report the values actually applied.
+- `page.total` is the total number of rows matching the query and filters.
+- `size` without `page` is ignored (no paging envelope is returned).
+- The total count is computed over the same filtered query.
+
+#### Write
+
+```json
+{
+  "affected": 1
+}
+```
+
+With an insert identity:
+
+```json
+{
+  "affected": 1,
+  "insertId": 42
+}
+```
+
+### B.7. Errors
+
+v3 errors use RFC 9457 Problem Details.
+
+- Content type: `application/problem+json; charset=utf-8`
+- Status: the HTTP status of the error
+- Body fields:
+
+| Field | Meaning |
+| --- | --- |
+| `type` | problem type URI; use `about:blank` unless a more specific stable URI is defined |
+| `title` | short stable human-readable summary |
+| `status` | HTTP status code |
+| `code` | stable machine-readable JsonAdapter error code |
+| `detail` | optional diagnostic detail; present only when the adapter's debug setting is on |
+
+The adapter MUST NOT leak SQL, stack traces, configuration, internal paths, or
+exception messages in v3 error responses unless debug is explicitly enabled.
+When debug is disabled, `detail` is omitted.
+
+Error mapping:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values (non-integer `page`/`size`, `page` below 1, `size` below 1), or a present `X-JA-Version` value other than `3` |
+| 401 | `unauthenticated` | no authenticated identity when the auth hook requires one |
+| 403 | `forbidden` | auth hook refused the request (including a hook that throws) or no hook is configured for a write/upload |
+| 404 | `unknown_query` | query name is not in the server allowlist |
+| 405 | `wrong_method` | read query called with POST, or write query called with GET; also unsupported HTTP methods for the endpoint |
+| 413 | `too_large` | upload exceeds configured size limit |
+| 415 | `unsupported_type` | non-JSON `Content-Type` for a v3 write body, or upload content type/extension not allowed / content sniffing rejects the file |
+| 500 | `server_error` | unexpected/internal failure |
+
+Example (unknown query):
+
+```http
+GET /common/adapter/json_adapter.php?name=missing&params=%7B%7D HTTP/1.1
+X-JA-Version: 3
+```
+
+```http
+HTTP/1.1 404 Not Found
+Content-Type: application/problem+json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "type": "about:blank",
+  "title": "Unknown query",
+  "status": 404,
+  "code": "unknown_query"
+}
+```
+
+Example (bad request, debug disabled):
+
+```http
+HTTP/1.1 400 Bad Request
+Content-Type: application/problem+json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "type": "about:blank",
+  "title": "Bad request",
+  "status": 400,
+  "code": "bad_request"
+}
+```
+
+Example (wrong method):
+
+```http
+HTTP/1.1 405 Method Not Allowed
+Content-Type: application/problem+json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "type": "about:blank",
+  "title": "Wrong method",
+  "status": 405,
+  "code": "wrong_method"
+}
+```
+
+Example (unauthenticated):
+
+```http
+HTTP/1.1 401 Unauthorized
+Content-Type: application/problem+json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "type": "about:blank",
+  "title": "Unauthenticated",
+  "status": 401,
+  "code": "unauthenticated"
+}
+```
+
+Example (forbidden):
+
+```http
+HTTP/1.1 403 Forbidden
+Content-Type: application/problem+json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "type": "about:blank",
+  "title": "Forbidden",
+  "status": 403,
+  "code": "forbidden"
+}
+```
+
+Example (server error):
+
+```http
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/problem+json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "type": "about:blank",
+  "title": "Server error",
+  "status": 500,
+  "code": "server_error"
+}
+```
+
+Example (debug enabled detail):
+
+```json
+{
+  "type": "about:blank",
+  "title": "Bad request",
+  "status": 400,
+  "code": "bad_request",
+  "detail": "missing declared parameter: id"
+}
+```
+
+### B.8. Authentication, CSRF, and response headers
+
+The auth hook is required for every write and every upload. For reads, the hook
+MAY be used by the integrating site to enforce authentication/authorization.
+
+Auth hook result (so 401 and 403 are decidable):
+
+- The hook returns one of three outcomes: `allow`, `deny`, or
+  `unauthenticated`.
+- Per language mapping: PHP returns `true` (allow), `false` (deny), or `null`
+  (unauthenticated). .NET, Java, and ASP MUST use the equivalent three-value
+  result (for example an enum) or a nullable boolean with the same meaning
+  (`true` = allow, `false` = deny, `null` = unauthenticated) and MUST document
+  which form they use.
+- `allow`: the request proceeds.
+- `deny`: the adapter refuses the request with `403 forbidden`.
+- `unauthenticated`: the adapter refuses the request with `401 unauthenticated`.
+- A hook that throws/raises an exception is treated as `403 forbidden` (the
+  exception is logged server-side; no detail is leaked to the client unless
+  debug is on).
+
+When no hook is configured:
+
+- v3 writes and uploads are refused with `403 forbidden` (and the adapter MUST
+  log that the hook is missing). This preserves the v2 "unconfigured write is
+  refused" safety rule.
+- v3 reads run without the hook, as in v2.
+
+The hook receives request context including:
+
+| Field | Meaning |
+| --- | --- |
+| `method` | HTTP method |
+| `operation` | `read`, `write`, or `upload` |
+| `name` | query name for read/write operations; absent or null for upload |
+| `headers` | request headers |
+
+For v2 compatibility, adapters MAY also provide the v2 context fields
+(`is_write`, `server`) when calling existing hooks.
+
+CSRF defence for browser-based callers:
+
+- The custom `X-JA-Version` header makes v3 requests non-simple for CORS,
+  forcing a browser preflight for cross-origin calls.
+- The auth hook SHOULD enforce an origin allowlist by comparing the `Origin`
+  header (or the origin derived from `Referer` as a fallback) with strict
+  equality against configured allowed origins.
+- The integrating site MAY require an additional CSRF/session header. The v3
+  client will allow pages to send extra headers.
+- `x-ja-callfrom` remains client-controlled and MUST NOT be trusted as an auth
+  or CSRF decision by itself.
+
+Response headers on every v3 response (success and error):
+
+| Header | Value |
+| --- | --- |
+| `Content-Type` | `application/json; charset=utf-8` for success; `application/problem+json; charset=utf-8` for errors |
+| `Cache-Control` | `no-store` |
+| `X-Content-Type-Options` | `nosniff` |
+
+### B.9. Uploads
+
+v3 uploads use the same endpoint file as v2 and the same server-side safety
+rules. A v3 upload request is identified by `X-JA-Version: 3`.
+
+Rules (same as v2, restated):
+
+- Method: `POST` `multipart/form-data`.
+- `folder` MUST be a configured folder name mapped server-side to a storage
+  location. The raw client string is never used as a path.
+- `type` is a client hint that selects a configured rule group. Allowed
+  extensions, allowed MIME types, maximum size, and image dimension limits come
+  from server configuration.
+- The adapter MUST ignore client-claimed `size`, `width`, and `height` limits
+  for enforcement; it measures real size and real image dimensions.
+- The adapter MUST determine MIME type from file content (sniffing) and MUST
+  validate extension and content type against the configured rule group.
+- Stored file names are server-generated (random) and keep a validated
+  extension. The original name is never used as the stored name.
+- The auth hook is required for every upload. Unauthenticated uploads return
+  `401 unauthenticated`; forbidden uploads return `403 forbidden`.
+- Store uploads outside the web root or in a location with script execution
+  disabled; serve through an application path when needed.
+
+Success response (HTTP `201 Created`):
+
+```http
+POST /common/adapter/upload.php HTTP/1.1
+X-JA-Version: 3
+Content-Type: multipart/form-data; boundary=----ja
+
+------ja
+Content-Disposition: form-data; name="folder"
+
+images
+------ja
+Content-Disposition: form-data; name="file"; filename="cat.png"
+Content-Type: image/png
+
+...binary...
+------ja--
+```
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "file": "f3a1c2.png",
+  "folder": "images",
+  "size": 12345,
+  "url": "https://cdn.example.com/images/f3a1c2.png"
+}
+```
+
+`url` is included when the adapter can produce a safe public URL; otherwise it
+is omitted.
+
+Error examples:
+
+```http
+HTTP/1.1 413 Content Too Large
+Content-Type: application/problem+json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "type": "about:blank",
+  "title": "Upload too large",
+  "status": 413,
+  "code": "too_large"
+}
+```
+
+```http
+HTTP/1.1 415 Unsupported Media Type
+Content-Type: application/problem+json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "type": "about:blank",
+  "title": "Unsupported upload type",
+  "status": 415,
+  "code": "unsupported_type"
+}
+```
+
+### B.10. v3 checklist for adapters
+
+1. Detect `X-JA-Version`: missing means v2 unchanged; `3` means v3; any other present value is refused with `400 bad_request`.
+2. Route reads to `GET` + query config `kind: read`; route writes to `POST` + query config `kind: write`.
+3. Refuse method/kind mismatches with `405 wrong_method`.
+4. Resolve queries by server-side name only; return `404 unknown_query` for unknown names.
+5. Bind named params by name; refuse missing/unknown params with `400 bad_request`.
+6. Validate filters against the query allowlist and operator rules; bind filter values.
+7. Apply paging only when `page` is present; enforce integer `page`/`size` rules (no silent guessing), clamp `size` above max, default missing `size`, report applied `page.size`, and return `page.total`.
+8. Enforce auth hook result mapping (`allow`/`deny`/`unauthenticated`; PHP `true`/`false`/`null`; .NET/Java/ASP equivalent) and return RFC 9457 errors; no hook configured means writes/uploads `403` (logged) and reads run.
+9. Apply v2-equivalent upload safety rules and return the v3 upload success/error shapes.
+10. Emit `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response.
