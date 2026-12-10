@@ -20,6 +20,18 @@ final class JaError extends RuntimeException
     }
 }
 
+final class JaV3Problem extends RuntimeException
+{
+    public function __construct(
+        public readonly string $title,
+        public readonly int $status,
+        public readonly string $errorCode,
+        string $detail = '',
+    ) {
+        parent::__construct($detail);
+    }
+}
+
 /**
  * Loads config.php from the endpoint directory. The file is copied from
  * config.example.php and is git-ignored; it must return an array.
@@ -67,13 +79,65 @@ function ja_request_payload(string $method): array
 /**
  * Every response is JSON with the contract headers.
  */
-function ja_send_json(int $status, array $body): void
+function ja_send_json(int $status, array $body, string $contentType = 'application/json; charset=utf-8'): void
 {
     http_response_code($status);
-    header('Content-Type: application/json; charset=utf-8');
+    header('Content-Type: ' . $contentType);
     header('X-Content-Type-Options: nosniff');
     header('Cache-Control: no-store');
     echo json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+}
+
+function ja_send_problem(int $status, array $body): void
+{
+    ja_send_json($status, $body, 'application/problem+json; charset=utf-8');
+}
+
+function ja_v3_error_body(?array $config, string $title, int $status, string $code, string $detail = ''): array
+{
+    $body = [
+        'type' => 'about:blank',
+        'title' => $title,
+        'status' => $status,
+        'code' => $code,
+    ];
+    if (is_array($config) && !empty($config['debug']) && $detail !== '') {
+        $body['detail'] = $detail;
+    }
+    return $body;
+}
+
+function ja_request_header_value(array $headers, string $name): ?string
+{
+    $needle = strtolower($name);
+    foreach ($headers as $key => $value) {
+        if (!is_string($key)) {
+            continue;
+        }
+        if (strtolower($key) === $needle) {
+            if (is_array($value)) {
+                $value = $value[0] ?? null;
+            }
+            return is_string($value) ? $value : null;
+        }
+    }
+    return null;
+}
+
+/**
+ * Returns 'v2' when the header is missing, 'v3' for "3", or throws JaV3Problem
+ * for any other present value.
+ */
+function ja_protocol_version(array $headers): string
+{
+    $value = ja_request_header_value($headers, 'X-JA-Version');
+    if ($value === null) {
+        return 'v2';
+    }
+    if ($value === '3') {
+        return 'v3';
+    }
+    throw new JaV3Problem('Bad request', 400, 'bad_request', 'unsupported X-JA-Version value');
 }
 
 /**
@@ -121,8 +185,50 @@ function ja_auth_configured(array $config): bool
 }
 
 /**
- * Calls the site's auth hook. It receives the request context and returns
- * true to allow; anything else (including a thrown error) refuses.
+ * Calls the site's auth hook. Returns one of:
+ * - 'allow'
+ * - 'deny'
+ * - 'unauthenticated'
+ * - 'missing' (no hook configured)
+ *
+ * PHP hook contract: true => allow, false => deny, null => unauthenticated.
+ * Exceptions are treated as deny (logged). This preserves v2 boolean hooks.
+ */
+function ja_auth_decision(array $config, string $method, bool $isWrite, string $operation = '', ?string $name = null): string
+{
+    $hook = $config['auth']['hook'] ?? null;
+    if (!is_callable($hook)) {
+        return 'missing';
+    }
+
+    $context = [
+        'method' => $method,
+        'is_write' => $isWrite,
+        'server' => $_SERVER,
+        'headers' => ja_request_headers(),
+        // v3 context fields
+        'operation' => $operation,
+        'name' => $name,
+    ];
+
+    try {
+        $result = $hook($context);
+    } catch (Throwable $e) {
+        ja_log($config, 'auth hook failed', $e->getMessage());
+        return 'deny';
+    }
+
+    if ($result === true) {
+        return 'allow';
+    }
+    if ($result === null) {
+        return 'unauthenticated';
+    }
+    return 'deny';
+}
+
+/**
+ * v2 hook call: true allows; anything else (including a thrown error) refuses.
  */
 function ja_call_auth_hook(array $config, string $method, bool $isWrite): bool
 {
@@ -146,6 +252,31 @@ function ja_call_auth_hook(array $config, string $method, bool $isWrite): bool
     }
 }
 
+/**
+ * The v3 auth gate (contract B.8): reads run without a hook; writes and
+ * uploads are refused (403, logged) when no hook is configured. The hook's
+ * three-value result maps to allow / 403 forbidden / 401 unauthenticated.
+ */
+function ja_v3_authorize(array $config, string $operation, ?string $name): void
+{
+    $method = $operation === 'read' ? 'GET' : 'POST';
+    $decision = ja_auth_decision($config, $method, $operation !== 'read', $operation, $name);
+    if ($decision === 'allow') {
+        return;
+    }
+    if ($decision === 'unauthenticated') {
+        throw new JaV3Problem('Unauthenticated', 401, 'unauthenticated');
+    }
+    if ($decision === 'missing') {
+        if ($operation === 'read') {
+            return;
+        }
+        ja_log($config, 'auth hook is not configured; v3 ' . $operation . ' is refused');
+        throw new JaV3Problem('Forbidden', 403, 'forbidden', 'auth hook is not configured');
+    }
+    throw new JaV3Problem('Forbidden', 403, 'forbidden', 'auth hook denied the request');
+}
+
 function ja_request_headers(): array
 {
     if (function_exists('getallheaders')) {
@@ -163,25 +294,38 @@ function ja_request_headers(): array
 
 /**
  * Runs one endpoint: loads the config, lets the handler produce
- * array{0: int, 1: array{code: int, ...}}, and sends it as JSON. Handlers
- * catch their own expected errors; this catches the leftovers (mainly
- * configuration problems) so nothing but JSON ever leaves the endpoint.
+ * array{0: int, 1: array{code: int, ...}} (v2) or
+ * array{0: int, 1: array, 2: string} (custom content type, used by v3).
+ * Handlers catch their own expected errors; this catches the leftovers
+ * (mainly configuration problems) so nothing but JSON ever leaves the endpoint.
  */
 function ja_run_endpoint(callable $handler, string $dir): void
 {
     $config = null;
     try {
         $config = ja_load_config($dir);
-        [$status, $body] = $handler($config);
+        $result = $handler($config);
+        $status = $result[0];
+        $body = $result[1];
+        $contentType = $result[2] ?? 'application/json; charset=utf-8';
+        ja_send_json($status, $body, $contentType);
+        return;
+    } catch (JaV3Problem $e) {
+        ja_log($config, 'v3 refused: ' . $e->errorCode, $e->getMessage());
+        ja_send_problem($e->status, ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage()));
+        return;
     } catch (JaError $e) {
         ja_log($config, 'refused: ' . $e->clientMessage, $e->logDetail);
         $status = $e->status;
         $body = ja_error_response($config, $e->clientMessage, $e->logDetail);
+        ja_send_json($status, $body);
+        return;
     } catch (Throwable $e) {
         $detail = get_class($e) . ': ' . $e->getMessage();
         ja_log($config, 'uncaught exception', $detail);
         $status = 500;
         $body = ja_error_response($config, 'server error', $detail);
+        ja_send_json($status, $body);
+        return;
     }
-    ja_send_json($status, $body);
 }

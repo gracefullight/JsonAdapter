@@ -1,0 +1,435 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/http.php';
+require_once __DIR__ . '/database.php';
+
+/**
+ * Protocol v3 query engine: named queries from the server allowlist, named
+ * parameter binding, allowlisted filters, strict paging and RFC 9457 problem
+ * details. v2 lives in database.php and is untouched. The contract is
+ * specified in docs/backend-contract.md Part B (repository root).
+ *
+ * Configuration (see config.example.php): every v3 query is declared under
+ * `v3.queries.<name>` with `kind` (read|write), `connection` (a key under
+ * `hosts`), `sql` (named placeholders; the optional `{filters}` marker for
+ * reads), `params` (allowed parameter names) and `filters` (allowed filter
+ * columns).
+ */
+
+/** Canonical filter operators, mapped to fixed SQL fragments. */
+const JA_V3_OPERATORS = [
+    'eq' => '=',
+    'ne' => '<>',
+    'lt' => '<',
+    'lte' => '<=',
+    'gt' => '>',
+    'gte' => '>=',
+    'like' => 'LIKE',
+    'in' => 'IN',
+    'notin' => 'NOT IN',
+    'between' => 'BETWEEN',
+];
+
+const JA_V3_COLUMN_PATTERN = '/^[A-Za-z_][A-Za-z0-9_.]*$/';
+
+/**
+ * Entry point for json_adapter.php and the tests: returns
+ * array{0: int, 1: array, 2?: string}: an HTTP status, a response body and
+ * (for problem details) the content type. Expected refusals are caught here
+ * as JaV3Problem and turned into problem details; nothing else escapes.
+ *
+ * @param array<string, mixed> $query the GET query string (parsed)
+ * @param string|null $rawBody the raw POST body
+ * @param string|null $contentType the request Content-Type header
+ */
+function ja_handle_query_v3(array $config, string $method, array $query, ?string $rawBody = null, ?string $contentType = null): array
+{
+    try {
+        return ja_run_query_v3($config, $method, $query, $rawBody, $contentType);
+    } catch (JaV3Problem $e) {
+        ja_log($config, 'v3 refused: ' . $e->errorCode, $e->getMessage());
+        return [
+            $e->status,
+            ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage()),
+            'application/problem+json; charset=utf-8',
+        ];
+    } catch (Throwable $e) {
+        $detail = get_class($e) . ': ' . $e->getMessage();
+        ja_log($config, 'v3 request failed', $detail);
+        return [500, ja_v3_error_body($config, 'Server error', 500, 'server_error', $detail), 'application/problem+json; charset=utf-8'];
+    }
+}
+
+function ja_run_query_v3(array $config, string $method, array $query, ?string $rawBody, ?string $contentType): array
+{
+    $method = strtoupper($method);
+    if ($method === 'GET') {
+        return ja_v3_read($config, $query);
+    }
+    if ($method === 'POST') {
+        return ja_v3_write($config, $rawBody, $contentType);
+    }
+    throw new JaV3Problem('Wrong method', 405, 'wrong_method', "method $method is not supported");
+}
+
+/**
+ * Resolves a v3 query declaration by name. Returns
+ * array{0: string, 1: array, 2: array}: the connection name, its host block
+ * and the query definition.
+ */
+function ja_v3_query_definition(array $config, string $name): array
+{
+    $queries = is_array($config['v3']['queries'] ?? null) ? $config['v3']['queries'] : [];
+    $queryDef = $queries[$name] ?? null;
+    if (!is_array($queryDef) || !in_array($queryDef['kind'] ?? null, ['read', 'write'], true)) {
+        throw new JaV3Problem('Unknown query', 404, 'unknown_query', "query $name is not configured");
+    }
+    $connection = $queryDef['connection'] ?? null;
+    $host = is_string($connection) ? ($config['hosts'][$connection] ?? null) : null;
+    if (!is_string($connection) || !is_array($host)) {
+        throw new JaV3Problem('Server error', 500, 'server_error', "query $name has no valid connection");
+    }
+    if (!is_string($queryDef['sql'] ?? null) || $queryDef['sql'] === '') {
+        throw new JaV3Problem('Server error', 500, 'server_error', "query $name has no sql");
+    }
+    return [$connection, $host, $queryDef];
+}
+
+/**
+ * GET read: name, params JSON, filter JSON, page, size.
+ */
+function ja_v3_read(array $config, array $query): array
+{
+    $name = $query['name'] ?? null;
+    if (!is_string($name) || $name === '') {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'name is required');
+    }
+
+    // The configured kind decides the operation; a mismatch is 405 before auth.
+    [, $host, $queryDef] = ja_v3_query_definition($config, $name);
+    if ($queryDef['kind'] !== 'read') {
+        throw new JaV3Problem('Wrong method', 405, 'wrong_method', "query $name is a write");
+    }
+
+    ja_v3_authorize($config, 'read', $name);
+
+    $params = ja_v3_parse_params($query['params'] ?? null);
+    $filters = ja_v3_parse_filters($query['filter'] ?? null);
+    $paging = ja_v3_paging($config, $query);
+
+    $bindings = ja_v3_bind_params($queryDef, $params);
+    [$sql, $filterBindings] = ja_v3_build_filters($queryDef, $filters);
+    $bindings = array_merge($bindings, $filterBindings);
+
+    $pdo = ja_open_database($host);
+    if ($paging === null) {
+        $statement = $pdo->prepare($sql);
+        ja_v3_execute($statement, $bindings);
+        return [200, ['data' => $statement->fetchAll(PDO::FETCH_ASSOC)]];
+    }
+
+    [$page, $size] = $paging;
+    return ja_v3_run_paged($pdo, $sql, $bindings, $page, $size);
+}
+
+/**
+ * POST write: JSON body {name, params}. No client filters.
+ */
+function ja_v3_write(array $config, ?string $rawBody, ?string $contentType): array
+{
+    if (!ja_v3_is_json_content_type($contentType)) {
+        throw new JaV3Problem('Unsupported type', 415, 'unsupported_type', 'Content-Type must be application/json');
+    }
+    $body = json_decode((string) $rawBody, true);
+    if (!is_array($body) || (array_is_list($body) && $body !== [])) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'request body is not a JSON object');
+    }
+    $name = $body['name'] ?? null;
+    if (!is_string($name) || $name === '') {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'name is required');
+    }
+
+    [, $host, $queryDef] = ja_v3_query_definition($config, $name);
+    if ($queryDef['kind'] !== 'write') {
+        throw new JaV3Problem('Wrong method', 405, 'wrong_method', "query $name is a read");
+    }
+
+    ja_v3_authorize($config, 'write', $name);
+
+    $params = $body['params'] ?? [];
+    if (!is_array($params) || (array_is_list($params) && $params !== [])) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'params must be a JSON object');
+    }
+
+    $bindings = ja_v3_bind_params($queryDef, $params);
+    $pdo = ja_open_database($host);
+    $statement = $pdo->prepare($queryDef['sql']);
+    ja_v3_execute($statement, $bindings);
+
+    $data = ['affected' => $statement->rowCount()];
+    $insertId = $pdo->lastInsertId();
+    if ($insertId !== '' && $insertId !== '0') {
+        $data['insertId'] = ctype_digit($insertId) && strlen($insertId) <= 18 ? (int) $insertId : $insertId;
+    }
+    return [200, $data];
+}
+
+/**
+ * params is a URL-encoded JSON object (GET) or a JSON object (write body).
+ * Absent means an empty object; anything else than an object is refused.
+ */
+function ja_v3_parse_params(mixed $raw): array
+{
+    if ($raw === null || $raw === '') {
+        return [];
+    }
+    if (is_string($raw)) {
+        $raw = json_decode($raw, true);
+        if (!is_array($raw)) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'params is not valid JSON');
+        }
+    }
+    if (!is_array($raw) || (array_is_list($raw) && $raw !== [])) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'params must be a JSON object');
+    }
+    return $raw;
+}
+
+/**
+ * filter is a URL-encoded JSON array of {column, op, value} objects.
+ */
+function ja_v3_parse_filters(mixed $raw): array
+{
+    if ($raw === null || $raw === '') {
+        return [];
+    }
+    if (is_string($raw)) {
+        $raw = json_decode($raw, true);
+    }
+    if (!is_array($raw) || !array_is_list($raw)) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'filter must be a JSON array');
+    }
+    return $raw;
+}
+
+/**
+ * Validates params against the query's declared names and returns the named
+ * bindings. Missing and unknown names are refused; values must be scalars.
+ *
+ * @return array<string, scalar|null>
+ */
+function ja_v3_bind_params(array $queryDef, array $params): array
+{
+    $declared = is_array($queryDef['params'] ?? null) ? $queryDef['params'] : [];
+    $declared = array_values(array_filter($declared, 'is_string'));
+
+    // The declaration and the SQL must agree; a mismatch is a config error.
+    preg_match_all('/:([A-Za-z_][A-Za-z0-9_]*)/', (string) $queryDef['sql'], $matches);
+    $placeholders = array_values(array_unique($matches[1]));
+    foreach ($placeholders as $placeholder) {
+        if (!in_array($placeholder, $declared, true)) {
+            throw new JaV3Problem('Server error', 500, 'server_error', "placeholder :$placeholder is not declared");
+        }
+    }
+    foreach ($declared as $parameter) {
+        if (!in_array($parameter, $placeholders, true)) {
+            throw new JaV3Problem('Server error', 500, 'server_error', "declared parameter $parameter is not in the sql");
+        }
+    }
+
+    $bindings = [];
+    foreach ($declared as $parameter) {
+        if (!array_key_exists($parameter, $params)) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', "missing declared parameter: $parameter");
+        }
+        $bindings[$parameter] = ja_v3_scalar($params[$parameter], "parameter $parameter");
+    }
+
+    foreach ($params as $key => $value) {
+        if (!in_array($key, $declared, true)) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', "unknown parameter: $key");
+        }
+    }
+
+    return $bindings;
+}
+
+function ja_v3_scalar(mixed $value, string $what): mixed
+{
+    if (is_scalar($value) || $value === null) {
+        return $value;
+    }
+    throw new JaV3Problem('Bad request', 400, 'bad_request', $what . ' must be a scalar');
+}
+
+/**
+ * Validates the filters against the query's allowlist and canonical
+ * operators, and fills the `{filters}` marker with the WHERE conditions.
+ * Without the marker any filter is refused.
+ *
+ * @return array{0: string, 1: array<string, mixed>}
+ */
+function ja_v3_build_filters(array $queryDef, array $filters): array
+{
+    $sql = $queryDef['sql'];
+    $allowed = is_array($queryDef['filters'] ?? null) ? $queryDef['filters'] : [];
+    $markerCount = substr_count($sql, '{filters}');
+    if ($markerCount > 1) {
+        throw new JaV3Problem('Server error', 500, 'server_error', 'query has more than one {filters} marker');
+    }
+    if ($filters !== [] && $markerCount === 0) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'query does not accept filters');
+    }
+
+    $parts = [];
+    $bindings = [];
+    $index = 0;
+    foreach ($filters as $filter) {
+        if (!is_array($filter) || array_is_list($filter)) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'filter entry is not an object');
+        }
+        $column = $filter['column'] ?? null;
+        $op = $filter['op'] ?? null;
+        if (!is_string($column) || !is_string($op)) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'filter column or op missing');
+        }
+        if (preg_match(JA_V3_COLUMN_PATTERN, $column) !== 1) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', "filter column $column is not a valid identifier");
+        }
+        if (!in_array($column, $allowed, true)) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', "filter column $column is not allowed");
+        }
+        $operator = JA_V3_OPERATORS[$op] ?? null;
+        if ($operator === null) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', "filter op $op is not allowed");
+        }
+
+        $value = $filter['value'] ?? null;
+        $prefix = 'ja_f' . $index;
+        $index++;
+        if ($operator === 'BETWEEN') {
+            if (!is_array($value) || !array_is_list($value) || count($value) !== 2) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', 'between needs exactly 2 values');
+            }
+            $bindings[$prefix . 'a'] = ja_v3_scalar($value[0], 'between value');
+            $bindings[$prefix . 'b'] = ja_v3_scalar($value[1], 'between value');
+            $parts[] = "$column BETWEEN :{$prefix}a AND :{$prefix}b";
+            continue;
+        }
+        if ($operator === 'IN' || $operator === 'NOT IN') {
+            if (!is_array($value) || !array_is_list($value) || count($value) < 1) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', "$op needs a non-empty array");
+            }
+            $placeholders = [];
+            foreach ($value as $position => $item) {
+                $key = $prefix . '_' . $position;
+                $bindings[$key] = ja_v3_scalar($item, "$op value");
+                $placeholders[] = ':' . $key;
+            }
+            $parts[] = $column . ' ' . $operator . ' (' . implode(', ', $placeholders) . ')';
+            continue;
+        }
+        $bindings[$prefix] = ja_v3_scalar($value, 'filter value');
+        $parts[] = "$column $operator :$prefix";
+    }
+
+    $fragment = $parts === [] ? '1 = 1' : implode(' AND ', $parts);
+    return [str_replace('{filters}', $fragment, $sql), $bindings];
+}
+
+/**
+ * Strict paging (B.6): paging happens only when page is present. page and
+ * size must be integers; page < 1, non-integer page/size and size < 1 are
+ * refused; size above the maximum is clamped; a missing size uses the
+ * default. Returns null when page is absent, array{0: int, 1: int} otherwise.
+ */
+function ja_v3_paging(array $config, array $query): ?array
+{
+    if (!array_key_exists('page', $query)) {
+        return null;
+    }
+    $paging = is_array($config['paging'] ?? null) ? $config['paging'] : [];
+    $defaultSize = max(1, (int) ($paging['default_size'] ?? 20));
+    $maxSize = max(1, (int) ($paging['max_size'] ?? 100));
+
+    $page = ja_v3_integer($query['page'], 'page');
+    if ($page < 1) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'page must be at least 1');
+    }
+    $size = $defaultSize;
+    if (array_key_exists('size', $query)) {
+        $size = ja_v3_integer($query['size'], 'size');
+        if ($size < 1) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'size must be at least 1');
+        }
+    }
+    return [$page, min($size, $maxSize)];
+}
+
+function ja_v3_integer(mixed $value, string $what): int
+{
+    if (is_int($value)) {
+        return $value;
+    }
+    if (is_string($value) && preg_match('/^-?\d+$/', $value) === 1) {
+        return (int) $value;
+    }
+    throw new JaV3Problem('Bad request', 400, 'bad_request', "$what must be an integer");
+}
+
+/**
+ * Runs the filtered query for one page and counts the total over the same
+ * filtered query. LIMIT/OFFSET are bound as named parameters too.
+ */
+function ja_v3_run_paged(PDO $pdo, string $sql, array $bindings, int $page, int $size): array
+{
+    $count = $pdo->prepare('SELECT COUNT(*) FROM (' . $sql . ') AS ja_count');
+    ja_v3_execute($count, $bindings);
+    $total = (int) $count->fetchColumn();
+
+    $offset = ($page - 1) * $size;
+    $pageBindings = $bindings + ['ja_limit' => $size, 'ja_offset' => $offset];
+    $statement = $pdo->prepare('SELECT * FROM (' . $sql . ') AS ja_page LIMIT :ja_limit OFFSET :ja_offset');
+    ja_v3_execute($statement, $pageBindings);
+
+    return [200, [
+        'data' => $statement->fetchAll(PDO::FETCH_ASSOC),
+        'page' => ['page' => $page, 'size' => $size, 'total' => $total],
+    ]];
+}
+
+/**
+ * Binds every value by name with its PDO type and executes. Named binding
+ * keeps driver quirks (LIMIT placeholders, repeated names) out of the
+ * callers.
+ *
+ * @param array<string, scalar|null> $bindings
+ */
+function ja_v3_execute(PDOStatement $statement, array $bindings): void
+{
+    foreach ($bindings as $name => $value) {
+        $type = match (true) {
+            is_int($value) => PDO::PARAM_INT,
+            is_bool($value) => PDO::PARAM_BOOL,
+            $value === null => PDO::PARAM_NULL,
+            default => PDO::PARAM_STR,
+        };
+        $statement->bindValue(':' . $name, $value, $type);
+    }
+    try {
+        $statement->execute();
+    } catch (PDOException $e) {
+        throw new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $e->getMessage());
+    }
+}
+
+function ja_v3_is_json_content_type(?string $contentType): bool
+{
+    if ($contentType === null) {
+        return false;
+    }
+    $base = strtolower(trim(explode(';', $contentType)[0]));
+    return $base === 'application/json';
+}

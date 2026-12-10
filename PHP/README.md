@@ -3,21 +3,25 @@
 The reference implementation of the JsonAdapter backend contract
 ([../docs/backend-contract.md](../docs/backend-contract.md)) in plain PHP:
 8.2 or newer, PDO with prepared statements, no framework, and no Composer
-runtime dependency. The API is also described as an OpenAPI 3.1 document
-([../docs/openapi.yaml](../docs/openapi.yaml)) that every adapter must conform
-to; `tests/OpenApiConformanceTest.php` validates this adapter's real responses
-against it.
+runtime dependency. It serves both protocol versions from the same endpoint
+files: v2 (no `X-JA-Version` header) and v3 (`X-JA-Version: 3`). The APIs are
+also described as OpenAPI 3.1 documents ([../docs/openapi.yaml](../docs/openapi.yaml)
+for v2, [../docs/openapi-v3.yaml](../docs/openapi-v3.yaml) for v3) that every
+adapter must conform to; `tests/OpenApiConformanceTest.php` and
+`tests/V3OpenApiConformanceTest.php` validate this adapter's real responses
+against them.
 
 ## Files
 
 | Path | What it is |
 | --- | --- |
-| `json_adapter.php` | query endpoint (GET/POST/PUT/DELETE) |
-| `upload.php` | upload endpoint (multipart POST) |
+| `json_adapter.php` | query endpoint (GET/POST/PUT/DELETE), v2 and v3 |
+| `upload.php` | upload endpoint (multipart POST), v2 and v3 |
 | `config.example.php` | documented configuration; copy to `config.php` |
-| `src/http.php` | request parsing, JSON responses, logging, auth hook |
-| `src/database.php` | allowlist, filters, paging, PDO execution |
-| `src/upload_handler.php` | upload policy |
+| `src/http.php` | request parsing, JSON responses, logging, auth hook, version selection |
+| `src/database.php` | v2 allowlist, filters, paging, PDO execution |
+| `src/query_v3.php` | v3 query engine: named queries/params, filters, strict paging |
+| `src/upload_handler.php` | upload policy (shared by v2 and v3) |
 | `tests/` | PHPUnit suite |
 
 ## Setup
@@ -96,6 +100,86 @@ a configured allowlist (a prefix check such as
 `str_starts_with($origin, 'https://your-site.example')` is bypassed by
 `https://your-site.example.evil.com`), or require a per-session token.
 `x-ja-callfrom` is client-controlled and never sufficient on its own.
+
+For v3 the hook returns one of three values: `true` allows, `false` refuses
+with `403 forbidden`, and `null` refuses with `401 unauthenticated`. The hook
+also receives `operation` (`read`, `write` or `upload`) and `name` (the query
+name; `null` for uploads) in its context. A hook that throws is treated as
+`403` and logged. The v2 boolean contract is unchanged.
+
+## Protocol v3
+
+`X-JA-Version: 3` selects v3; a missing header stays on v2 (unchanged), and
+any other value is `400 bad_request`. v2 and v3 share the endpoint files,
+the upload policy and the host/DSN configuration. The full rules are
+[../docs/backend-contract.md](../docs/backend-contract.md) Part B; the
+OpenAPI description is [../docs/openapi-v3.yaml](../docs/openapi-v3.yaml).
+
+### Config
+
+v3 queries are declared under `v3.queries.<name>` (see
+`config.example.php`):
+
+```php
+'v3' => [
+    'queries' => [
+        'listUsers' => [
+            'kind' => 'read',          // read: GET, write: POST
+            'connection' => 'main',    // a key under hosts
+            'sql' => 'SELECT id, name FROM users WHERE {filters} ORDER BY id',
+            'params' => [],           // allowed :name parameters
+            'filters' => ['id', 'name'], // allowed filter columns
+        ],
+        'updateUser' => [
+            'kind' => 'write',
+            'connection' => 'main',
+            'sql' => 'UPDATE users SET name = :name WHERE id = :id',
+            'params' => ['name', 'id'],
+        ],
+    ],
+],
+```
+
+- `kind` decides the operation; the client never sends a type, host or raw
+  query. A kind/method mismatch is `405 wrong_method`.
+- `sql` uses only named `:name` placeholders. A `{filters}` marker (once,
+  after `WHERE`) is required for a read that accepts filters; filters sent
+  to a query without it are refused.
+- `params` lists the allowed parameter names. A missing declared parameter
+  or an unknown one is `400 bad_request`; values are scalars bound by name.
+- `filters` lists the allowed filter columns. Each filter is
+  `{column, op, value}` with `op` one of `eq`, `ne`, `lt`, `lte`, `gt`,
+  `gte`, `in`, `notin`, `between`, `like`.
+
+### Requests
+
+```text
+GET  json_adapter.php?name=getUser&params=%7B%22id%22%3A7%7D
+GET  json_adapter.php?name=listUsers&filter=%5B%7B%22column%22%3A%22age%22%2C%22op%22%3A%22gte%22%2C%22value%22%3A18%7D%5D&page=1&size=20
+POST json_adapter.php        {"name":"updateUser","params":{"id":7,"name":"Grace"}}
+POST upload.php              multipart/form-data (folder, file, optional type)
+```
+
+Reads answer `{data}` or, with `page`, `{data, page: {page, size, total}}`.
+Writes answer `{affected}` plus `insertId` when the driver reports one.
+Uploads answer `201` with `{file, folder, size, url?}`.
+
+### Errors
+
+v3 errors are RFC 9457 problem details: `Content-Type:
+application/problem+json; charset=utf-8` with `{type: "about:blank", title,
+status, code}`, plus `detail` only when `debug` is on. The codes are
+`bad_request` (400), `unauthenticated` (401), `forbidden` (403),
+`unknown_query` (404), `wrong_method` (405), `too_large` (413),
+`unsupported_type` (415) and `server_error` (500). Every response keeps
+`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+
+### Paging
+
+Paging happens only when `page` is present. `page` and `size` must be
+integers; `page < 1`, a non-integer `page`/`size`, or `size < 1` is
+`400 bad_request`. `size` above `paging.max_size` is clamped, a missing
+`size` uses `paging.default_size`, and `size` without `page` is ignored.
 
 ## Tests
 
