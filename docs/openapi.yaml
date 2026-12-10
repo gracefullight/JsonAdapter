@@ -61,7 +61,7 @@ info:
     error body also carries `detail`; that is a development setting only.
   contact:
     name: JsonAdapter
-    url: https://github.com/gracefullight/JsonAdapter
+    url: https://github.com/gracefullight/json-adapter
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
@@ -69,7 +69,7 @@ info:
 
 externalDocs:
   description: docs/backend-contract.md, the contract this document describes
-  url: https://github.com/gracefullight/JsonAdapter/blob/master/docs/backend-contract.md
+  url: https://github.com/gracefullight/json-adapter/blob/master/docs/backend-contract.md
 
 # The adapter authorizes through the integrating site's own hook (see above),
 # not through an HTTP authentication scheme, so no security requirement applies.

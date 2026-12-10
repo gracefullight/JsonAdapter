@@ -46,7 +46,7 @@ unrelated package. Until it is published, install it from GitHub (the install
 runs the build, so `dist/` exists afterwards):
 
 ``` bash
-npm install github:gracefullight/JsonAdapter
+npm install github:gracefullight/json-adapter
 ```
 
 Once it is published:
