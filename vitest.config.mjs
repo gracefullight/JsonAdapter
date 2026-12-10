@@ -4,6 +4,6 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./test/setup.js'],
-    include: ['test/**/*.test.js'],
+    include: ['test/**/*.test.{js,ts}'],
   },
 });
