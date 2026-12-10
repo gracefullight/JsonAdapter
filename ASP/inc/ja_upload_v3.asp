@@ -42,10 +42,17 @@ Function JaHandleUploadV3(config)
         Exit Function
     End If
 
-    Dim totalBytes, bodyBytes, readErr
+    Dim totalBytes, maxBody, bodyBytes, readErr
     totalBytes = Request.TotalBytes
     If totalBytes <= 0 Then
         JaV3Result config, result, 400, "bad_request", "Bad request", "empty request body"
+        Set JaHandleUploadV3 = result
+        Exit Function
+    End If
+    ' Refuse an oversized body before reading it into memory.
+    maxBody = JaMaxUploadBodyBytes(config)
+    If maxBody > 0 And CLng(totalBytes) > maxBody Then
+        JaV3Result config, result, 413, "too_large", "Upload too large", "request body is " & totalBytes & " bytes, max " & maxBody
         Set JaHandleUploadV3 = result
         Exit Function
     End If
@@ -221,11 +228,11 @@ Function JaHandleUploadV3(config)
 
     ' Server-generated name.
     Dim storedName, targetPath, tries
-    storedName = JaRandomHex(16) & "." & ext
+    storedName = JaRandomHex(16, config) & "." & ext
     targetPath = JaPathJoin(folderDir, storedName)
     tries = 0
     Do While JaFileExists(targetPath) And tries < 10
-        storedName = JaRandomHex(16) & "." & ext
+        storedName = JaRandomHex(16, config) & "." & ext
         targetPath = JaPathJoin(folderDir, storedName)
         tries = tries + 1
     Loop

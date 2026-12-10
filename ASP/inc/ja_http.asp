@@ -92,6 +92,46 @@ Function JaVersionIsBad(versionValue)
     JaVersionIsBad = True
 End Function
 
+' True when path is absolute (drive path or UNC), False for a relative path.
+Function JaIsAbsolutePath(path)
+    JaIsAbsolutePath = False
+    If CStr(path) = "" Then Exit Function
+    If Left(path, 2) = "\\" Then
+        JaIsAbsolutePath = True
+    ElseIf Mid(path, 2, 1) = ":" Then
+        JaIsAbsolutePath = True
+    End If
+End Function
+
+' True when path resolves under the web root, where IIS serves files.
+' The web root is Server.MapPath("/"); both sides are normalized and compared
+' case-insensitively (Windows paths).
+Function JaPathInsideWebRoot(path)
+    Dim fso, webRoot, fullPath
+    ' Refuse on any doubt: an unresolvable path is treated as inside the root.
+    JaPathInsideWebRoot = True
+    If CStr(path) = "" Then Exit Function
+    On Error Resume Next
+    webRoot = Server.MapPath("/")
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    Set fso = Server.CreateObject("Scripting.FileSystemObject")
+    webRoot = LCase(fso.GetAbsolutePathName(webRoot))
+    fullPath = LCase(fso.GetAbsolutePathName(CStr(path)))
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    If Right(webRoot, 1) <> "\" Then webRoot = webRoot & "\"
+    JaPathInsideWebRoot = (Left(fullPath & "\", Len(webRoot)) = webRoot)
+    Set fso = Nothing
+    On Error GoTo 0
+End Function
+
 Sub JaLog(config, eventName, detail)
     On Error Resume Next
     Dim lineText, logPath, fso, f
@@ -105,10 +145,14 @@ Sub JaLog(config, eventName, detail)
 
     logPath = ""
     If Not config Is Nothing Then
-        If config.Exists("log") Then logPath = CStr(config("log"))
+        If config.Exists("log") Then logPath = Trim(CStr(config("log")))
     End If
-    If logPath = "" Then
-        logPath = Server.MapPath("ja_adapter.log")
+    ' Never write a log IIS can serve as static content. The default ("") writes
+    ' no file at all, and a configured path must be absolute and outside the
+    ' web root; a relative path or one inside it is refused.
+    If logPath = "" Or Not JaIsAbsolutePath(logPath) Or JaPathInsideWebRoot(logPath) Then
+        On Error GoTo 0
+        Exit Sub
     End If
 
     Set fso = Server.CreateObject("Scripting.FileSystemObject")

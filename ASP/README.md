@@ -11,6 +11,7 @@ This is the Classic ASP (VBScript) implementation of the JsonAdapter backend con
 | `json_adapter.asp` | Query endpoint (GET/POST/PUT/DELETE) |
 | `upload.asp` | Upload endpoint (multipart POST) |
 | `config.example.asp` | Documented configuration; copy to `config.asp` |
+| `web.config` | IIS request filtering: denies `.log` files and `config.asp` |
 | `inc/ja_json.asp` | Small documented JSON reader/writer (VBScript, no external dependency) |
 | `inc/ja_http.asp` | JSON responses, headers, logging, auth gate |
 | `inc/ja_request.asp` | `$.param` query-string parsing and JSON body parsing (UTF-8 via `ADODB.Stream`) |
@@ -32,6 +33,7 @@ This is the Classic ASP (VBScript) implementation of the JsonAdapter backend con
 8. Upload folders: create the configured upload directories outside the web root when possible. If an upload directory must be under the web root, disable script/execute permission on it (IIS Handler Permissions / Execute: None) and allow only static reads as needed. Grant the IIS app pool identity write access only to those upload directories.
 9. Ensure `ADODB.Stream` is available (standard on Windows/IIS). The adapter uses it for UTF-8 request body decoding and multipart/file handling.
 10. Set `debug = False` in production. Debug mode exposes internal detail in error bodies; details are otherwise logged server-side only.
+11. Logging: `log` defaults to `""`, which writes no log file. Set it to an absolute path **outside** the web root (e.g. `C:\inetpub\logs\ja_adapter.log`, or a file under `App_Data`). A relative path, or a path that resolves under the web root, is refused and nothing is written, because IIS would serve the file (SQL error text, client IPs, exception details) as static content. Keep the shipped `web.config` in place: it denies `.log` files and `config.asp` through request filtering as a second line of defense.
 
 ## Protocol v3 (JsonAdapter 3.0)
 
@@ -211,8 +213,8 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 ## Known limitations / manual verification notes
 
 - This adapter was authored from the PHP reference and contract but has **not been run** in this environment. A real IIS + Classic ASP + ADO runtime is required.
-- VBScript has no native CSPRNG; stored upload names use a GUID/randomized best-effort generator. For stronger guarantees, replace `JaRandomHex` with a COM CSPRNG source available in your environment.
+- VBScript has no native CSPRNG. `JaRandomHex` prefers `CAPICOM.Utilities.GetRandom`, then the .NET `RNGCryptoServiceProvider` when `mscorlib` is registered for COM interop, then `Scriptlet.TypeLib` GUIDs, and only falls back to `Rnd()` (logged) when none is available. The collision check on the stored file name stays in every case.
 - MIME detection is magic-bytes based for the configured types (PNG/JPEG/GIF/WEBP/PDF and text heuristics). Extend `JaDetectMime` if you add types.
 - Paging `dialect="offset_fetch"` uses SQL Server 2012+ syntax. Use `"limit"` for MySQL/PostgreSQL/SQLite.
 - `insert_id` is best-effort (`SELECT @@IDENTITY`); confirm behavior for your database driver or replace with a provider-specific query in `JaExecuteWrite`.
-- The multipart parser reads the whole request into memory; keep IIS request limits and `max_size` conservative.
+- The multipart parser reads the whole request into memory. Before reading, the adapter refuses a body larger than the largest configured upload `max_size` plus a 64 KB multipart overhead allowance (v2: `upload refused`, v3: `413 too_large`), but keep IIS request limits and `max_size` conservative.
