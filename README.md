@@ -480,7 +480,7 @@ Support level carried over from 1.x:
 | PHP | full support: queries, filters, custom queries, promise sessions, upload |
 | Classic ASP | query calls and filters; the original documentation lists no promise support |
 | .NET (`CS/`) | general query calls |
-| JSP (`JSP/`) | general query calls |
+| JSP (`JSP/`) | Jakarta Servlet 6 / Java 21 adapter: queries, filters, paging, writes, uploads (see [JSP/README.md](JSP/README.md)) |
 
 The PHP adapter ships in this repository: read
 [docs/backend-contract.md](docs/backend-contract.md) for the wire format and
@@ -511,7 +511,8 @@ only needed to work on this repository (see [Development](#development)).
 | `test/` | vitest suite (`npm test`) |
 | `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, tests) |
 | `ASP/` | Classic ASP (VBScript) backend adapter for IIS (**unverified**: no automated CI/runtime test in this repo; see `ASP/README.md`) |
-| `JSP/`, `CS/` | placeholder folders for the coming backend adapters |
+| `JSP/` | Jakarta Servlet 6 / Java 21 adapter (`JsonAdapterServlet`, `UploadServlet`, tests) |
+| `CS/` | placeholder folder for the coming .NET adapter |
 | `docs/backend-contract.md` | the wire-format and security contract the adapters implement |
 | `docs/openapi.yaml` | the OpenAPI 3.1 description of the backend adapter API, shared by every adapter |
 | `CHANGELOG.md` | release notes |

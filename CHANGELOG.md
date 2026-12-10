@@ -49,6 +49,12 @@
   there is no automated runtime test; `ASP/README.md` documents IIS setup and
   a manual checklist covering the PHP test cases.
 * CI: an `asp` job that checks `ASP/` files are valid UTF-8 without a BOM.
+* `JSP/`: a Jakarta Servlet 6 (Java 21) Maven adapter with `JsonAdapterServlet`
+  and `UploadServlet` (plus `json_adapter.jsp`/`upload.jsp` forwards), JDBC
+  `PreparedStatement` execution, Jackson JSON handling, JSON/properties config,
+  a `JsonAdapterAuth` hook, JUnit 5 + H2 tests covering the PHP-parity contract
+  cases, and an OpenAPI conformance test that validates real responses against
+  `docs/openapi.yaml`. CI runs it as a `java` job (`mvn -B -f JSP/pom.xml verify`).
 
 ### Changed
 

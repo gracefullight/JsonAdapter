@@ -504,7 +504,8 @@ PHP 어댑터는 이 저장소에 포함되어 있습니다. 요청 규격과 �
 | `json_adapter.js` | **legacy JsonAdapter 1.2**, jQuery 기반 빌드. jQuery를 유지해야 하는 페이지용으로 남겨 뒀습니다 (1.x 이후 lint 수준 편집만 적용) |
 | `test/` | vitest 스위트 (`npm test`) |
 | `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, 테스트) |
-| `ASP/` | IIS용 Classic ASP (VBScript) 백엔드 어댑터 (**미검증**: 이 저장소에는 Classic ASP 자동 CI/런타임 테스트가 없으므로 `ASP/README.md` 참고) |\n| `JSP/`, `CS/` | 준비 중인 backend adapter placeholder 폴더 |
+| `ASP/` | IIS용 Classic ASP (VBScript) 백엔드 어댑터 (**미검증**: 이 저장소에는 Classic ASP 자동 CI/런타임 테스트가 없으므로 `ASP/README.md` 참고) |\n| `JSP/` | Jakarta Servlet 6 / Java 21 어댑터 (`JsonAdapterServlet`, `UploadServlet`, 테스트) |
+| `CS/` | 준비 중인 .NET adapter placeholder 폴더 |
 | `docs/backend-contract.md` | 어댑터가 구현하는 요청 규격과 보안 규칙 |
 | `docs/openapi.yaml` | 백엔드 어댑터 API의 OpenAPI 3.1 문서, 모든 어댑터가 공유 |
 | `CHANGELOG.md` | 릴리스 노트 |
