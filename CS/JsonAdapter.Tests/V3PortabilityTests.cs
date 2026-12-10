@@ -32,8 +32,10 @@ public sealed class V3PortabilityTests
     [Fact]
     public void DoubleColonCastsAreNotParameters()
     {
+        // The cast's second colon is not a parameter (no @:id), and the
+        // parameter before it is still rewritten.
         Assert.Equal(
-            "SELECT :p::int AS value, x::text FROM t WHERE id = @id",
+            "SELECT @p::int AS value, x::text FROM t WHERE id = @id",
             QueryEngineV3.RewriteParameters("SELECT :p::int AS value, x::text FROM t WHERE id = :id"));
     }
 

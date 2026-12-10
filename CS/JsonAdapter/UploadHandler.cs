@@ -175,7 +175,8 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
             }
             if ((maxWidth > 0 && width > maxWidth) || (maxHeight > 0 && height > maxHeight))
             {
-                throw new JaError("upload refused", $"image is {width}x{height}, max {maxWidth}x{maxHeight}", 200, "unsupported_type", 415);
+                // The contract maps an over-limit image to 413 too_large, like an oversize file.
+                throw new JaError("upload refused", $"image is {width}x{height}, max {maxWidth}x{maxHeight}", 200, "too_large", 413);
             }
         }
 
