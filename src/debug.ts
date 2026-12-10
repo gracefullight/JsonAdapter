@@ -1,37 +1,37 @@
-import { state } from './state';
+import { getLogLevel, logAt, resetLogLevel, setLogLevel } from './logger';
+import type { LogLevel } from './logger';
 
-function dateFormatter(d: Date): string {
-  return (
-    d.getFullYear() +
-    '.' +
-    (d.getMonth() + 1) +
-    '.' +
-    d.getDate() +
-    ' ' +
-    d.getHours() +
-    ':' +
-    d.getMinutes() +
-    ':' +
-    d.getSeconds() +
-    '.' +
-    d.getMilliseconds()
-  );
-}
+export type { LogLevel } from './logger';
 
 export function dbLog(msg: unknown): void {
-  if (state.debugMode) {
-    console.log('[' + dateFormatter(new Date()) + '] ' + msg);
-  }
+  logAt('debug', msg);
 }
 
+/**
+ * Enables or disables debug logging.
+ * @deprecated Use `setLogLevel()` instead. `debug(true)` maps to level `debug`;
+ * `debug(false)` restores the default level.
+ */
 export function debug(bool: boolean | number): void {
   if (typeof bool === 'boolean') {
-    state.debugMode = bool;
-  } else if (typeof bool === 'number') {
-    state.debugMode = bool === 1;
+    if (bool) {
+      setLogLevel('debug');
+    } else {
+      resetLogLevel();
+    }
+    return;
+  }
+  if (typeof bool === 'number') {
+    if (bool === 1) {
+      setLogLevel('debug');
+    } else {
+      resetLogLevel();
+    }
   }
 }
 
 export function log(d: unknown): void {
-  dbLog(d);
+  logAt('debug', d);
 }
+
+export { getLogLevel, setLogLevel };

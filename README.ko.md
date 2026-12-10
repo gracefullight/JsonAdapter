@@ -18,6 +18,7 @@
   - [db.file.upload](#dbfileupload)
   - [db.fill](#dbfill)
   - [db.format.innerJoin](#dbformatinnerjoin)
+  - [db.setLogLevel / db.getLogLevel](#dbsetloglevel--dbgetloglevel)
   - [db.debug / db.log](#dbdebug--dblog)
 - [deferred 객체](#deferred-객체)
 - [요청 규격](#요청-규격)
@@ -369,6 +370,25 @@ db.format.innerJoin(left, right, by, select, omit);
 반환값은 internal string key를 함께 들고 있는 array입니다. plain row 배열처럼
 쓰려면 `Array.from`(또는 spread)을 거치세요.
 
+### db.setLogLevel / db.getLogLevel
+
+``` js
+db.setLogLevel('debug'); // 'debug' | 'info' | 'warn' | 'error' | 'silent'
+db.getLogLevel();        // -> 'debug'
+```
+
+로그 레벨은 내부 메시지 출력 여부를 제어합니다.
+
+| 레벨 | 포함 내용 |
+| --- | --- |
+| `debug` | 요청/응답 추적(요청 메서드와 payload)과 수동 `db.log()` 메시지 |
+| `info` | 일반 라이프사이클 메시지(예: promise 배열 설정) |
+| `warn` | 복구 가능한 문제(잘못된 파라미터 / 잘못된 로그 레벨) |
+| `error` | 실패(요청/파싱/업로드/promise 오류) |
+| `silent` | 로그 없음 |
+
+기본 레벨은 `silent`이며, debug mode를 켜기 전에는 아무것도 로그되지 않던 기존 동작을 그대로 유지합니다. `setLogLevel()`에 잘못된 값을 전달하면 무시하고 현재 레벨을 유지합니다(현재 레벨이 warn을 허용하는 경우에만 경고를 한 번 출력합니다).
+
 ### db.debug / db.log
 
 ``` js
@@ -376,8 +396,7 @@ db.debug(true);     // 1, 0도 허용; 그 외 값은 무시됩니다
 db.log('hello');    // debug mode가 켜져 있을 때만 timestamp와 함께 출력
 ```
 
-debug mode가 켜져 있으면 요청과 payload가 자동으로 로그됩니다.
-
+`db.debug()`는 deprecated 되었으며 `db.setLogLevel()` 사용을 권장합니다. `db.debug(true)`는 `debug` 레벨로 매핑되고, `db.debug(false)`는 기본 레벨로 되돌립니다. 호환성을 위해 런타임 deprecation 경고는 출력하지 않습니다. 요청과 payload는 `debug` 레벨에서 자동으로 로그됩니다.
 ## deferred 객체
 
 요청은 jQuery-style deferred를 반환합니다. jQuery deferred가 아닙니다.

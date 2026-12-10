@@ -1,6 +1,6 @@
 import { path } from './adapter-path';
-import { dbLog } from './debug';
 import { jaError, wrap } from './deferred';
+import { logAt } from './logger';
 import { buildQueryParam } from './query-string';
 import { state } from './state';
 import type { JaDeferred } from './types';
@@ -13,8 +13,8 @@ export function request(
   params: unknown,
   url?: string,
 ): JaDeferred {
-  dbLog('JsonAdapter::' + method);
-  dbLog(params);
+  logAt('debug', 'JsonAdapter::' + method);
+  logAt('debug', params);
 
   let target = url || path;
   const settings: RequestInit & { headers: Record<string, string> } = {

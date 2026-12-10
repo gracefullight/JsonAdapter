@@ -1,5 +1,5 @@
 import { uploadPath } from './adapter-path';
-import { dbLog } from './debug';
+import { logAt } from './logger';
 import type { JaUploadOptions } from './types';
 
 const html5UploadPossible = typeof FormData !== 'undefined';
@@ -25,7 +25,7 @@ export const file = {
         option.target,
       ) as HTMLInputElement | null;
       if (!input) {
-        dbLog('upload parameter error');
+        logAt('warn', 'upload parameter error');
         return;
       }
 
@@ -65,8 +65,8 @@ export const file = {
               callback(result);
             })
             .catch((error) => {
-              dbLog('file upload failed');
-              dbLog(error);
+              logAt('error', 'file upload failed');
+              logAt('error', error);
             });
         });
       } else {
@@ -123,8 +123,8 @@ export const file = {
             try {
               callback(JSON.parse(result || ''));
             } catch (error) {
-              dbLog('file upload failed');
-              dbLog(error);
+              logAt('error', 'file upload failed');
+              logAt('error', error);
             }
 
             form.parentNode?.insertBefore(target, form);
@@ -136,7 +136,7 @@ export const file = {
         });
       }
     } else {
-      dbLog('upload parameter error');
+      logAt('warn', 'upload parameter error');
     }
   },
 

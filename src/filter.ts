@@ -1,4 +1,4 @@
-import { dbLog } from './debug';
+import { logAt } from './logger';
 import { state } from './state';
 
 /**
@@ -24,7 +24,7 @@ export function filter(
     ) !== -1
   ) {
     if (!Array.isArray(val)) {
-      dbLog('value must be array');
+      logAt('warn', 'value must be array');
       return false;
     }
   }

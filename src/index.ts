@@ -20,12 +20,13 @@ import { request } from './request';
 import { state } from './state';
 import type { JaDeferred, JaParams } from './types';
 
-export { debug, log } from './debug';
+export { debug, getLogLevel, log, setLogLevel } from './debug';
 export { file } from './file';
 export { fill } from './fill';
 export { filter } from './filter';
 export { format } from './format';
 export { promise } from './promise';
+export type { LogLevel } from './logger';
 export type { JaDeferred, JaFilter, JaParams, JaUploadOptions } from './types';
 
 export function get(p: JaParams, url?: string): JaDeferred {

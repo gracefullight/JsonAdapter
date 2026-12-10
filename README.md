@@ -18,6 +18,7 @@ one wire format, and backend adapters for PHP, Classic ASP, JSP and .NET.
   - [db.file.upload](#dbfileupload)
   - [db.fill](#dbfill)
   - [db.format.innerJoin](#dbformatinnerjoin)
+  - [db.setLogLevel / db.getLogLevel](#dbsetloglevel--dbgetloglevel)
   - [db.debug / db.log](#dbdebug--dblog)
 - [Deferred objects](#deferred-objects)
 - [Wire format](#wire-format)
@@ -374,6 +375,25 @@ does not require a match in both sets.
 The returned value is an array that also carries internal string keys, so pass
 it through `Array.from` (or spread it) before treating it as a plain row array.
 
+### db.setLogLevel / db.getLogLevel
+
+``` js
+db.setLogLevel('debug'); // 'debug' | 'info' | 'warn' | 'error' | 'silent'
+db.getLogLevel();        // -> 'debug'
+```
+
+Log levels control which internal messages are emitted:
+
+| Level | What it includes |
+| --- | --- |
+| `debug` | request/response tracing (request method and payload), plus manual `db.log()` messages |
+| `info` | normal lifecycle messages (for example promise-array setup) |
+| `warn` | recoverable problems (invalid parameters / invalid log level) |
+| `error` | failures (request/parse/upload/promise errors) |
+| `silent` | no logs |
+
+The default level is `silent`, which preserves the previous behavior where nothing was logged unless debug mode was enabled. Invalid values passed to `setLogLevel()` are ignored and keep the current level (a warning is logged only when the current level allows warnings).
+
 ### db.debug / db.log
 
 ``` js
@@ -381,8 +401,7 @@ db.debug(true);     // also accepts 1 and 0; any other value is ignored
 db.log('hello');    // prints with a timestamp only while debug mode is on
 ```
 
-Requests and their payloads are logged automatically while debug mode is on.
-
+`db.debug()` is deprecated; use `db.setLogLevel()` instead. `db.debug(true)` maps to level `debug`, and `db.debug(false)` restores the default level. For compatibility it does not emit a runtime deprecation warning. Requests and their payloads are logged automatically at `debug` level.
 ## Deferred objects
 
 Requests return a jQuery-style deferred, not a jQuery deferred.
