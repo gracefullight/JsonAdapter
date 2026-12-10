@@ -34,6 +34,21 @@
   dependencies.
 * CI: an `openapi` job that lints `docs/openapi.yaml` with Redocly CLI
   (`npx @redocly/cli@2.89.0 lint docs/openapi.yaml`).
+* `ASP/`: the Classic ASP (VBScript) backend adapter for IIS
+  (`json_adapter.asp`, `upload.asp`, shared includes under `inc/`, and
+  `config.example.asp`). It follows the same contract as the PHP reference:
+  allowlisted per-host queries, bound `ADODB.Command` parameters (never
+  string-built SQL values), validated filter columns/signs with a `{filters}`
+  marker, bounded paging (including `ja_paging=false/0/""` meaning no paging),
+  a configurable auth hook gate (writes/uploads refused when not configured),
+  multipart uploads parsed via `ADODB.Stream` with extension allowlist,
+  magic-bytes MIME checks, real size/dimension limits, and server-generated
+  names. It includes a small documented VBScript JSON reader/writer
+  (`inc/ja_json.asp`) because Classic ASP has no built-in JSON support.
+  **Unverified:** Classic ASP cannot run in GitHub Actions in this repo, so
+  there is no automated runtime test; `ASP/README.md` documents IIS setup and
+  a manual checklist covering the PHP test cases.
+* CI: an `asp` job that checks `ASP/` files are valid UTF-8 without a BOM.
 
 ### Changed
 
