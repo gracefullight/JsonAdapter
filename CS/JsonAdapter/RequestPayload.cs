@@ -51,6 +51,61 @@ public static class RequestPayload
     }
 
     /// <summary>
+    /// Parses a v3 request body or the JSON-encoded params/filter values of a
+    /// v3 GET query string. Returns null when raw is empty or not a JSON
+    /// object — the engine answers 400. The tree holds Dictionary (object),
+    /// List (array), string, long, double, bool or null.
+    /// </summary>
+    public static Dictionary<string, object?>? TryParseJsonObject(string raw)
+    {
+        if (raw.Length == 0)
+        {
+            return null;
+        }
+        JsonNode? node;
+        try
+        {
+            node = JsonNode.Parse(raw);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        return node is JsonObject jsonObject ? ToDictionary(jsonObject) : null;
+    }
+
+    /// <summary>
+    /// Parses a v3 GET filter value: a JSON array of filter objects. Returns
+    /// null when raw is empty or not a JSON array — the engine answers 400.
+    /// </summary>
+    public static List<object?>? TryParseJsonArray(string raw)
+    {
+        if (raw.Length == 0)
+        {
+            return null;
+        }
+        JsonNode? node;
+        try
+        {
+            node = JsonNode.Parse(raw);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        if (node is not JsonArray array)
+        {
+            return null;
+        }
+        var list = new List<object?>(array.Count);
+        foreach (var item in array)
+        {
+            list.Add(ConvertNode(item));
+        }
+        return list;
+    }
+
+    /// <summary>
     /// Splits "ja_filter[0][column]" into ja_filter, 0, column; the empty
     /// bracket of "ja_param[]" stays a trailing empty segment for list
     /// appends.

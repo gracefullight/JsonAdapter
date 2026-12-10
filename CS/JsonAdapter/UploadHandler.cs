@@ -15,7 +15,8 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
         var ip = http.Connection.RemoteIpAddress?.ToString();
         try
         {
-            return await RunAsync(http, cancellationToken);
+            var data = await RunAsync(http, isV3: false, cancellationToken);
+            return (200, new Dictionary<string, object?> { ["code"] = 1, ["data"] = data });
         }
         catch (JaError e)
         {
@@ -30,19 +31,67 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
         }
     }
 
-    private async Task<(int, Dictionary<string, object?>)> RunAsync(HttpContext http, CancellationToken cancellationToken)
+    /// <summary>
+    /// The v3 upload (X-JA-Version: 3): the same server-side rules, but the
+    /// success body is the bare data object with 201 Created and failures are
+    /// RFC 9457 problem details per contract B.7.
+    /// </summary>
+    public async Task<JaV3Response> HandleV3Async(HttpContext http, CancellationToken cancellationToken)
+    {
+        var ip = http.Connection.RemoteIpAddress?.ToString();
+        try
+        {
+            var data = await RunAsync(http, isV3: true, cancellationToken);
+            return new JaV3Response(201, data, IsProblem: false);
+        }
+        catch (JaError e)
+        {
+            logger.Event(config, ip, "upload refused: " + e.ClientMessage, e.LogDetail);
+            var (status, code) = JaProblem.OfError(e);
+            return new JaV3Response(status, JaProblem.Body(status, code, e.LogDetail, config.Debug), IsProblem: true);
+        }
+        catch (Exception e)
+        {
+            var detail = e.GetType().Name + ": " + e.Message;
+            logger.Event(config, ip, "upload failed", detail);
+            return new JaV3Response(500, JaProblem.Body(500, "server_error", detail, config.Debug), IsProblem: true);
+        }
+    }
+
+    private async Task<Dictionary<string, object?>> RunAsync(HttpContext http, bool isV3, CancellationToken cancellationToken)
     {
         if (http.Request.Method != "POST")
         {
-            throw new JaError("method not allowed", $"upload got {http.Request.Method}", 405);
+            throw new JaError("method not allowed", $"upload got {http.Request.Method}", 405, "wrong_method");
         }
 
         // Uploads are writes: no configured auth hook, no upload.
         if (auth is null)
         {
-            throw new JaError("unauthorized", "auth hook is not configured; uploads are refused");
+            throw new JaError("unauthorized", "auth hook is not configured; uploads are refused", 200, "forbidden", 403);
         }
-        if (!await auth.AuthorizeAsync(new JsonAdapterAuthContext { Method = "POST", IsWrite = true, Http = http }, cancellationToken))
+        if (isV3)
+        {
+            // The v3 hook separates 401 from 403; a throwing hook is a refusal either way.
+            JsonAdapterAuthResult verdict;
+            try
+            {
+                verdict = await auth.AuthorizeV3Async(new JsonAdapterAuthContext { Method = "POST", IsWrite = true, Http = http, Operation = "upload" }, cancellationToken);
+            }
+            catch (Exception e)
+            {
+                throw new JaError("unauthorized", $"auth hook failed: {e.Message}", 200, "forbidden", 403);
+            }
+            if (verdict == JsonAdapterAuthResult.Unauthenticated)
+            {
+                throw new JaError("unauthorized", "auth hook reports no identity for the upload", 200, "unauthenticated", 401);
+            }
+            if (verdict == JsonAdapterAuthResult.Deny)
+            {
+                throw new JaError("unauthorized", "auth hook denied the upload", 200, "forbidden", 403);
+            }
+        }
+        else if (!await auth.AuthorizeAsync(new JsonAdapterAuthContext { Method = "POST", IsWrite = true, Http = http }, cancellationToken))
         {
             throw new JaError("unauthorized", "auth hook denied the upload");
         }
@@ -54,13 +103,13 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
         }
         catch (Exception e) when (e is not JaError)
         {
-            throw new JaError("upload refused", "file field missing");
+            throw new JaError("upload refused", "file field missing", 200, "bad_request", 400);
         }
 
         var file = form.Files["file"];
         if (file is null)
         {
-            throw new JaError("upload refused", "file field missing");
+            throw new JaError("upload refused", "file field missing", 200, "bad_request", 400);
         }
 
         var uploads = config.Uploads;
@@ -70,15 +119,15 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
         var folderName = form["folder"].ToString();
         if (string.IsNullOrEmpty(folderName))
         {
-            throw new JaError("upload refused", "folder missing");
+            throw new JaError("upload refused", "folder missing", 200, "bad_request", 400);
         }
         if (!uploads.Folders.TryGetValue(folderName, out var folder) || string.IsNullOrEmpty(folder.Dir))
         {
-            throw new JaError("upload refused", $"folder {folderName} is not configured");
+            throw new JaError("upload refused", $"folder {folderName} is not configured", 200, "bad_request", 400);
         }
         if (!Directory.Exists(folder.Dir))
         {
-            throw new JaError("upload refused", $"folder directory missing on disk: {folder.Dir}");
+            throw new JaError("upload refused", $"folder directory missing on disk: {folder.Dir}", 200, "server_error", 500);
         }
 
         // type: a configured rule group, or the configured default.
@@ -89,7 +138,7 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
         }
         if (string.IsNullOrEmpty(typeName) || !uploads.Types.TryGetValue(typeName, out var type))
         {
-            throw new JaError("upload refused", $"upload type is not configured: {(typeName ?? "NULL")}");
+            throw new JaError("upload refused", $"upload type is not configured: {(typeName ?? "NULL")}", 200, "bad_request", 400);
         }
 
         // Real size from the received file, not the client's claim.
@@ -97,14 +146,14 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
         var maxSize = type.MaxSize;
         if (maxSize > 0 && size > maxSize)
         {
-            throw new JaError("upload refused", $"file is {size} bytes, max {maxSize}");
+            throw new JaError("upload refused", $"file is {size} bytes, max {maxSize}", 200, "too_large", 413);
         }
 
         // Extension from the original name, checked against the allowed list.
         var extension = Path.GetExtension(file.FileName).TrimStart('.').ToLowerInvariant();
         if (extension.Length == 0 || !type.Extensions.Contains(extension))
         {
-            throw new JaError("upload refused", $"extension {extension} not allowed");
+            throw new JaError("upload refused", $"extension {extension} not allowed", 200, "unsupported_type", 415);
         }
 
         // Content type determined from the file itself, never from the client.
@@ -112,7 +161,7 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
         var mime = FileSignature.Detect(head);
         if (!type.MimeTypes.Contains(mime))
         {
-            throw new JaError("upload refused", $"mime type {mime} not allowed");
+            throw new JaError("upload refused", $"mime type {mime} not allowed", 200, "unsupported_type", 415);
         }
 
         // Types with dimension limits, and every image, must decode within the limits.
@@ -122,11 +171,11 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
         {
             if (!ImageDimensions.TryGetSize(head, out var width, out var height))
             {
-                throw new JaError("upload refused", "file does not decode as an image");
+                throw new JaError("upload refused", "file does not decode as an image", 200, "unsupported_type", 415);
             }
             if ((maxWidth > 0 && width > maxWidth) || (maxHeight > 0 && height > maxHeight))
             {
-                throw new JaError("upload refused", $"image is {width}x{height}, max {maxWidth}x{maxHeight}");
+                throw new JaError("upload refused", $"image is {width}x{height}, max {maxWidth}x{maxHeight}", 200, "unsupported_type", 415);
             }
         }
 
@@ -155,7 +204,7 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
             {
                 // Nothing left to clean; the refusal below is what the client sees.
             }
-            throw new JaError("server error", "storing the uploaded file failed: " + e.Message, 500);
+            throw new JaError("server error", "storing the uploaded file failed: " + e.Message, 500, "server_error");
         }
 
         var data = new Dictionary<string, object?>
@@ -170,7 +219,7 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
             data["url"] = urlBase.TrimEnd('/') + "/" + name;
         }
 
-        return (200, new Dictionary<string, object?> { ["code"] = 1, ["data"] = data });
+        return data;
     }
 
     /// <summary>

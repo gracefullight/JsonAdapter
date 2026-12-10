@@ -40,6 +40,16 @@ internal static class TestHttp
         byte[]? content,
         params (string Key, string Value)[] fields)
     {
+        return await PostUploadAsync(client, fileName, content, version: null, fields);
+    }
+
+    public static async Task<(int Status, JsonObject Body)> PostUploadAsync(
+        HttpClient client,
+        string? fileName,
+        byte[]? content,
+        string? version,
+        params (string Key, string Value)[] fields)
+    {
         using var form = new MultipartFormDataContent();
         if (content is not null && fileName is not null)
         {
@@ -53,7 +63,12 @@ internal static class TestHttp
         {
             form.Add(new StringContent(value), key);
         }
-        using var response = await client.PostAsync("/upload", form);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/upload") { Content = form };
+        if (version is not null)
+        {
+            request.Headers.Add("X-JA-Version", version);
+        }
+        using var response = await client.SendAsync(request);
         return await ReadAsync(response);
     }
 
