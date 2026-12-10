@@ -100,8 +100,10 @@ public sealed class OpenApiConformanceTest
 
     private static void AssertConformsTo(JsonNode schema, JsonObject body, string what)
     {
+        // The extracted schema is evaluated alone, so its #/ refs must be
+        // resolved first — the same resolution the PHP suite applies.
         using var instance = JsonDocument.Parse(body.ToJsonString());
-        var result = JsonSchema.FromText(schema.ToJsonString()).Evaluate(
+        var result = JsonSchema.FromText(ResolveRefs(schema).ToJsonString()).Evaluate(
             instance.RootElement, new EvaluationOptions { OutputFormat = OutputFormat.List });
         var failingNodes = result.Details is null
             ? string.Empty
