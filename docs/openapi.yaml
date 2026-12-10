@@ -204,9 +204,9 @@ paths:
           schema:
             type: string
             enum:
-              - 'true'
-              - 'false'
-              - '1'
+              - "true"
+              - "false"
+              - "1"
         - name: ja_paging[page]
           in: query
           required: false
@@ -252,7 +252,7 @@ paths:
             See the `Sign` schema for the accepted values and the operator each
             one means; any other sign is refused with `invalid filter`.
           schema:
-            $ref: '#/components/schemas/Sign'
+            $ref: "#/components/schemas/Sign"
         - name: ja_filter[i][value]
           in: query
           required: false
@@ -277,30 +277,30 @@ paths:
             is ignored, and a hint never changes the operator or the column.
           schema:
             type: string
-        - $ref: '#/components/parameters/JaCallFrom'
-        - $ref: '#/components/parameters/JaCallTime'
+        - $ref: "#/components/parameters/JaCallFrom"
+        - $ref: "#/components/parameters/JaCallTime"
       responses:
-        '200':
+        "200":
           description: |
             The rows (`code: 1`), or the refusal (`code: 0`). Refusals are HTTP
             200 on purpose: the client's success handler reads the structured
             result, and `db.promise.result` sees a falsy `code`.
           headers:
             X-Content-Type-Options:
-              $ref: '#/components/headers/XContentTypeOptions'
+              $ref: "#/components/headers/XContentTypeOptions"
             Cache-Control:
-              $ref: '#/components/headers/CacheControl'
+              $ref: "#/components/headers/CacheControl"
           content:
             application/json:
               schema:
                 oneOf:
-                  - $ref: '#/components/schemas/ReadSuccess'
-                  - $ref: '#/components/schemas/PagedReadSuccess'
-                  - $ref: '#/components/schemas/Error'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
-        '5XX':
-          $ref: '#/components/responses/ServerError'
+                  - $ref: "#/components/schemas/ReadSuccess"
+                  - $ref: "#/components/schemas/PagedReadSuccess"
+                  - $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "5XX":
+          $ref: "#/components/responses/ServerError"
     post:
       tags:
         - queries
@@ -317,34 +317,34 @@ paths:
         a query without the `{filters}` marker is refused with `invalid filter`
         rather than silently dropped.
       parameters:
-        - $ref: '#/components/parameters/JaCallFrom'
-        - $ref: '#/components/parameters/JaCallTime'
+        - $ref: "#/components/parameters/JaCallFrom"
+        - $ref: "#/components/parameters/JaCallTime"
       requestBody:
         required: true
-        description: 'The query payload as JSON, content-type application/json; charset=UTF-8.'
+        description: "The query payload as JSON, content-type application/json; charset=UTF-8."
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/QueryPayload'
+              $ref: "#/components/schemas/QueryPayload"
       responses:
-        '200':
+        "200":
           description: |
             The write result (`code: 1`), or the refusal (`code: 0`) at HTTP 200.
           headers:
             X-Content-Type-Options:
-              $ref: '#/components/headers/XContentTypeOptions'
+              $ref: "#/components/headers/XContentTypeOptions"
             Cache-Control:
-              $ref: '#/components/headers/CacheControl'
+              $ref: "#/components/headers/CacheControl"
           content:
             application/json:
               schema:
                 oneOf:
-                  - $ref: '#/components/schemas/WriteSuccess'
-                  - $ref: '#/components/schemas/Error'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
-        '5XX':
-          $ref: '#/components/responses/ServerError'
+                  - $ref: "#/components/schemas/WriteSuccess"
+                  - $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "5XX":
+          $ref: "#/components/responses/ServerError"
     put:
       tags:
         - queries
@@ -359,34 +359,34 @@ paths:
         instead of dropped: without its WHERE, a targeted UPDATE becomes a
         full-table write.
       parameters:
-        - $ref: '#/components/parameters/JaCallFrom'
-        - $ref: '#/components/parameters/JaCallTime'
+        - $ref: "#/components/parameters/JaCallFrom"
+        - $ref: "#/components/parameters/JaCallTime"
       requestBody:
         required: true
-        description: 'The query payload as JSON, content-type application/json; charset=UTF-8.'
+        description: "The query payload as JSON, content-type application/json; charset=UTF-8."
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/QueryPayload'
+              $ref: "#/components/schemas/QueryPayload"
       responses:
-        '200':
+        "200":
           description: |
             The write result (`code: 1`), or the refusal (`code: 0`) at HTTP 200.
           headers:
             X-Content-Type-Options:
-              $ref: '#/components/headers/XContentTypeOptions'
+              $ref: "#/components/headers/XContentTypeOptions"
             Cache-Control:
-              $ref: '#/components/headers/CacheControl'
+              $ref: "#/components/headers/CacheControl"
           content:
             application/json:
               schema:
                 oneOf:
-                  - $ref: '#/components/schemas/WriteSuccess'
-                  - $ref: '#/components/schemas/Error'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
-        '5XX':
-          $ref: '#/components/responses/ServerError'
+                  - $ref: "#/components/schemas/WriteSuccess"
+                  - $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "5XX":
+          $ref: "#/components/responses/ServerError"
     delete:
       tags:
         - queries
@@ -397,34 +397,34 @@ paths:
         placeholders, decide which rows are removed; `ja_param` is usually empty
         because the conditions carry the values.
       parameters:
-        - $ref: '#/components/parameters/JaCallFrom'
-        - $ref: '#/components/parameters/JaCallTime'
+        - $ref: "#/components/parameters/JaCallFrom"
+        - $ref: "#/components/parameters/JaCallTime"
       requestBody:
         required: true
-        description: 'The query payload as JSON, content-type application/json; charset=UTF-8.'
+        description: "The query payload as JSON, content-type application/json; charset=UTF-8."
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/QueryPayload'
+              $ref: "#/components/schemas/QueryPayload"
       responses:
-        '200':
+        "200":
           description: |
             The write result (`code: 1`), or the refusal (`code: 0`) at HTTP 200.
           headers:
             X-Content-Type-Options:
-              $ref: '#/components/headers/XContentTypeOptions'
+              $ref: "#/components/headers/XContentTypeOptions"
             Cache-Control:
-              $ref: '#/components/headers/CacheControl'
+              $ref: "#/components/headers/CacheControl"
           content:
             application/json:
               schema:
                 oneOf:
-                  - $ref: '#/components/schemas/WriteSuccess'
-                  - $ref: '#/components/schemas/Error'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
-        '5XX':
-          $ref: '#/components/responses/ServerError'
+                  - $ref: "#/components/schemas/WriteSuccess"
+                  - $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "5XX":
+          $ref: "#/components/responses/ServerError"
 
   /upload:
     description: |
@@ -467,8 +467,8 @@ paths:
         execution disabled, and served through the application; the `url` in the
         success envelope points at that serving path.
       parameters:
-        - $ref: '#/components/parameters/JaCallFrom'
-        - $ref: '#/components/parameters/JaCallTime'
+        - $ref: "#/components/parameters/JaCallFrom"
+        - $ref: "#/components/parameters/JaCallTime"
       requestBody:
         required: true
         content:
@@ -514,24 +514,24 @@ paths:
                     Client-claimed maximum height. The adapter MUST ignore it for
                     the same reason as `width`.
       responses:
-        '200':
+        "200":
           description: |
             The stored file (`code: 1`), or the refusal (`code: 0`) at HTTP 200.
           headers:
             X-Content-Type-Options:
-              $ref: '#/components/headers/XContentTypeOptions'
+              $ref: "#/components/headers/XContentTypeOptions"
             Cache-Control:
-              $ref: '#/components/headers/CacheControl'
+              $ref: "#/components/headers/CacheControl"
           content:
             application/json:
               schema:
                 oneOf:
-                  - $ref: '#/components/schemas/UploadSuccess'
-                  - $ref: '#/components/schemas/Error'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
-        '5XX':
-          $ref: '#/components/responses/ServerError'
+                  - $ref: "#/components/schemas/UploadSuccess"
+                  - $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "5XX":
+          $ref: "#/components/responses/ServerError"
 
 components:
   parameters:
@@ -577,13 +577,13 @@ components:
         message `method not allowed`.
       headers:
         X-Content-Type-Options:
-          $ref: '#/components/headers/XContentTypeOptions'
+          $ref: "#/components/headers/XContentTypeOptions"
         Cache-Control:
-          $ref: '#/components/headers/CacheControl'
+          $ref: "#/components/headers/CacheControl"
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: "#/components/schemas/Error"
     ServerError:
       description: |
         An unhandled failure: a missing or broken configuration, a failed
@@ -592,17 +592,17 @@ components:
         with `detail` only while debug mode is on.
       headers:
         X-Content-Type-Options:
-          $ref: '#/components/headers/XContentTypeOptions'
+          $ref: "#/components/headers/XContentTypeOptions"
         Cache-Control:
-          $ref: '#/components/headers/CacheControl'
+          $ref: "#/components/headers/CacheControl"
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: "#/components/schemas/Error"
 
   schemas:
     ReadSuccess:
-      description: 'A successful read: the rows the query returned, unpaged.'
+      description: "A successful read: the rows the query returned, unpaged."
       type: object
       required:
         - code
@@ -618,10 +618,10 @@ components:
           type: array
           description: The rows, in the order the database returned them.
           items:
-            $ref: '#/components/schemas/Row'
+            $ref: "#/components/schemas/Row"
 
     PagedReadSuccess:
-      description: 'A successful read with paging requested: the rows of the requested page plus the page envelope.'
+      description: "A successful read with paging requested: the rows of the requested page plus the page envelope."
       type: object
       required:
         - code
@@ -638,9 +638,9 @@ components:
           type: array
           description: The rows of the requested page.
           items:
-            $ref: '#/components/schemas/Row'
+            $ref: "#/components/schemas/Row"
         page:
-          $ref: '#/components/schemas/PageInfo'
+          $ref: "#/components/schemas/PageInfo"
 
     PageInfo:
       description: |
@@ -670,7 +670,7 @@ components:
         total_pages:
           type: integer
           minimum: 0
-          description: '`total / size`, rounded up.'
+          description: "`total / size`, rounded up."
 
     WriteSuccess:
       description: A successful write.
@@ -832,7 +832,7 @@ components:
           pattern: ^[A-Za-z_][A-Za-z0-9_.]*$
           description: Column name from the query's allowed column list.
         sign:
-          $ref: '#/components/schemas/Sign'
+          $ref: "#/components/schemas/Sign"
         value:
           description: |
             The comparison value: a scalar for `eq`, `ne`, `lt`, `le`, `gt`, `ge`
@@ -843,14 +843,14 @@ components:
             - type: string
             - type: number
             - type: boolean
-            - type: 'null'
+            - type: "null"
             - type: array
               items:
                 oneOf:
                   - type: string
                   - type: number
                   - type: boolean
-                  - type: 'null'
+                  - type: "null"
         format:
           type: string
           description: Advisory formatting hint such as `DATE`; the empty string when the client has none.
@@ -901,7 +901,7 @@ components:
               - type: string
               - type: number
               - type: boolean
-              - type: 'null'
+              - type: "null"
               - type: object
                 description: A flat object; its values bind in key order.
                 additionalProperties:
@@ -909,7 +909,7 @@ components:
                     - type: string
                     - type: number
                     - type: boolean
-                    - type: 'null'
+                    - type: "null"
         ja_decode:
           type: boolean
           description: Reserved; the reference adapter ignores it.
@@ -920,4 +920,4 @@ components:
             insert, and a filter sent to a query without the `{filters}` marker
             is refused with `invalid filter`.
           items:
-            $ref: '#/components/schemas/Filter'
+            $ref: "#/components/schemas/Filter"
