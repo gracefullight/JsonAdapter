@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -516,11 +515,18 @@ public final class V3Engine {
     // --- request parsing helpers --------------------------------------------
 
     private JsonNode readJsonBody(HttpServletRequest request) {
-        try (InputStream in = request.getInputStream()) {
-            byte[] bytes = in == null ? new byte[0] : in.readAllBytes();
-            if (bytes.length == 0) {
-                throw problem(400, "bad_request", "Bad request", "request body is empty");
-            }
+        byte[] bytes;
+        try {
+            bytes = HttpSupport.readBody(request, HttpSupport.MAX_BODY_BYTES);
+        } catch (JaException e) {
+            throw problem(400, "bad_request", "Bad request", e.getLogDetail());
+        } catch (IOException e) {
+            throw problem(400, "bad_request", "Bad request", "could not read the request body");
+        }
+        if (bytes.length == 0) {
+            throw problem(400, "bad_request", "Bad request", "request body is empty");
+        }
+        try {
             return MAPPER.readTree(bytes);
         } catch (IOException e) {
             throw problem(400, "bad_request", "Bad request", "request body is not valid JSON");

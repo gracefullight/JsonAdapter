@@ -626,4 +626,18 @@ public class V3ServletTest {
         assertTrue(write.isV3Write());
         assertEquals(List.of("name", "age"), write.params);
     }
+
+    @Test
+    void oversizedWriteBodyIsA400ProblemNotAHeapFill() throws Exception {
+        // The v3 write body is capped: a body over the limit is refused with
+        // bad_request before Jackson parses anything.
+        byte[] huge = new byte[(int) HttpSupport.MAX_BODY_BYTES + 1];
+        java.util.Arrays.fill(huge, (byte) ' ');
+        FakeServletSupport.FakeResponse resp = invokeRaw("POST", null,
+                new String(huge, java.nio.charset.StandardCharsets.UTF_8), Map.of("X-JA-Version", "3"));
+        assertEquals(400, resp.getStatus());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertEquals(400, body.get("status").asInt());
+        assertEquals("bad_request", body.get("code").asText());
+    }
 }

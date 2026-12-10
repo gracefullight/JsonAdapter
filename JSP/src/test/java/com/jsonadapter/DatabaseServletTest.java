@@ -230,4 +230,34 @@ public class DatabaseServletTest {
         assertEquals(0, body.get("code").asInt());
         assertEquals("query type not allowed", body.get("message").asText());
     }
+
+    @Test
+    void oversizedJsonBodyIsRefusedInsteadOfBeingReadFully() throws Exception {
+        // A body larger than the adapter cap is refused without being read
+        // into the heap (the write never reaches the database).
+        byte[] huge = new byte[(int) HttpSupport.MAX_BODY_BYTES + 1];
+        java.util.Arrays.fill(huge, (byte) ' ');
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, new String(huge, java.nio.charset.StandardCharsets.UTF_8));
+        req.contentType("application/json; charset=UTF-8");
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        servlet.service(req, resp);
+        assertEquals(200, resp.getStatus());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertEquals(0, body.get("code").asInt());
+        assertEquals("bad request", body.get("message").asText());
+    }
+
+    @Test
+    void invalidJsonBodyIsAHandledRefusalNotAServerError() throws Exception {
+        // Parity with the PHP reference: a malformed write body answers the
+        // handled-refusal shape, not HTTP 500 "server error".
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, "{not json");
+        req.contentType("application/json; charset=UTF-8");
+        servlet.service(req, resp);
+        assertEquals(200, resp.getStatus());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertEquals(0, body.get("code").asInt());
+        assertEquals("bad request", body.get("message").asText());
+    }
 }
