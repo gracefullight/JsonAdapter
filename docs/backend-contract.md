@@ -8,6 +8,11 @@ reference implementation lives in [`PHP/`](../PHP/README.md).
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
+The same contract is available as an OpenAPI 3.1 document:
+[openapi.yaml](openapi.yaml). It is one description for all four adapters, each
+of which must conform to it — the PHP adapter proves that its responses match
+the document in `PHP/tests/OpenApiConformanceTest.php`.
+
 ## 1. Endpoints and deployment
 
 An adapter serves two endpoints next to the built JsonAdapter script:
@@ -33,8 +38,7 @@ how it is transported and which operations are allowed (section 3.5):
 | `ja_type` | `getDBFunc` (read), `getDBCust` (custom read), `setDBFunc` (write) |
 | `ja_name` | query name; the adapter looks this up in its server-side allowlist |
 | `ja_param` | positional parameter values, one element per SQL placeholder |
-| `ja_paging` | paging requested (only on reads); the adapter decides the paging shape |
-| `ja_page`, `ja_size` | optional paging inputs (only on reads); adapters that accept them MUST bound them (section 3.6) |
+| `ja_paging` | the paging request (only on reads): `true`, `"true"` or `1` for page 1 at the adapter's default size, or `{ "page": 2, "size": 20 }` — GET serializes that object as `ja_paging[page]=2&ja_paging[size]=20`. The adapter MUST bound both values (section 3.6) |
 | `ja_decode` | reserved; the reference adapter ignores it |
 | `ja_filter` | zero or more dynamic conditions (section 2.3); never on plain inserts |
 
@@ -186,12 +190,32 @@ never run a read query.
 
 ### 3.6 Paging
 
-Paging is a read-only concern. When paging is requested, the adapter MUST
-apply a maximum page size and MUST bound the page number. The reference
-adapter reads `ja_page` (default 1) and `ja_size` (default `paging.default_size`),
-caps `ja_size` at `paging.max_size`, caps the page at 10000, and answers with
-the paging envelope below. Total row count is taken from
-`SELECT COUNT(*)` over the same filtered statement.
+The adapter first decides whether `ja_paging` requests paging. On GET every
+scalar is a query-string string, so the client's `paging: false` arrives as
+the literal string `"false"` and MUST be treated as paging off: a non-empty
+string is not automatically truthy. The decision rule is:
+
+| `ja_paging` value | Paging requested? |
+| --- | --- |
+| an object/array: `{ "page": 2, "size": 20 }`, or GET `ja_paging[page]=2&ja_paging[size]=20` | yes |
+| boolean `true` | yes |
+| boolean `false` | no |
+| string `"true"` or `"1"` (case-insensitive) | yes |
+| string `"false"`, `"0"` or `""` (case-insensitive) | no |
+| `null`, or the field absent | no |
+
+The reference adapter implements this decision in `ja_paging_requested()` in
+`PHP/src/database.php`.
+
+Paging is a read-only concern and everything the client sends lives in
+`ja_paging`: `true`, `"true"` or `1` means page 1 at the adapter's default
+page size, and an object carries the requested inputs as `page` and `size`
+(serialized `ja_paging[page]=2&ja_paging[size]=20` on GET). When paging is
+requested, the adapter MUST apply a maximum page size and MUST bound the page
+number. The reference adapter defaults missing or invalid fields to page 1
+and `paging.default_size`, caps `size` at `paging.max_size`, caps the page at
+10000, and answers with the paging envelope below. Total row count is taken
+from `SELECT COUNT(*)` over the same filtered statement.
 
 ### 3.7 Authentication, CSRF and uploads
 
@@ -201,12 +225,21 @@ the paging envelope below. Total row count is taken from
   `array{method: string, is_write: bool, server: array, headers: array}` and
   expects `true` to allow the request.
 * The adapter MUST refuse every write — `setDBFunc` on POST/PUT/DELETE, and
-  every upload — while the hook is not configured.
-* When the hook is configured it is called for every query request and every
-  upload; a `false` return refuses the request.
-* CSRF guidance for the hook: enforce same-origin on writes by checking the
-  `Origin`/`Referer` headers against the site origin, or require a per-session
-  token header the site's pages send. A custom header cannot be attached
+  every upload — while the hook is not configured. Reads, however, run
+  without the auth hook: while no hook is configured, anyone who can reach
+  the endpoint can run every allowlisted read query anonymously. A site that
+  must not expose a query to anonymous users MUST configure the hook.
+* When the hook is configured it is called for every query request — reads
+  included — and every upload; a `false` return refuses the request.
+* CSRF guidance for the hook: enforce same-origin on writes by comparing the
+  exact origin against a configured allowlist. Take the `Origin` header, or
+  else the scheme + host + port parsed from `Referer` with `parse_url`, and
+  require strict equality with one of the allowed origins
+  (`in_array($origin, $allowedOrigins, true)`); refuse the write when neither
+  header is present. Prefix and substring checks MUST NOT be used:
+  `str_starts_with($origin, 'https://your-site.example')` is bypassed by
+  `https://your-site.example.evil.com`. Alternatively require a per-session
+  token header the site's pages send — a custom header cannot be attached
   cross-origin without a CORS preflight, which makes its presence itself
   evidence of same-origin or CORS-approved code. `x-ja-callfrom` is
   client-controlled and MUST NOT be trusted alone.

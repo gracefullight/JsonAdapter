@@ -34,3 +34,11 @@ jobs:
       - name: Run PHPUnit
         working-directory: PHP
         run: vendor/bin/phpunit
+
+  openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - name: Lint the OpenAPI description
+        run: npx --yes @redocly/cli@2.89.0 lint docs/openapi.yaml

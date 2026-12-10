@@ -123,7 +123,7 @@ function ja_run_query_request(array $config, string $method, array $payload): ar
         return [200, ['code' => 1, 'data' => $data]];
     }
 
-    if ($method !== 'GET' || empty($payload['ja_paging'])) {
+    if ($method !== 'GET' || !ja_paging_requested($payload['ja_paging'] ?? null)) {
         $statement = ja_prepare($pdo, str_replace('{filters}', $fragment, $sql), $bindings);
         $statement->execute($bindings);
         return [200, ['code' => 1, 'data' => $statement->fetchAll(PDO::FETCH_ASSOC)]];
@@ -349,17 +349,59 @@ function ja_prepare(PDO $pdo, string $sql, array $bindings): PDOStatement
 }
 
 /**
- * Bounded paging: ja_page/ja_size (optional inputs, GET only) are capped by
- * configuration, the total comes from COUNT(*) over the same filtered
- * statement, and the page adds LIMIT/OFFSET bindings after the rest.
+ * Decides whether ja_paging requests paged results. On GET every scalar is
+ * a query-string string: the client serializes paging: false as
+ * ja_paging=false, so the literal string "false" must not be treated as
+ * truthy. An array/object is the {page,size} request (ja_paging[page]/
+ * ja_paging[size] on GET); real booleans pass through; "true"/"1" enable
+ * paging while "false", "0", "" and null disable it. String comparison is
+ * case-insensitive.
+ */
+function ja_paging_requested(mixed $value): bool
+{
+    if (is_array($value) || is_object($value)) {
+        return true;
+    }
+    if (is_bool($value)) {
+        return $value;
+    }
+    if ($value === null) {
+        return false;
+    }
+    if (is_string($value)) {
+        $normalized = strtolower($value);
+        return $normalized === 'true' || $normalized === '1';
+    }
+    return (bool) $value;
+}
+
+/**
+ * Bounded paging. Everything the client sends lives inside ja_paging: an
+ * object (the GET query-string shape ja_paging[page]/ja_paging[size], or the
+ * JSON body shape {"page":..,"size":..}) carries the requested page and
+ * size, while true/"true"/1 means page 1 at the default size. Unknown or
+ * invalid fields fall back to the defaults; the size is capped at
+ * paging.max_size and the page at JA_MAX_PAGE. The total comes from COUNT(*)
+ * over the same filtered statement, and the page adds LIMIT/OFFSET bindings
+ * after the rest.
  */
 function ja_run_paged(PDO $pdo, array $config, array $payload, string $sql, string $fragment, array $bindings): array
 {
     $paging = is_array($config['paging'] ?? null) ? $config['paging'] : [];
     $defaultSize = max(1, (int) ($paging['default_size'] ?? 20));
     $maxSize = max(1, (int) ($paging['max_size'] ?? 100));
-    $size = max(1, min(ja_int_param($payload['ja_size'] ?? null, $defaultSize), $maxSize));
-    $page = max(1, min(ja_int_param($payload['ja_page'] ?? null, 1), JA_MAX_PAGE));
+
+    $requested = $payload['ja_paging'] ?? null;
+    if (is_array($requested)) {
+        $size = ja_int_param($requested['size'] ?? null, $defaultSize);
+        $page = ja_int_param($requested['page'] ?? null, 1);
+    } else {
+        $size = $defaultSize;
+        $page = 1;
+    }
+
+    $size = max(1, min($size, $maxSize));
+    $page = max(1, min($page, JA_MAX_PAGE));
     $offset = ($page - 1) * $size;
 
     $withFilters = str_replace('{filters}', $fragment, $sql);

@@ -150,7 +150,7 @@ db.get({
 | `host` | `ja_host` | backend host id (멀티 DB) |
 | `name` | `ja_name` | 어댑터에 선언한 쿼리명 |
 | `param` | `ja_param[]` | positional 파라미터 |
-| `paging` | `ja_paging` | 지정했을 때만 전송되며 paging 응답 모양은 어댑터가 결정 |
+| `paging` | `ja_paging` | 지정했을 때만 전송: `true`면 1페이지 + 어댑터 기본 size, `{ page: 2, size: 20 }`으로 페이지와 크기를 직접 지정 |
 | `decode` | `ja_decode` | boolean일 때만 전송 |
 | `type: 'custom'` | `ja_type=getDBCust` | `getDBFunc` 대신 custom 쿼리 분기 사용 |
 
@@ -432,7 +432,7 @@ ja_type=getDBFunc           # type: 'custom'이면 getDBCust
 ja_name=getUser
 ja_param[]=1
 ja_param[]=2
-ja_paging=true              # 지정했을 때만
+ja_paging=true              # 지정했을 때만, 객체 형태는 ja_paging[page]=2&ja_paging[size]=20으로 전송
 ja_decode=true              # boolean일 때만
 ja_filter[0][column]=age
 ja_filter[0][sign]=gt
@@ -479,9 +479,10 @@ ja_filter[0][format]=
 
 PHP 어댑터는 이 저장소에 포함되어 있습니다. 요청 규격과 모든 어댑터가 따르는
 보안 규칙은 [docs/backend-contract.md](docs/backend-contract.md)에서, PHP 어댑터
-설치는 [PHP/README.md](PHP/README.md)에서 확인하세요. .NET(`CS/`), JSP,
-Classic ASP 어댑터는 준비 중입니다. 이 저장소가 버전 관리하는 것은 클라이언트,
-요청 규격, PHP 어댑터입니다.
+설치는 [PHP/README.md](PHP/README.md)에서 확인하세요. 같은 API는
+[docs/openapi.yaml](docs/openapi.yaml)에 OpenAPI 3.1 문서로 정리되어 있고,
+.NET(`CS/`), JSP, Classic ASP 어댑터를 포함한 모든 어댑터는 이 문서를 따라야
+합니다. 이 저장소가 버전 관리하는 것은 클라이언트, 요청 규격, PHP 어댑터입니다.
 
 ## 브라우저 지원
 
@@ -505,6 +506,7 @@ Classic ASP 어댑터는 준비 중입니다. 이 저장소가 버전 관리하�
 | `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, 테스트) |
 | `ASP/`, `JSP/`, `CS/` | 준비 중인 backend adapter placeholder 폴더 |
 | `docs/backend-contract.md` | 어댑터가 구현하는 요청 규격과 보안 규칙 |
+| `docs/openapi.yaml` | 백엔드 어댑터 API의 OpenAPI 3.1 문서, 모든 어댑터가 공유 |
 | `CHANGELOG.md` | 릴리스 노트 |
 
 npm 패키지에는 `dist/`, `types/`, legacy `json_adapter.js`, `README.md`,

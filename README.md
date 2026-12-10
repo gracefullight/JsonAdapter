@@ -150,7 +150,7 @@ db.get({
 | `host` | `ja_host` | backend host id (multi-database setups) |
 | `name` | `ja_name` | query name declared in the adapter |
 | `param` | `ja_param[]` | positional query parameters |
-| `paging` | `ja_paging` | only sent when set; the adapter decides the paging shape |
+| `paging` | `ja_paging` | only sent when set: `true` for page 1 at the adapter's default size, or `{ page: 2, size: 20 }` to request them explicitly |
 | `decode` | `ja_decode` | only sent when it is a boolean |
 | `type: 'custom'` | `ja_type=getDBCust` | selects the custom-query branch instead of `getDBFunc` |
 
@@ -437,7 +437,7 @@ ja_type=getDBFunc           # getDBCust when type: 'custom'
 ja_name=getUser
 ja_param[]=1
 ja_param[]=2
-ja_paging=true              # only when set
+ja_paging=true              # only when set; the object shape serializes as ja_paging[page]=2&ja_paging[size]=20
 ja_decode=true              # only when it is a boolean
 ja_filter[0][column]=age
 ja_filter[0][sign]=gt
@@ -485,8 +485,10 @@ Support level carried over from 1.x:
 The PHP adapter ships in this repository: read
 [docs/backend-contract.md](docs/backend-contract.md) for the wire format and
 the security contract every adapter follows, and [PHP/README.md](PHP/README.md)
-to set the PHP one up. The .NET (`CS/`), JSP and Classic ASP adapters are
-coming. The client and its wire format remain the versioned contract here.
+to set the PHP one up. The same API is described as an OpenAPI 3.1 document in
+[docs/openapi.yaml](docs/openapi.yaml), and every adapter — the PHP one and the
+.NET (`CS/`), JSP and Classic ASP ones — must conform to it. The client and its
+wire format remain the versioned contract here.
 
 ## Browser support
 
@@ -510,6 +512,7 @@ only needed to work on this repository (see [Development](#development)).
 | `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, tests) |
 | `ASP/`, `JSP/`, `CS/` | placeholder folders for the coming backend adapters |
 | `docs/backend-contract.md` | the wire-format and security contract the adapters implement |
+| `docs/openapi.yaml` | the OpenAPI 3.1 description of the backend adapter API, shared by every adapter |
 | `CHANGELOG.md` | release notes |
 
 The npm package ships `dist/`, `types/`, the legacy `json_adapter.js`,

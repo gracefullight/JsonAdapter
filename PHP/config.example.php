@@ -24,7 +24,9 @@ return [
     // Authentication hook the integrating site implements. It receives
     // array{method: string, is_write: bool, server: array, headers: array}
     // and returns true to allow the request. While this is null the adapter
-    // refuses every write and every upload; reads still run.
+    // refuses every write and every upload; reads still run, unauthenticated
+    // — configure the hook when a query must not be exposed to anonymous
+    // users. When set, the hook also guards reads.
     'auth' => [
         'hook' => null,
         // 'hook' => function (array $context): bool {
@@ -35,10 +37,20 @@ return [
         //     if (!$context['is_write']) {
         //         return true;
         //     }
-        //     $origin = $context['headers']['Origin']
-        //         ?? $context['headers']['Referer']
-        //         ?? '';
-        //     return str_starts_with($origin, 'https://your-site.example');
+        //     // Same-origin check for writes: compare the exact origin
+        //     // (scheme + host + port), never a prefix — a prefix check
+        //     // would let https://your-site.example.evil.com through.
+        //     $allowedOrigins = ['https://your-site.example'];
+        //     $origin = $context['headers']['Origin'] ?? '';
+        //     if ($origin === '' && isset($context['headers']['Referer'])) {
+        //         $parts = parse_url($context['headers']['Referer']);
+        //         $origin = isset($parts['scheme'], $parts['host'])
+        //             ? $parts['scheme'] . '://' . $parts['host']
+        //               . (isset($parts['port']) ? ':' . $parts['port'] : '')
+        //             : '';
+        //     }
+        //     // No Origin and no Referer: refuse the write.
+        //     return $origin !== '' && in_array($origin, $allowedOrigins, true);
         // },
     ],
 
