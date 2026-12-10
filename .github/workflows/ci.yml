@@ -43,6 +43,34 @@ jobs:
       - name: Lint the OpenAPI description
         run: npx --yes @redocly/cli@2.89.0 lint docs/openapi.yaml
 
+  asp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check ASP files are UTF-8 without BOM
+        run: |
+          python3 - <<'PY'
+          import os, sys
+
+          root = 'ASP'
+          bad = []
+          for base, _, files in os.walk(root):
+              for name in files:
+                  path = os.path.join(base, name)
+                  data = open(path, 'rb').read()
+                  if data.startswith(b'\xef\xbb\xbf'):
+                      bad.append(path + ': has UTF-8 BOM')
+                      continue
+                  try:
+                      data.decode('utf-8')
+                  except UnicodeDecodeError as e:
+                      bad.append(path + ': not valid UTF-8: ' + str(e))
+          if bad:
+              print('\n'.join(bad))
+              sys.exit(1)
+          print('ASP files are UTF-8 without BOM')
+          PY
+
   java:
     runs-on: ubuntu-latest
     steps:
