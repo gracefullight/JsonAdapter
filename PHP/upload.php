@@ -6,6 +6,8 @@ declare(strict_types=1);
  * JsonAdapter upload endpoint. Deploy next to the built JsonAdapter script,
  * with a config.php beside it (copy config.example.php). The contract it
  * implements is docs/backend-contract.md in the repository root.
+ *
+ * A request without X-JA-Version is v2; X-JA-Version: 3 selects v3.
  */
 
 require_once __DIR__ . '/src/http.php';
@@ -13,6 +15,13 @@ require_once __DIR__ . '/src/upload_handler.php';
 
 ja_run_endpoint(static function (array $config): array {
     $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+    $version = ja_protocol_version(ja_request_headers());
+    if ($version === 'v3') {
+        if ($method !== 'POST') {
+            throw new JaV3Problem('Wrong method', 405, 'wrong_method', "upload.php got $method");
+        }
+        return ja_handle_upload_v3($config, $_FILES, $_POST);
+    }
     if ($method !== 'POST') {
         throw new JaError('method not allowed', "upload.php got $method", 405);
     }

@@ -21,24 +21,28 @@ return [
     // Host used when a request carries no ja_host (1.x pages never sent it).
     'default_host' => 'main',
 
-    // Authentication hook the integrating site implements. It receives
+    // Authentication hook the integrating site implements. v2 receives
     // array{method: string, is_write: bool, server: array, headers: array}
-    // and returns true to allow the request. While this is null the adapter
-    // refuses every write and every upload; reads still run, unauthenticated
+    // and allows the request on true. v3 receives the same context plus
+    // operation ('read'|'write'|'upload') and name, and returns one of
+    // three values: true (allow), false (deny -> 403) or null
+    // (unauthenticated -> 401). While this is null the adapter refuses every
+    // write and every upload (v2 and v3); reads still run, unauthenticated
     // — configure the hook when a query must not be exposed to anonymous
     // users. When set, the hook also guards reads.
     'auth' => [
         'hook' => null,
-        // 'hook' => function (array $context): bool {
+        // 'hook' => function (array $context): ?bool {
         //     session_start();
         //     if (empty($_SESSION['user'])) {
-        //         return false;
+        //         // v3 maps null to 401; v2 refuses anything but true.
+        //         return null;
         //     }
-        //     if (!$context['is_write']) {
+        //     if (($context['operation'] ?? ($context['is_write'] ? 'write' : 'read')) === 'read') {
         //         return true;
         //     }
-        //     // Same-origin check for writes: compare the exact origin
-        //     // (scheme + host + port), never a prefix — a prefix check
+        //     // Same-origin check for writes and uploads: compare the exact
+        //     // origin (scheme + host + port), never a prefix — a prefix check
         //     // would let https://your-site.example.evil.com through.
         //     $allowedOrigins = ['https://your-site.example'];
         //     $origin = $context['headers']['Origin'] ?? '';
@@ -107,6 +111,48 @@ return [
                     'sql' => 'SELECT name, age FROM users WHERE age > ?',
                     'custom' => true,
                 ],
+            ],
+        ],
+    ],
+
+    // Protocol v3 (X-JA-Version: 3). The client sends only a query `name`
+    // and `params`; the definition below decides kind, connection, SQL,
+    // allowed parameter names and allowed filter columns. SQL uses named
+    // placeholders (:name); every value is bound, never concatenated.
+    // Reads are GET (params/filter/page/size in the query string); writes
+    // are POST with a JSON body {name, params}. See ../docs/backend-contract.md
+    // Part B.
+    'v3' => [
+        'queries' => [
+            // read with named params and filters. contains the {filters}
+            // marker exactly once (after WHERE) when it accepts filters;
+            // filters sent to a query without it are refused.
+            'getUser' => [
+                'kind' => 'read',
+                'connection' => 'main',
+                'sql' => 'SELECT id, name, age FROM users WHERE id = :id',
+                'params' => ['id'],
+            ],
+            'listUsers' => [
+                'kind' => 'read',
+                'connection' => 'main',
+                'sql' => 'SELECT id, name, age, created_at FROM users WHERE {filters} ORDER BY id',
+                'params' => [],
+                'filters' => ['id', 'name', 'age', 'created_at'],
+            ],
+            // write: the WHERE clause (if any) belongs to the definition;
+            // clients cannot send filters.
+            'updateUser' => [
+                'kind' => 'write',
+                'connection' => 'main',
+                'sql' => 'UPDATE users SET name = :name WHERE id = :id',
+                'params' => ['name', 'id'],
+            ],
+            'createUser' => [
+                'kind' => 'write',
+                'connection' => 'main',
+                'sql' => 'INSERT INTO users (name, age) VALUES (:name, :age)',
+                'params' => ['name', 'age'],
             ],
         ],
     ],

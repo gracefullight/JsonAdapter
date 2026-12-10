@@ -31,6 +31,59 @@ function ja_handle_upload(array $config, array $files, array $post, bool $realUp
     }
 }
 
+/**
+ * v3 upload entry point: the same server-side policy and stored result, but
+ * the three-value auth result, HTTP 201 on success and RFC 9457 errors.
+ *
+ * @return array{0: int, 1: array, 2?: string}
+ */
+function ja_handle_upload_v3(array $config, array $files, array $post, bool $realUpload = true): array
+{
+    try {
+        ja_v3_authorize($config, 'upload', null);
+        return [201, ja_store_upload($config, $files, $post, $realUpload)];
+    } catch (JaV3Problem $e) {
+        ja_log($config, 'v3 upload refused: ' . $e->errorCode, $e->getMessage());
+        return [$e->status, ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage()), 'application/problem+json; charset=utf-8'];
+    } catch (JaError $e) {
+        ja_log($config, 'v3 upload refused: ' . $e->clientMessage, $e->logDetail);
+        [$status, $code, $title] = ja_v3_upload_error($e);
+        return [$status, ja_v3_error_body($config, $title, $status, $code, $e->logDetail), 'application/problem+json; charset=utf-8'];
+    } catch (Throwable $e) {
+        $detail = get_class($e) . ': ' . $e->getMessage();
+        ja_log($config, 'v3 upload failed', $detail);
+        $body = ja_v3_error_body($config, 'Server error', 500, 'server_error', $detail);
+        return [500, $body, 'application/problem+json; charset=utf-8'];
+    }
+}
+
+/**
+ * Maps the shared upload policy's refusals onto the v3 error table: an
+ * oversize file is 413 too_large, a disallowed type/extension/MIME or a
+ * file that fails sniffing is 415 unsupported_type, anything else is 400.
+ *
+ * @return array{0: int, 1: string, 2: string}
+ */
+function ja_v3_upload_error(JaError $e): array
+{
+    if ($e->status >= 500) {
+        return [500, 'server_error', 'Server error'];
+    }
+    $detail = $e->logDetail;
+    if (str_contains($detail, 'bytes, max')) {
+        return [413, 'too_large', 'Upload too large'];
+    }
+    if (
+        str_contains($detail, 'extension')
+        || str_contains($detail, 'mime type')
+        || str_contains($detail, 'decode as an image')
+        || str_contains($detail, 'upload type is not configured')
+    ) {
+        return [415, 'unsupported_type', 'Unsupported upload type'];
+    }
+    return [400, 'bad_request', 'Bad request'];
+}
+
 function ja_run_upload(array $config, array $files, array $post, bool $realUpload): array
 {
     // Uploads are writes: no configured auth hook, no upload.
@@ -41,6 +94,16 @@ function ja_run_upload(array $config, array $files, array $post, bool $realUploa
         throw new JaError('unauthorized', 'auth hook denied the upload');
     }
 
+    return [200, ['code' => 1, 'data' => ja_store_upload($config, $files, $post, $realUpload)]];
+}
+
+/**
+ * Validates and stores one upload: folder map, type rules, real size,
+ * content-detected MIME type, dimensions, server-generated name. Returns
+ * the v3 success body; refusals are JaError with the v2 wording.
+ */
+function ja_store_upload(array $config, array $files, array $post, bool $realUpload): array
+{
     $file = $files['file'] ?? null;
     if (!is_array($file) || !is_string($file['tmp_name'] ?? null)) {
         throw new JaError('upload refused', 'file field missing');
@@ -144,5 +207,5 @@ function ja_run_upload(array $config, array $files, array $post, bool $realUploa
         $data['url'] = rtrim($urlBase, '/') . '/' . $name;
     }
 
-    return [200, ['code' => 1, 'data' => $data]];
+    return $data;
 }

@@ -1,0 +1,642 @@
+<?php
+
+declare(strict_types=1);
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Covers protocol v3 (docs/backend-contract.md Part B) against SQLite:
+ * version selection, named queries and parameters, filters, strict paging,
+ * method/kind checks, the three-value auth hook, problem details and uploads.
+ * v2 behaviour stays covered by AdapterTest.
+ */
+final class V3Test extends TestCase
+{
+    private string $dbFile;
+
+    private string $uploadDir;
+
+    /** @var list<string> */
+    private array $tempFiles = [];
+
+    protected function setUp(): void
+    {
+        $this->dbFile = (string) tempnam(sys_get_temp_dir(), 'ja_v3_db_');
+        $pdo = new PDO('sqlite:' . $this->dbFile);
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $pdo->exec('CREATE TABLE users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            age INTEGER,
+            status TEXT,
+            created_at TEXT
+        )');
+        $insert = $pdo->prepare('INSERT INTO users (name, age, status, created_at) VALUES (?, ?, ?, ?)');
+        $insert->execute(['alice', 30, 'active', '2026-01-01']);
+        $insert->execute(['bob', 40, 'active', '2026-02-01']);
+        $insert->execute(['carol', 20, 'inactive', '2026-03-01']);
+        $insert->execute(['dave', 50, 'active', '2026-04-01']);
+
+        $this->uploadDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'ja_v3_up_' . bin2hex(random_bytes(4));
+        mkdir($this->uploadDir, 0777, true);
+    }
+
+    protected function tearDown(): void
+    {
+        if (is_file($this->dbFile)) {
+            @unlink($this->dbFile);
+        }
+        foreach ($this->tempFiles as $file) {
+            if (is_file($file)) {
+                @unlink($file);
+            }
+        }
+        foreach (glob($this->uploadDir . '/*') ?: [] as $stored) {
+            @unlink($stored);
+        }
+        @rmdir($this->uploadDir);
+    }
+
+    private function config(array $overrides = []): array
+    {
+        $config = [
+            'debug' => false,
+            'log' => null,
+            'auth' => ['hook' => null],
+            'paging' => ['default_size' => 2, 'max_size' => 3],
+            'hosts' => [
+                'main' => [
+                    'dsn' => 'sqlite:' . $this->dbFile,
+                ],
+            ],
+            'v3' => [
+                'queries' => [
+                    'getUser' => [
+                        'kind' => 'read',
+                        'connection' => 'main',
+                        'sql' => 'SELECT id, name, age, status FROM users WHERE id = :id',
+                        'params' => ['id'],
+                    ],
+                    'listUsers' => [
+                        'kind' => 'read',
+                        'connection' => 'main',
+                        'sql' => 'SELECT id, name, age, status FROM users WHERE {filters} ORDER BY id',
+                        'params' => [],
+                        'filters' => ['id', 'name', 'age', 'status', 'created_at'],
+                    ],
+                    'countByStatus' => [
+                        'kind' => 'read',
+                        'connection' => 'main',
+                        'sql' => 'SELECT id, name FROM users WHERE status = :status AND {filters} ORDER BY id',
+                        'params' => ['status'],
+                        'filters' => ['age'],
+                    ],
+                    'insertUser' => [
+                        'kind' => 'write',
+                        'connection' => 'main',
+                        'sql' => 'INSERT INTO users (name, age, status) VALUES (:name, :age, :status)',
+                        'params' => ['name', 'age', 'status'],
+                    ],
+                    'renameUser' => [
+                        'kind' => 'write',
+                        'connection' => 'main',
+                        'sql' => 'UPDATE users SET name = :name WHERE id = :id',
+                        'params' => ['name', 'id'],
+                    ],
+                ],
+            ],
+            'uploads' => [
+                'folders' => [
+                    'doc' => ['dir' => $this->uploadDir, 'url' => '/storage/doc'],
+                ],
+                'default_type' => 'document',
+                'types' => [
+                    'document' => [
+                        'extensions' => ['txt'],
+                        'mime_types' => ['text/plain'],
+                        'max_size' => 100,
+                    ],
+                ],
+            ],
+        ];
+
+        return array_replace_recursive($config, $overrides);
+    }
+
+    /**
+     * @return array{0: int, 1: array}
+     */
+    private function read(array $config, array $query): array
+    {
+        return ja_handle_query_v3($config, 'GET', $query);
+    }
+
+    /**
+     * @return array{0: int, 1: array}
+     */
+    private function write(array $config, string $body, string $contentType = 'application/json; charset=utf-8'): array
+    {
+        return ja_handle_query_v3($config, 'POST', [], $body, $contentType);
+    }
+
+    // -- version selection -------------------------------------------------
+
+    public function testMissingVersionHeaderStaysV2(): void
+    {
+        self::assertSame('v2', ja_protocol_version([]));
+    }
+
+    public function testVersionThreeSelectsV3(): void
+    {
+        self::assertSame('v3', ja_protocol_version(['X-JA-Version' => '3']));
+    }
+
+    #[DataProvider('badVersionProvider')]
+    public function testAnyOtherVersionValueIsABadRequest(string $value): void
+    {
+        try {
+            ja_protocol_version(['X-JA-Version' => $value]);
+            self::fail('expected a JaV3Problem');
+        } catch (JaV3Problem $e) {
+            self::assertSame(400, $e->status);
+            self::assertSame('bad_request', $e->errorCode);
+        }
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function badVersionProvider(): array
+    {
+        return ['2' => ['2'], '3.0' => ['3.0'], 'four' => ['four'], 'empty' => ['']];
+    }
+
+    public function testProblemBodyHasTheContractFields(): void
+    {
+        $body = ja_v3_error_body(null, 'Unknown query', 404, 'unknown_query');
+        self::assertSame(['type' => 'about:blank', 'title' => 'Unknown query', 'status' => 404, 'code' => 'unknown_query'], $body);
+    }
+
+    public function testDetailIsOnlyPresentWithDebug(): void
+    {
+        self::assertArrayNotHasKey('detail', ja_v3_error_body(null, 'Bad request', 400, 'bad_request', 'why'));
+        self::assertSame('why', ja_v3_error_body(['debug' => true], 'Bad request', 400, 'bad_request', 'why')['detail']);
+        self::assertArrayNotHasKey('detail', ja_v3_error_body(['debug' => true], 'Bad request', 400, 'bad_request'));
+    }
+
+    // -- reads -------------------------------------------------------------
+
+    public function testReadBindsNamedParameters(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUser', 'params' => '{"id":2}']);
+        self::assertSame(200, $status);
+        self::assertSame([['id' => 2, 'name' => 'bob', 'age' => 40, 'status' => 'active']], $body['data']);
+    }
+
+    public function testReadWithoutParamsRunsWhenNoneAreDeclared(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers']);
+        self::assertSame(200, $status);
+        self::assertCount(4, $body['data']);
+    }
+
+    public function testUnknownQueryIs404(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'missing']);
+        self::assertSame(404, $status);
+        self::assertSame('unknown_query', $body['code']);
+    }
+
+    public function testMissingNameIs400(): void
+    {
+        [$status, $body] = $this->read($this->config(), []);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testMissingDeclaredParameterIs400(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUser', 'params' => '{}']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testUnknownParameterIs400(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUser', 'params' => '{"id":1,"extra":2}']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testMalformedParamsJsonIs400(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUser', 'params' => '{nope']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testArrayParameterValueIs400(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUser', 'params' => '{"id":[1,2]}']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testParameterInjectionStaysBound(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUser', 'params' => '{"id":"1 OR 1=1"}']);
+        self::assertSame(200, $status);
+        self::assertSame([], $body['data']);
+    }
+
+    public function testReadQueryCalledWithPostIs405(): void
+    {
+        [$status, $body] = $this->write($this->config(), '{"name":"getUser","params":{"id":1}}');
+        self::assertSame(405, $status);
+        self::assertSame('wrong_method', $body['code']);
+    }
+
+    public function testPutOnTheQueryEndpointIs405(): void
+    {
+        [$status, $body, $contentType] = ja_handle_query_v3($this->config(), 'PUT', []);
+        self::assertSame(405, $status);
+        self::assertSame('wrong_method', $body['code']);
+        self::assertSame('application/problem+json; charset=utf-8', $contentType);
+    }
+
+    // -- paging ------------------------------------------------------------
+
+    public function testPagedReadReportsAppliedValues(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '2', 'size' => '2']);
+        self::assertSame(200, $status);
+        self::assertSame(['page' => 2, 'size' => 2, 'total' => 4], $body['page']);
+        self::assertSame([3, 4], array_column($body['data'], 'id'));
+    }
+
+    public function testSizeAboveTheMaximumIsClamped(): void
+    {
+        [, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '1', 'size' => '100']);
+        self::assertSame(3, $body['page']['size']);
+    }
+
+    public function testMissingSizeUsesTheDefault(): void
+    {
+        [, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '1']);
+        self::assertSame(2, $body['page']['size']);
+    }
+
+    public function testSizeWithoutPageIsIgnored(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'size' => '1']);
+        self::assertSame(200, $status);
+        self::assertArrayNotHasKey('page', $body);
+        self::assertCount(4, $body['data']);
+    }
+
+    #[DataProvider('badPagingProvider')]
+    public function testInvalidPagingIs400(array $query): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers'] + $query);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    /** @return array<string, array{0: array<string, string>}> */
+    public static function badPagingProvider(): array
+    {
+        return [
+            'page zero' => [['page' => '0']],
+            'page negative' => [['page' => '-1']],
+            'page not an integer' => [['page' => '1.5']],
+            'page not a number' => [['page' => 'one']],
+            'size zero' => [['page' => '1', 'size' => '0']],
+            'size not an integer' => [['page' => '1', 'size' => '2.5']],
+        ];
+    }
+
+    public function testPagedTotalCountsFilteredRows(): void
+    {
+        [, $body] = $this->read($this->config(), [
+            'name' => 'listUsers',
+            'filter' => '[{"column":"status","op":"eq","value":"active"}]',
+            'page' => '1',
+        ]);
+        self::assertSame(3, $body['page']['total']);
+    }
+
+    // -- filters -----------------------------------------------------------
+
+    #[DataProvider('filterOperatorProvider')]
+    public function testFilterOperators(array $filter, array $expectedNames): void
+    {
+        [$status, $body] = $this->read($this->config(), [
+            'name' => 'listUsers',
+            'filter' => json_encode([$filter]),
+        ]);
+        self::assertSame(200, $status);
+        self::assertSame($expectedNames, array_column($body['data'], 'name'));
+    }
+
+    /** @return array<string, array{0: array<string, mixed>, 1: list<string>}> */
+    public static function filterOperatorProvider(): array
+    {
+        return [
+            'eq' => [['column' => 'status', 'op' => 'eq', 'value' => 'inactive'], ['carol']],
+            'ne' => [['column' => 'status', 'op' => 'ne', 'value' => 'active'], ['carol']],
+            'lt' => [['column' => 'age', 'op' => 'lt', 'value' => 30], ['carol']],
+            'lte' => [['column' => 'age', 'op' => 'lte', 'value' => 30], ['alice', 'carol']],
+            'gt' => [['column' => 'age', 'op' => 'gt', 'value' => 40], ['dave']],
+            'gte' => [['column' => 'age', 'op' => 'gte', 'value' => 40], ['bob', 'dave']],
+            'like' => [['column' => 'name', 'op' => 'like', 'value' => '%a%'], ['alice', 'carol', 'dave']],
+            'in' => [['column' => 'id', 'op' => 'in', 'value' => [1, 3]], ['alice', 'carol']],
+            'notin' => [['column' => 'id', 'op' => 'notin', 'value' => [1, 3]], ['bob', 'dave']],
+            'between' => [['column' => 'age', 'op' => 'between', 'value' => [25, 45]], ['alice', 'bob']],
+        ];
+    }
+
+    public function testSeveralFiltersAreAnded(): void
+    {
+        [, $body] = $this->read($this->config(), [
+            'name' => 'listUsers',
+            'filter' => json_encode([
+                ['column' => 'status', 'op' => 'eq', 'value' => 'active'],
+                ['column' => 'age', 'op' => 'gte', 'value' => 40],
+            ]),
+        ]);
+        self::assertSame(['bob', 'dave'], array_column($body['data'], 'name'));
+    }
+
+    public function testFilterValuesStayBound(): void
+    {
+        [$status, $body] = $this->read($this->config(), [
+            'name' => 'listUsers',
+            'filter' => json_encode([['column' => 'name', 'op' => 'eq', 'value' => "' OR '1'='1"]]),
+        ]);
+        self::assertSame(200, $status);
+        self::assertSame([], $body['data']);
+    }
+
+    #[DataProvider('badFilterProvider')]
+    public function testInvalidFiltersAre400(string $filter): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'filter' => $filter]);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function badFilterProvider(): array
+    {
+        return [
+            'refused column' => [json_encode([['column' => 'created_at', 'op' => 'eq', 'value' => 'x'], ['column' => 'password', 'op' => 'eq', 'value' => 'x']])],
+            'unknown operator' => [json_encode([['column' => 'name', 'op' => 'regex', 'value' => '.*']])],
+            'injection column' => [json_encode([['column' => 'name; DROP TABLE users--', 'op' => 'eq', 'value' => 'x']])],
+            'empty in' => [json_encode([['column' => 'id', 'op' => 'in', 'value' => []]])],
+            'between one value' => [json_encode([['column' => 'age', 'op' => 'between', 'value' => [1]]])],
+            'array for eq' => [json_encode([['column' => 'age', 'op' => 'eq', 'value' => [1, 2]]])],
+            'not an array' => [json_encode(['column' => 'age'])],
+            'not json' => ['[nope'],
+        ];
+    }
+
+    public function testFilterOnAQueryWithoutFilterSupportIs400(): void
+    {
+        [$status, $body] = $this->read($this->config(), [
+            'name' => 'getUser',
+            'params' => '{"id":1}',
+            'filter' => json_encode([['column' => 'id', 'op' => 'eq', 'value' => 1]]),
+        ]);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testFiltersCombineWithParams(): void
+    {
+        [$status, $body] = $this->read($this->config(), [
+            'name' => 'countByStatus',
+            'params' => '{"status":"active"}',
+            'filter' => json_encode([['column' => 'age', 'op' => 'gt', 'value' => 35]]),
+        ]);
+        self::assertSame(200, $status);
+        self::assertSame(['bob', 'dave'], array_column($body['data'], 'name'));
+    }
+
+    // -- writes ------------------------------------------------------------
+
+    public function testWriteRunsAndReportsInsertId(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}');
+        self::assertSame(200, $status);
+        self::assertSame(1, $body['affected']);
+        self::assertSame(5, $body['insertId']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":5}']);
+        self::assertSame('eve', $read['data'][0]['name']);
+    }
+
+    public function testUpdateWriteReportsAffectedRows(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"name":"renameUser","params":{"id":2,"name":"robert"}}');
+        self::assertSame(200, $status);
+        self::assertSame(1, $body['affected']);
+        self::assertArrayNotHasKey('insertId', $body);
+    }
+
+    public function testWriteQueryCalledWithGetIs405(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'insertUser']);
+        self::assertSame(405, $status);
+        self::assertSame('wrong_method', $body['code']);
+    }
+
+    public function testNonJsonWriteContentTypeIs415(): void
+    {
+        [$status, $body] = $this->write(
+            $this->config(['auth' => ['hook' => static fn (): bool => true]]),
+            'name=insertUser',
+            'application/x-www-form-urlencoded',
+        );
+        self::assertSame(415, $status);
+        self::assertSame('unsupported_type', $body['code']);
+    }
+
+    public function testJsonMediaTypeWithParametersIsAccepted(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write(
+            $config,
+            '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}',
+            'application/json; charset=utf-8',
+        );
+        self::assertSame(200, $status);
+        self::assertSame(1, $body['affected']);
+    }
+
+    public function testMalformedWriteBodyIs400(): void
+    {
+        [$status, $body] = $this->write($this->config(['auth' => ['hook' => static fn (): bool => true]]), '{nope');
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    // -- auth --------------------------------------------------------------
+
+    public function testNoHookLetsReadsRun(): void
+    {
+        [$status] = $this->read($this->config(), ['name' => 'listUsers']);
+        self::assertSame(200, $status);
+    }
+
+    public function testNoHookRefusesWritesWith403(): void
+    {
+        [$status, $body] = $this->write($this->config(), '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}');
+        self::assertSame(403, $status);
+        self::assertSame('forbidden', $body['code']);
+    }
+
+    public function testHookTrueAllows(): void
+    {
+        [$status] = $this->write(
+            $this->config(['auth' => ['hook' => static fn (): bool => true]]),
+            '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}',
+        );
+        self::assertSame(200, $status);
+    }
+
+    public function testHookFalseIs403(): void
+    {
+        [$status, $body] = $this->read($this->config(['auth' => ['hook' => static fn (): bool => false]]), ['name' => 'listUsers']);
+        self::assertSame(403, $status);
+        self::assertSame('forbidden', $body['code']);
+    }
+
+    public function testHookNullIs401(): void
+    {
+        [$status, $body] = $this->read($this->config(['auth' => ['hook' => static fn (): ?bool => null]]), ['name' => 'listUsers']);
+        self::assertSame(401, $status);
+        self::assertSame('unauthenticated', $body['code']);
+    }
+
+    public function testThrowingHookIs403(): void
+    {
+        $hook = static function (): bool {
+            throw new RuntimeException('boom');
+        };
+        [$status, $body] = $this->read($this->config(['auth' => ['hook' => $hook]]), ['name' => 'listUsers']);
+        self::assertSame(403, $status);
+        self::assertSame('forbidden', $body['code']);
+    }
+
+    public function testHookReceivesTheV3Context(): void
+    {
+        $seen = null;
+        $hook = static function (array $context) use (&$seen): bool {
+            $seen = $context;
+            return true;
+        };
+        $this->read($this->config(['auth' => ['hook' => $hook]]), ['name' => 'getUser', 'params' => '{"id":1}']);
+        self::assertSame('GET', $seen['method']);
+        self::assertSame('read', $seen['operation']);
+        self::assertSame('getUser', $seen['name']);
+        self::assertFalse($seen['is_write']);
+    }
+
+    public function testV2HookContractStillReturnsABoolean(): void
+    {
+        self::assertTrue(ja_call_auth_hook(['auth' => ['hook' => static fn (): bool => true]], 'GET', false));
+        self::assertFalse(ja_call_auth_hook(['auth' => ['hook' => static fn (): bool => false]], 'GET', false));
+    }
+
+    // -- uploads -----------------------------------------------------------
+
+    public function testV3UploadReturns201WithTheV3Body(): void
+    {
+        [$status, $body] = $this->upload($this->config(['auth' => ['hook' => static fn (): bool => true]]));
+        self::assertSame(201, $status);
+        self::assertSame('doc', $body['folder']);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}\.txt$/', $body['file']);
+        self::assertSame('/storage/doc/' . $body['file'], $body['url']);
+        self::assertSame(5, $body['size']);
+        self::assertFileExists($this->uploadDir . DIRECTORY_SEPARATOR . $body['file']);
+    }
+
+    public function testV3UploadWithoutHookIs403(): void
+    {
+        [$status, $body] = $this->upload($this->config());
+        self::assertSame(403, $status);
+        self::assertSame('forbidden', $body['code']);
+        self::assertSame([], glob($this->uploadDir . '/*') ?: []);
+    }
+
+    public function testV3UploadWithNullHookIs401(): void
+    {
+        [$status, $body] = $this->upload($this->config(['auth' => ['hook' => static fn (): ?bool => null]]));
+        self::assertSame(401, $status);
+        self::assertSame('unauthenticated', $body['code']);
+    }
+
+    public function testV3UploadWithDenyingHookIs403(): void
+    {
+        [$status, $body] = $this->upload($this->config(['auth' => ['hook' => static fn (): bool => false]]));
+        self::assertSame(403, $status);
+        self::assertSame('forbidden', $body['code']);
+    }
+
+    public function testV3UploadTooLargeIs413(): void
+    {
+        [$status, $body] = $this->upload(
+            $this->config(['auth' => ['hook' => static fn (): bool => true]]),
+            'big.txt',
+            str_repeat('A', 200),
+        );
+        self::assertSame(413, $status);
+        self::assertSame('too_large', $body['code']);
+    }
+
+    public function testV3UploadBadTypeIs415(): void
+    {
+        [$status, $body] = $this->upload(
+            $this->config(['auth' => ['hook' => static fn (): bool => true]]),
+            'shell.php',
+            '<?php echo 1;',
+        );
+        self::assertSame(415, $status);
+        self::assertSame('unsupported_type', $body['code']);
+    }
+
+    public function testV3UploadSpoofedMimeIs415(): void
+    {
+        [$status, $body] = $this->upload(
+            $this->config(['auth' => ['hook' => static fn (): bool => true]]),
+            'fake.txt',
+            "\x00\x01binary",
+        );
+        self::assertSame(415, $status);
+        self::assertSame('unsupported_type', $body['code']);
+    }
+
+    /**
+     * @return array{0: int, 1: array}
+     */
+    private function upload(array $config, string $name = 'notes.txt', string $content = "hello"): array
+    {
+        $tmp = (string) tempnam(sys_get_temp_dir(), 'ja_v3_file_');
+        file_put_contents($tmp, $content);
+        $this->tempFiles[] = $tmp;
+
+        $files = [
+            'file' => [
+                'name' => $name,
+                'type' => 'application/octet-stream',
+                'tmp_name' => $tmp,
+                'error' => UPLOAD_ERR_OK,
+                'size' => 1,
+            ],
+        ];
+
+        [$status, $body] = ja_handle_upload_v3($config, $files, ['folder' => 'doc'], false);
+        return [$status, $body];
+    }
+}
