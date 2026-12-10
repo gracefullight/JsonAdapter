@@ -16,11 +16,14 @@ var app = builder.Build();
 app.Map("/json_adapter", async (
     HttpContext http,
     IOptionsMonitor<JsonAdapterOptions> options,
-    [FromServices] IJsonAdapterAuth? auth,
     JaLogger jaLog,
     CancellationToken cancellationToken) =>
 {
     var config = options.CurrentValue;
+    // The hook is resolved here rather than as a handler parameter: an
+    // unregistered service-typed parameter would be body-bound into the
+    // interface and blow up before the delegate runs.
+    var auth = http.RequestServices.GetService<IJsonAdapterAuth>();
     var method = http.Request.Method.ToUpperInvariant();
     var ip = http.Connection.RemoteIpAddress?.ToString();
     try
@@ -48,10 +51,10 @@ app.Map("/json_adapter", async (
 app.Map("/upload", async (
     HttpContext http,
     IOptionsMonitor<JsonAdapterOptions> options,
-    [FromServices] IJsonAdapterAuth? auth,
     JaLogger jaLog,
     CancellationToken cancellationToken) =>
 {
+    var auth = http.RequestServices.GetService<IJsonAdapterAuth>();
     var handler = new UploadHandler(options.CurrentValue, auth, jaLog);
     var (status, body) = await handler.HandleAsync(http, cancellationToken);
     await JaResponse.WriteAsync(http, status, body, cancellationToken);
