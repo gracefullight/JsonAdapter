@@ -17,6 +17,23 @@
   against SQLite in `PHP/tests/`.
 * CI: a `php` job running the PHPUnit suite on PHP 8.2 and 8.4 through
   `shivammathur/setup-php`. The existing Node job is unchanged.
+* `docs/openapi.yaml`: the backend adapter API as an OpenAPI 3.1 document —
+  one description shared by the PHP, .NET, JSP and Classic ASP adapters. It
+  covers the query endpoint (GET with the `$.param` query string,
+  POST/PUT/DELETE with the JSON body), the multipart upload endpoint, the
+  response envelopes (read, paged read with the `page` envelope, write with
+  `affected`/`insert_id`, upload, and the `{code: 0, message}` error body at
+  HTTP 200 for refusals and 5xx for failures), the response headers, the sign
+  enum, and the security rules (allowlist, bound parameters, the `{filters}`
+  marker, the auth hook and the same-origin check) in the descriptions. Every
+  adapter must conform to it.
+* `PHP/tests/OpenApiConformanceTest.php`: PHPUnit conformance tests that
+  validate the adapter's real responses — a plain read, a paged read, a
+  write, a refusal and an upload result — against `docs/openapi.yaml`, using
+  the `symfony/yaml` and `justinrainbow/json-schema` Composer dev
+  dependencies.
+* CI: an `openapi` job that lints `docs/openapi.yaml` with Redocly CLI
+  (`npx @redocly/cli@2.89.0 lint docs/openapi.yaml`).
 
 ### Changed
 

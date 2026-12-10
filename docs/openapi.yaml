@@ -1,0 +1,923 @@
+openapi: 3.1.0
+
+info:
+  title: JsonAdapter backend adapter API
+  summary: The wire format every JsonAdapter backend adapter speaks.
+  description: |
+    One OpenAPI description of the JsonAdapter backend contract, shared by
+    every adapter the client talks to: the PHP reference implementation in
+    `PHP/` (`json_adapter.php`, `upload.php`), and the .NET (`CS/`), JSP
+    (`JSP/`) and Classic ASP (`ASP/`) adapters, each of which MUST conform to
+    this document. `docs/backend-contract.md` is the normative prose contract;
+    the PHP adapter's PHPUnit suite validates its real responses against this
+    file, so the two are not allowed to drift apart.
+
+    Transport. Every query request carries the same logical payload
+    (`ja_host`, `ja_type`, `ja_name`, `ja_param`, `ja_paging`, `ja_decode`,
+    `ja_filter`). `GET` transports it as a query string serialized the way
+    jQuery's `$.param` does (`ja_param[]=1`, `ja_filter[0][column]=age`,
+    `ja_paging[page]=2`); `POST`, `PUT` and `DELETE` transport it as a JSON
+    body, which is why those three methods share one request schema. Uploads
+    are `multipart/form-data` POST. Every response — including every refusal
+    and every failure — is pure JSON with no HTML wrapper, because the client
+    parses every 2xx body as JSON and renders the upload response as text.
+
+    Security model. Queries run only by name from a server-side allowlist: a
+    configuration file maps `ja_name` to a fixed SQL statement with
+    placeholders, per `ja_host`. The client never sends SQL, fragments of SQL
+    or operator characters; anything beyond host, name, parameters, paging and
+    filters is ignored or refused. `ja_host` and `ja_name` must both be
+    configured, and an unknown or missing one is an error. Every value —
+    `ja_param` entries and filter values alike — reaches the database as a
+    bound parameter through the platform's parameter-binding API; concatenating
+    a value into SQL is forbidden. A filter applies only when its column is in
+    the query's allowed column list and matches `^[A-Za-z_][A-Za-z0-9_.]*$`,
+    its sign maps to exactly one fixed operator (see the `Sign` schema), its
+    value has the shape that operator needs, and the query's SQL carries the
+    `{filters}` marker.
+
+    Authorization lives in an authentication hook the integrating site
+    implements, so this document declares no HTTP security scheme: while the
+    hook is not configured the adapter refuses every write and every upload and
+    reads still run anonymously; once it is configured the hook is called for
+    every query request and every upload, and a `false` return refuses the
+    request. For writes the hook is expected to enforce same-origin by
+    comparing the exact origin — the `Origin` header, or the scheme + host +
+    port parsed from `Referer` — against a configured allowlist with a strict
+    equality check, or to require a per-session token header the site's pages
+    send. Prefix and substring checks MUST NOT be used:
+    `str_starts_with($origin, 'https://your-site.example')` is bypassed by
+    `https://your-site.example.evil.com`. The client-supplied `x-ja-callfrom`
+    and `x-ja-calltime` headers MUST NOT be trusted on their own.
+
+    Errors. A handled refusal (unknown query, unknown host, bad request,
+    invalid parameter, invalid filter, query type not allowed, unauthorized,
+    upload refused) answers HTTP 200 with `{ "code": 0, "message": … }`, so the
+    client's success handler receives the structured result and
+    `db.promise.result` sees a falsy `code`. Only unhandled failures answer 5xx,
+    with the same body shape. Messages stay short, stable and generic: exception
+    text, SQL, stack traces, configuration and log detail never reach the
+    client, they go to the server log. While the adapter's debug mode is on, an
+    error body also carries `detail`; that is a development setting only.
+  contact:
+    name: JsonAdapter
+    url: https://github.com/gracefullight/JsonAdapter
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+  version: 1.0.0
+
+externalDocs:
+  description: docs/backend-contract.md, the contract this document describes
+  url: https://github.com/gracefullight/JsonAdapter/blob/master/docs/backend-contract.md
+
+# The adapter authorizes through the integrating site's own hook (see above),
+# not through an HTTP authentication scheme, so no security requirement applies.
+security: []
+
+servers:
+  - url: /
+    description: |
+      Relative to the site that serves the adapter. The paths below stand for
+      wherever the adapter file is deployed: `json_adapter.php` and
+      `upload.php` for the PHP adapter, `json_adapter.jsp` and `json_adapter.asp`
+      for the JSP and Classic ASP adapters, or the route the .NET adapter is
+      mounted on. The built JsonAdapter client resolves both endpoints relative
+      to the directory its own script was served from, so an adapter is deployed
+      next to it, and there is no runtime option to change that path.
+
+tags:
+  - name: queries
+    description: |
+      The query endpoint: allowlisted reads on GET, allowlisted writes on POST,
+      PUT and DELETE.
+  - name: uploads
+    description: |
+      The upload endpoint: a multipart POST under a policy that lives entirely
+      in server configuration.
+
+paths:
+  /json_adapter:
+    description: |
+      The query endpoint. Reads (GET) and writes (POST, PUT, DELETE) carry the
+      same payload and answer with the same envelopes; the HTTP method decides
+      which operations are allowed. Every response is `application/json;
+      charset=utf-8` with `X-Content-Type-Options: nosniff` and
+      `Cache-Control: no-store`. The authentication hook — when the site has
+      one — runs before the host and query lookups, so a refusal leaks nothing
+      about which hosts or query names exist. A method the endpoint does not
+      speak (anything other than GET, POST, PUT and DELETE) is refused with 405.
+    get:
+      tags:
+        - queries
+      operationId: readQuery
+      summary: Run an allowlisted read query
+      description: |
+        Reads only. `ja_type` is `getDBFunc`, or `getDBCust` for a query the
+        configuration explicitly marks as allowed for the custom branch;
+        `setDBFunc`, and any query marked as a write, are refused with
+        `query type not allowed`. The client sends `content-type:
+        application/json; charset=UTF-8` and `cache-control: no-cache` here too,
+        even though GET has no body.
+
+        Paging is a read-only concern and everything the client asks for lives
+        in `ja_paging`: `false` (or no field at all) means no paging, `true`
+        asks for page 1 at the adapter's default page size, and
+        `ja_paging[page]` / `ja_paging[size]` ask for a specific page and size.
+        When paging is requested the adapter bounds both values and answers with
+        the `page` envelope; `total` counts the rows the unpaginated query would
+        have returned, taken from `SELECT COUNT(*)` over the same filtered
+        statement.
+
+        Filters travel as `ja_filter[i][…]` groups, zero or more of them, and
+        follow the same rules as in the JSON body: the column must be in the
+        query's allowed column list, the sign must be one of the documented
+        signs, and the value must have the shape that sign needs. A value that
+        is a list arrives as repeated keys, `ja_filter[0][value][]=1`.
+        Query-string values are strings after parsing, and the adapter lets the
+        database driver coerce types.
+      parameters:
+        - name: ja_host
+          in: query
+          required: false
+          description: |
+            Host id selecting the database connection and the query allowlist
+            `ja_name` is looked up in. Pages written for 1.x never sent it, so
+            when it is absent the adapter MAY fall back to its configured default
+            host. An unknown or missing host is refused with `unknown host`.
+          schema:
+            type: string
+        - name: ja_type
+          in: query
+          required: true
+          description: |
+            `getDBFunc` for an ordinary allowlisted read, `getDBCust` for a query
+            the configuration opts into the custom branch for. A query without
+            that opt-in is refused with `query type not allowed`, and so is
+            `setDBFunc`: GET never runs a write. A missing or unknown type is
+            refused with `bad request`.
+          schema:
+            type: string
+            enum:
+              - getDBFunc
+              - getDBCust
+        - name: ja_name
+          in: query
+          required: true
+          description: |
+            Query name, looked up in the selected host's server-side allowlist.
+            This is the only piece of the query the client sends: the SQL
+            statement itself, its placeholders and its allowed filter columns all
+            live in the adapter configuration. An unknown name is refused with
+            `unknown query`.
+          schema:
+            type: string
+        - name: ja_param[]
+          in: query
+          required: false
+          style: form
+          explode: true
+          description: |
+            Positional parameter values, one element per `?` placeholder in the
+            allowlisted statement, serialized as `ja_param[]=1&ja_param[]=2`. A
+            flat object element (`ja_param[0][key]=value`) binds as its values in
+            key order; deeper nesting is refused with `invalid parameter`. Every
+            value is bound, never concatenated. A count that does not match the
+            statement's placeholders is refused with `invalid parameter`.
+          schema:
+            type: array
+            items:
+              type: string
+        - name: ja_paging
+          in: query
+          required: false
+          description: |
+            The paging request. On GET every scalar arrives as a string, so the
+            client's `paging: false` travels as the literal text `false`, and
+            `false` means no paging: the adapter answers with the plain row set
+            and no `page` envelope, exactly as when the field is absent (the
+            falsy spellings `0` and an empty string are treated the same way).
+            `true` or `1` asks for page 1 at the adapter's default page size. To
+            request a specific page or size, send `ja_paging[page]` and
+            `ja_paging[size]`, the object shape the client serializes as
+            `ja_paging[page]=2&ja_paging[size]=20`.
+          schema:
+            type: string
+            enum:
+              - "true"
+              - "false"
+              - "1"
+        - name: ja_paging[page]
+          in: query
+          required: false
+          description: |
+            Requested page, 1-based. A missing or invalid value falls back to
+            page 1, and the adapter caps the page number at 10000.
+          schema:
+            type: integer
+            minimum: 1
+        - name: ja_paging[size]
+          in: query
+          required: false
+          description: |
+            Requested page size. A missing or invalid value falls back to the
+            configured default size, and the adapter caps the size at the
+            configured maximum.
+          schema:
+            type: integer
+            minimum: 1
+        - name: ja_decode
+          in: query
+          required: false
+          description: |
+            Reserved. The client sends it only when it is a boolean; the reference
+            adapter ignores it.
+          schema:
+            type: boolean
+        - name: ja_filter[i][column]
+          in: query
+          required: false
+          description: |
+            One filter per `[i]` group, `i` counting from 0:
+            `ja_filter[0][column]=age`. The column must appear in the query's
+            allowed column list and match `^[A-Za-z_][A-Za-z0-9_.]*$` before it
+            is placed into SQL.
+          schema:
+            type: string
+        - name: ja_filter[i][sign]
+          in: query
+          required: false
+          description: |
+            Comparison type, matched case-insensitively: `ja_filter[0][sign]=gt`.
+            See the `Sign` schema for the accepted values and the operator each
+            one means; any other sign is refused with `invalid filter`.
+          schema:
+            $ref: "#/components/schemas/Sign"
+        - name: ja_filter[i][value]
+          in: query
+          required: false
+          description: |
+            Comparison value: `ja_filter[0][value]=10`. Query-string values are
+            strings. The multi-value signs (`in`, `i`, `notin`, `ni`, `btw`,
+            `between`) arrive as repeated keys,
+            `ja_filter[0][value][]=1&ja_filter[0][value][]=2`. The client sends
+            the empty string where it means null. The adapter re-validates the
+            shape: one value for the single-value signs, exactly 2 for
+            `btw`/`between`, 1 to N for the IN signs, where N is the adapter's
+            configured maximum (default 100).
+          schema:
+            type: string
+        - name: ja_filter[i][format]
+          in: query
+          required: false
+          description: |
+            Advisory formatting hint: `ja_filter[0][format]=DATE`. The reference
+            adapter converts values only for `DATE` (to `Y-m-d`); every other
+            hint — including the empty string the client sends when it has none —
+            is ignored, and a hint never changes the operator or the column.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/JaCallFrom"
+        - $ref: "#/components/parameters/JaCallTime"
+      responses:
+        "200":
+          description: |
+            The rows (`code: 1`), or the refusal (`code: 0`). Refusals are HTTP
+            200 on purpose: the client's success handler reads the structured
+            result, and `db.promise.result` sees a falsy `code`.
+          headers:
+            X-Content-Type-Options:
+              $ref: "#/components/headers/XContentTypeOptions"
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/ReadSuccess"
+                  - $ref: "#/components/schemas/PagedReadSuccess"
+                  - $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "5XX":
+          $ref: "#/components/responses/ServerError"
+    post:
+      tags:
+        - queries
+      operationId: insertQuery
+      summary: Run an allowlisted INSERT query
+      description: |
+        Writes travel as `ja_type: setDBFunc` on POST, PUT and DELETE, with the
+        payload as a JSON body. The named query MUST be marked as a write in the
+        host's allowlist; a read query on this method is refused with
+        `query type not allowed`. While the site has not configured its
+        authentication hook, every write is refused with `unauthorized`.
+
+        The client does not send filters on a plain insert, and a filter aimed at
+        a query without the `{filters}` marker is refused with `invalid filter`
+        rather than silently dropped.
+      parameters:
+        - $ref: "#/components/parameters/JaCallFrom"
+        - $ref: "#/components/parameters/JaCallTime"
+      requestBody:
+        required: true
+        description: "The query payload as JSON, content-type application/json; charset=UTF-8."
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryPayload"
+      responses:
+        "200":
+          description: |
+            The write result (`code: 1`), or the refusal (`code: 0`) at HTTP 200.
+          headers:
+            X-Content-Type-Options:
+              $ref: "#/components/headers/XContentTypeOptions"
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/WriteSuccess"
+                  - $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "5XX":
+          $ref: "#/components/responses/ServerError"
+    put:
+      tags:
+        - queries
+      operationId: updateQuery
+      summary: Run an allowlisted UPDATE query
+      description: |
+        Same transport and same rules as POST: `setDBFunc`, a query marked as a
+        write, and the authentication hook. The difference is what the client
+        sends with it — the queued `db.filter` conditions arrive here as
+        `ja_filter` and decide which rows the statement touches, which is exactly
+        why a filter aimed at a query without the `{filters}` marker is refused
+        instead of dropped: without its WHERE, a targeted UPDATE becomes a
+        full-table write.
+      parameters:
+        - $ref: "#/components/parameters/JaCallFrom"
+        - $ref: "#/components/parameters/JaCallTime"
+      requestBody:
+        required: true
+        description: "The query payload as JSON, content-type application/json; charset=UTF-8."
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryPayload"
+      responses:
+        "200":
+          description: |
+            The write result (`code: 1`), or the refusal (`code: 0`) at HTTP 200.
+          headers:
+            X-Content-Type-Options:
+              $ref: "#/components/headers/XContentTypeOptions"
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/WriteSuccess"
+                  - $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "5XX":
+          $ref: "#/components/responses/ServerError"
+    delete:
+      tags:
+        - queries
+      operationId: deleteQuery
+      summary: Run an allowlisted DELETE query
+      description: |
+        Same transport and same rules as PUT. The filters, or the statement's own
+        placeholders, decide which rows are removed; `ja_param` is usually empty
+        because the conditions carry the values.
+      parameters:
+        - $ref: "#/components/parameters/JaCallFrom"
+        - $ref: "#/components/parameters/JaCallTime"
+      requestBody:
+        required: true
+        description: "The query payload as JSON, content-type application/json; charset=UTF-8."
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryPayload"
+      responses:
+        "200":
+          description: |
+            The write result (`code: 1`), or the refusal (`code: 0`) at HTTP 200.
+          headers:
+            X-Content-Type-Options:
+              $ref: "#/components/headers/XContentTypeOptions"
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/WriteSuccess"
+                  - $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "5XX":
+          $ref: "#/components/responses/ServerError"
+
+  /upload:
+    description: |
+      The upload endpoint. Its body is pure JSON with no HTML wrapper —
+      refusals included — because the client renders it as text and parses it as
+      JSON, and in old browsers reads the text out of a hidden iframe. The
+      response headers are the same as on the query endpoint:
+      `Content-Type: application/json; charset=utf-8`,
+      `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`.
+    post:
+      tags:
+        - uploads
+      operationId: uploadFile
+      summary: Upload a file
+      description: |
+        A multipart POST, and nothing else: any other method on this endpoint is
+        refused with 405 and the `method not allowed` body.
+
+        An upload is a write, so it depends on the site's authentication hook the
+        same way a `setDBFunc` request does: refused with `unauthorized` while no
+        hook is configured, and refused when the hook returns false.
+
+        The policy lives entirely in server configuration, keyed by the client's
+        `type` hint (a configured default covers requests that send no type):
+        allowed extensions, allowed MIME types, maximum size and — for image
+        groups — maximum width and height. The adapter determines the MIME type
+        from the file content and measures the real size from the received file,
+        and refuses everything that fails a check: an extension outside the
+        group, a content type outside the group, a file over the limit, an image
+        that does not decode or that exceeds the dimension limits, a `folder`
+        that is not one of the configured folder names, or a `type` with no
+        configured rule group. Every refusal is HTTP 200 with `code: 0`.
+
+        The client's `folder`, `type`, `size`, `width`, `height`, file name and
+        declared content type are never trusted: `folder` is only a key into the
+        configured folder map, never a path, and `size`, `width` and `height` are
+        ignored outright. The stored name is generated by the server — random,
+        with a validated extension — and the original file name never survives.
+        Uploads are stored outside the web root, or in a directory with script
+        execution disabled, and served through the application; the `url` in the
+        success envelope points at that serving path.
+      parameters:
+        - $ref: "#/components/parameters/JaCallFrom"
+        - $ref: "#/components/parameters/JaCallTime"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+                - folder
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: The uploaded file.
+                folder:
+                  type: string
+                  description: |
+                    Client-chosen destination folder NAME, never a path. It must
+                    be one of the configured folder names, each mapped to a
+                    server directory (and optionally a public URL); an unknown
+                    name is refused with `upload refused`.
+                type:
+                  type: string
+                  description: |
+                    Client hint selecting a configured rule group (`image`,
+                    `video`, `document`, `excel`, …). It is only a lookup key: an
+                    unknown value is refused, and a missing one falls back to the
+                    configured default type.
+                size:
+                  type: number
+                  description: |
+                    Client-claimed maximum size in MB. The adapter MUST ignore it
+                    and measure the real size of the received file instead.
+                width:
+                  type: number
+                  description: |
+                    Client-claimed maximum width. The adapter MUST ignore it; the
+                    dimension limits come from the configured rule group and the
+                    decoded image.
+                height:
+                  type: number
+                  description: |
+                    Client-claimed maximum height. The adapter MUST ignore it for
+                    the same reason as `width`.
+      responses:
+        "200":
+          description: |
+            The stored file (`code: 1`), or the refusal (`code: 0`) at HTTP 200.
+          headers:
+            X-Content-Type-Options:
+              $ref: "#/components/headers/XContentTypeOptions"
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/UploadSuccess"
+                  - $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "5XX":
+          $ref: "#/components/responses/ServerError"
+
+components:
+  parameters:
+    JaCallFrom:
+      name: x-ja-callfrom
+      in: header
+      required: false
+      description: |
+        URL of the calling page. Client-supplied, and NEVER trusted for
+        authorization: the auth hook must not rely on it alone.
+      schema:
+        type: string
+    JaCallTime:
+      name: x-ja-calltime
+      in: header
+      required: false
+      description: |
+        Unix time in seconds, sent by the client. Client-supplied, and never
+        trusted.
+      schema:
+        type: integer
+
+  headers:
+    XContentTypeOptions:
+      description: Set to `nosniff` on every response.
+      schema:
+        type: string
+        enum:
+          - nosniff
+    CacheControl:
+      description: Set to `no-store` on every response.
+      schema:
+        type: string
+        enum:
+          - no-store
+
+  responses:
+    MethodNotAllowed:
+      description: |
+        A method the endpoint does not speak: anything other than GET, POST, PUT
+        and DELETE on the query endpoint, or anything other than POST on the
+        upload endpoint. The body is the standard error envelope with the
+        message `method not allowed`.
+      headers:
+        X-Content-Type-Options:
+          $ref: "#/components/headers/XContentTypeOptions"
+        Cache-Control:
+          $ref: "#/components/headers/CacheControl"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ServerError:
+      description: |
+        An unhandled failure: a missing or broken configuration, a failed
+        database connection, a stored file that could not be written. The detail
+        goes to the server log; the client receives the generic error envelope,
+        with `detail` only while debug mode is on.
+      headers:
+        X-Content-Type-Options:
+          $ref: "#/components/headers/XContentTypeOptions"
+        Cache-Control:
+          $ref: "#/components/headers/CacheControl"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    ReadSuccess:
+      description: "A successful read: the rows the query returned, unpaged."
+      type: object
+      required:
+        - code
+        - data
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+          enum:
+            - 1
+          description: Truthy code means success; `db.promise.result` checks it.
+        data:
+          type: array
+          description: The rows, in the order the database returned them.
+          items:
+            $ref: "#/components/schemas/Row"
+
+    PagedReadSuccess:
+      description: "A successful read with paging requested: the rows of the requested page plus the page envelope."
+      type: object
+      required:
+        - code
+        - data
+        - page
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+          enum:
+            - 1
+          description: Truthy code means success; `db.promise.result` checks it.
+        data:
+          type: array
+          description: The rows of the requested page.
+          items:
+            $ref: "#/components/schemas/Row"
+        page:
+          $ref: "#/components/schemas/PageInfo"
+
+    PageInfo:
+      description: |
+        The paging envelope. `page` and `size` are the bounded values the adapter
+        actually applied, not necessarily the ones the client asked for, and
+        `total` comes from `SELECT COUNT(*)` over the same filtered statement.
+      type: object
+      required:
+        - page
+        - size
+        - total
+        - total_pages
+      additionalProperties: false
+      properties:
+        page:
+          type: integer
+          minimum: 1
+          description: The 1-based page that was served, capped at 10000.
+        size:
+          type: integer
+          minimum: 1
+          description: The page size that was applied, capped at the configured maximum.
+        total:
+          type: integer
+          minimum: 0
+          description: Total number of rows matching the filtered statement.
+        total_pages:
+          type: integer
+          minimum: 0
+          description: "`total / size`, rounded up."
+
+    WriteSuccess:
+      description: A successful write.
+      type: object
+      required:
+        - code
+        - data
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+          enum:
+            - 1
+          description: Truthy code means success; `db.promise.result` checks it.
+        data:
+          type: object
+          required:
+            - affected
+          additionalProperties: false
+          properties:
+            affected:
+              type: integer
+              minimum: 0
+              description: Number of rows the statement touched.
+            insert_id:
+              type: string
+              description: |
+                Id of the inserted row, present when the driver reports one. The
+                reference adapter reports it as a string.
+
+    UploadSuccess:
+      description: A stored upload.
+      type: object
+      required:
+        - code
+        - data
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+          enum:
+            - 1
+          description: Truthy code means success; the client checks it in the upload callback.
+        data:
+          type: object
+          required:
+            - file
+            - folder
+            - size
+          additionalProperties: false
+          properties:
+            file:
+              type: string
+              description: |
+                The server-generated stored name — random, with the validated
+                extension. The name the client sent is never part of it.
+            folder:
+              type: string
+              description: The configured folder name the file was stored under.
+            size:
+              type: integer
+              minimum: 0
+              description: |
+                Size in bytes, measured from the received file — not the size the
+                client claimed.
+            url:
+              type: string
+              description: |
+                Public URL of the stored file, present when the folder
+                configuration defines one. It points at the application's serving
+                path, not at the storage directory itself.
+
+    Error:
+      description: |
+        The body of every refusal and every failure. A handled refusal answers
+        HTTP 200 with it; only unhandled failures answer 5xx. `message` is
+        short, stable and generic — `unknown query`, `unknown host`, `bad
+        request`, `invalid parameter`, `invalid filter`, `query type not
+        allowed`, `unauthorized`, `upload refused`, `method not allowed`,
+        `server error` — so clients can branch on it without parsing anything
+        else.
+      type: object
+      required:
+        - code
+        - message
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+          enum:
+            - 0
+          description: 0 marks a refusal or a failure; `db.promise.result` sees a falsy code.
+        message:
+          type: string
+          description: The generic refusal message.
+        detail:
+          type: string
+          description: |
+            The internal detail that otherwise goes only to the server log.
+            Present only while the adapter runs with debug enabled, which is a
+            development setting.
+
+    Row:
+      description: |
+        One result row. Its keys are the columns the allowlisted query selects,
+        so they depend on the query, and its values are whatever the database
+        driver reports — strings, numbers or null.
+      type: object
+      additionalProperties: true
+
+    Sign:
+      description: |
+        Comparison type, matched case-insensitively. Every accepted sign maps to
+        exactly one fixed operator: `eq` `=`, `ne` `<>`, `lt` `<`, `le` `<=`,
+        `gt` `>`, `ge` `>=`, `like` `LIKE` (wildcards are part of the value,
+        chosen by the site), `in` and `i` `IN (?, …)`, `notin` and `ni`
+        `NOT IN (?, …)`, `btw` and `between` `BETWEEN ? AND ?`. Any other sign is
+        refused with `invalid filter`.
+      type: string
+      enum:
+        - eq
+        - ne
+        - lt
+        - le
+        - gt
+        - ge
+        - like
+        - in
+        - i
+        - notin
+        - ni
+        - btw
+        - between
+
+    Filter:
+      description: |
+        One dynamic condition. It is applied only when all of the following
+        hold, and the request is refused otherwise: `column` is in the query's
+        allowed column list (which lives in the adapter configuration, never in
+        client input) and matches `^[A-Za-z_][A-Za-z0-9_.]*$`; `sign` maps to
+        exactly one fixed operator; the value has the shape that operator needs
+        and every element is a scalar; and the query's SQL carries the
+        `{filters}` marker exactly once, written directly after `WHERE`. The
+        adapter replaces the marker with the conditions joined by ` AND `, or
+        with `1 = 1` when there are no filters, and binds the statement's own
+        parameters before the marker, then the filter values, then the
+        parameters after it. Values are bound, never concatenated. When the
+        client means null it sends the empty string. `format` is advisory: the
+        reference adapter converts values only for `DATE`, and unknown hints are
+        ignored without changing the operator or the column.
+      type: object
+      required:
+        - column
+        - sign
+      additionalProperties: false
+      properties:
+        column:
+          type: string
+          pattern: ^[A-Za-z_][A-Za-z0-9_.]*$
+          description: Column name from the query's allowed column list.
+        sign:
+          $ref: "#/components/schemas/Sign"
+        value:
+          description: |
+            The comparison value: a scalar for `eq`, `ne`, `lt`, `le`, `gt`, `ge`
+            and `like`; an array of 1 to N scalars for `in`, `i`, `notin` and
+            `ni`, where N is the adapter's configured maximum (default 100); and
+            an array of exactly 2 scalars for `btw` and `between`.
+          oneOf:
+            - type: string
+            - type: number
+            - type: boolean
+            - type: "null"
+            - type: array
+              items:
+                oneOf:
+                  - type: string
+                  - type: number
+                  - type: boolean
+                  - type: "null"
+        format:
+          type: string
+          description: Advisory formatting hint such as `DATE`; the empty string when the client has none.
+
+    QueryPayload:
+      description: |
+        The query payload the client sends as a JSON body on POST, PUT and
+        DELETE. `ja_paging` is not part of it: paging is a read-only concern and
+        reads travel by GET. `ja_decode` is reserved. Anything beyond host,
+        name, parameters and filters MUST be ignored or refused — the client
+        never sends SQL, fragments of SQL, or operator characters.
+      type: object
+      required:
+        - ja_type
+        - ja_name
+      additionalProperties: false
+      properties:
+        ja_host:
+          type: string
+          description: |
+            Host id selecting the database connection and the query allowlist.
+            When it is absent the adapter MAY fall back to its configured
+            default host; an unknown host is refused with `unknown host`.
+        ja_type:
+          type: string
+          enum:
+            - setDBFunc
+          description: |
+            Writes run as `setDBFunc` only, and only on POST, PUT and DELETE.
+            The named query MUST be marked as a write in the host's allowlist,
+            and a read type on these methods is refused with
+            `query type not allowed`.
+        ja_name:
+          type: string
+          description: |
+            Query name, looked up in the selected host's server-side allowlist.
+            An unknown name is refused with `unknown query`.
+        ja_param:
+          type: array
+          description: |
+            Positional parameter values, one element per `?` placeholder in the
+            statement. An element is a scalar, or a flat object whose values are
+            bound in key order; deeper nesting is refused with `invalid
+            parameter`. A count that does not match the statement's placeholders
+            is refused with `invalid parameter`.
+          items:
+            oneOf:
+              - type: string
+              - type: number
+              - type: boolean
+              - type: "null"
+              - type: object
+                description: A flat object; its values bind in key order.
+                additionalProperties:
+                  oneOf:
+                    - type: string
+                    - type: number
+                    - type: boolean
+                    - type: "null"
+        ja_decode:
+          type: boolean
+          description: Reserved; the reference adapter ignores it.
+        ja_filter:
+          type: array
+          description: |
+            Dynamic conditions, zero or more. The client sends none on a plain
+            insert, and a filter sent to a query without the `{filters}` marker
+            is refused with `invalid filter`.
+          items:
+            $ref: "#/components/schemas/Filter"
