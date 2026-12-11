@@ -239,7 +239,8 @@ public class DatabaseServletTest {
         // into the heap (the write never reaches the database).
         byte[] huge = new byte[(int) HttpSupport.MAX_BODY_BYTES + 1];
         java.util.Arrays.fill(huge, (byte) ' ');
-        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, new String(huge, java.nio.charset.StandardCharsets.UTF_8));
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, new String(huge, java.nio.charset.StandardCharsets.UTF_8))
+                .header("X-JA-Version", "2");
         req.contentType("application/json; charset=UTF-8");
         FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
         servlet.service(req, resp);
@@ -254,7 +255,8 @@ public class DatabaseServletTest {
         // Parity with the PHP reference: a malformed write body answers the
         // handled-refusal shape, not HTTP 500 "server error".
         FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
-        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, "{not json");
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, "{not json")
+                .header("X-JA-Version", "2");
         req.contentType("application/json; charset=UTF-8");
         servlet.service(req, resp);
         assertEquals(200, resp.getStatus());

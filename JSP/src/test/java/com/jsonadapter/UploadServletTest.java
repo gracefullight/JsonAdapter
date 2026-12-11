@@ -53,7 +53,8 @@ public class UploadServletTest {
     }
 
     private JsonNode invoke(String folder, String type, String filename, byte[] content, String contentType) throws Exception {
-        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, null);
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, null)
+                .header("X-JA-Version", "2");
         if (folder != null) req.param("folder", folder);
         if (type != null) req.param("type", type);
         req.part("file", new FakeServletSupport.FakePart(filename, content, contentType));
@@ -142,7 +143,8 @@ public class UploadServletTest {
 
     @Test
     void missingFileIsRefused() throws Exception {
-        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, null);
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, null)
+                .header("X-JA-Version", "2");
         req.param("folder", "doc");
         req.param("type", "document");
         FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
