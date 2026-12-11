@@ -166,7 +166,9 @@ public sealed class UploadTests
     public async Task GetIsNotAcceptedByTheUploadEndpoint()
     {
         using var harness = new UploadHarness();
-        using var response = await harness.Client.GetAsync("/upload");
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/upload");
+        request.Headers.Add("X-JA-Version", "2");
+        using var response = await harness.Client.SendAsync(request);
         Assert.Equal(405, (int)response.StatusCode);
         var (_, body) = await TestHttp.ReadAsync(response);
         Assert.Equal(0, body["code"]!.GetValue<int>());
