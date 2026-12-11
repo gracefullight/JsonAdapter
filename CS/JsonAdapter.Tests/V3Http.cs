@@ -6,9 +6,9 @@ using Xunit;
 namespace JsonAdapter.Tests;
 
 /// <summary>
-/// HTTP helpers for the v3 endpoints: every request carries X-JA-Version: 3
-/// unless a test overrides it, and the readers pin the exact success and
-/// problem content types the contract demands.
+/// HTTP helpers for the v3 endpoints: the v3 protocol is the default, so no
+/// X-JA-Version header is sent unless a test overrides it, and the readers pin
+/// the exact success and problem content types the contract demands.
 /// </summary>
 internal static class V3Http
 {
@@ -16,7 +16,7 @@ internal static class V3Http
         HttpClient client,
         HttpMethod method,
         string uri,
-        string? version = "3",
+        string? version = null,
         HttpContent? content = null)
     {
         using var request = new HttpRequestMessage(method, uri);

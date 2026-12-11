@@ -5,7 +5,10 @@ using Xunit;
 
 namespace JsonAdapter.Tests;
 
-/// <summary>HTTP helpers that return the contract envelope (status plus body).</summary>
+/// <summary>
+/// HTTP helpers for the v2 endpoints: every request opts into the legacy
+/// protocol with X-JA-Version: 2, since an absent header now means v3.
+/// </summary>
 internal static class TestHttp
 {
     public static string Query(params (string Key, string Value)[] parts)
@@ -15,7 +18,9 @@ internal static class TestHttp
 
     public static async Task<(int Status, JsonObject Body)> GetAsync(HttpClient client, params (string Key, string Value)[] query)
     {
-        using var response = await client.GetAsync("/json_adapter?" + Query(query));
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/json_adapter?" + Query(query));
+        request.Headers.Add("X-JA-Version", "2");
+        using var response = await client.SendAsync(request);
         return await ReadAsync(response);
     }
 
@@ -29,6 +34,7 @@ internal static class TestHttp
         {
             Content = JsonContent.Create(payload),
         };
+        request.Headers.Add("X-JA-Version", "2");
         configure?.Invoke(request);
         using var response = await client.SendAsync(request);
         return await ReadAsync(response);
