@@ -46,7 +46,7 @@ internal static class TestHttp
         byte[]? content,
         params (string Key, string Value)[] fields)
     {
-        return await PostUploadAsync(client, fileName, content, version: null, fields);
+        return await PostUploadAsync(client, fileName, content, version: "2", fields);
     }
 
     public static async Task<(int Status, JsonObject Body)> PostUploadAsync(
