@@ -68,19 +68,25 @@ public class JsonAdapterServlet extends HttpServlet {
 
     /**
      * Returns true when the request selects protocol v3. A missing header means
-     * v2; a present value other than "3" is refused by {@link #service}.
+     * v3; {@code X-JA-Version: 2} selects the legacy v2 path.
      */
     static boolean isV3(HttpServletRequest req) {
-        return "3".equals(req.getHeader(VERSION_HEADER));
+        String version = req.getHeader(VERSION_HEADER);
+        return version == null || "3".equals(version);
     }
 
-    static boolean hasVersionHeader(HttpServletRequest req) {
-        return req.getHeader(VERSION_HEADER) != null;
+    /**
+     * Returns true when the request carries an X-JA-Version value that is
+     * neither {@code 3} nor {@code 2}; {@link #service} refuses it with 400.
+     */
+    static boolean hasUnsupportedVersion(HttpServletRequest req) {
+        String version = req.getHeader(VERSION_HEADER);
+        return version != null && !"3".equals(version) && !"2".equals(version);
     }
 
     @Override
     protected void service(HttpServletRequest req, HttpServletResponse resp) throws IOException {
-        if (hasVersionHeader(req) && !isV3(req)) {
+        if (hasUnsupportedVersion(req)) {
             String version = req.getHeader(VERSION_HEADER);
             HttpSupport.log(config, "unsupported protocol version", String.valueOf(version));
             HttpSupport.writeProblem(resp, 400, "bad_request", "Bad request",

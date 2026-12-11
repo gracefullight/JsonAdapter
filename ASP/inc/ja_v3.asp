@@ -3,8 +3,9 @@
 ' Contract: docs/backend-contract.md Part B and docs/openapi-v3.yaml.
 '
 ' Version selection (B.1):
-'   X-JA-Version missing  -> v2, handled by the existing code path unchanged.
+'   X-JA-Version missing  -> v3 (the default), this file.
 '   X-JA-Version: 3       -> v3, this file.
+'   X-JA-Version: 2       -> v2, handled by the existing code path unchanged.
 '   any other present value -> 400 bad_request (JaVersionProblem).
 '
 ' The auth hook result convention (B.8) is documented in README.md and in
@@ -21,7 +22,7 @@ Function JaVersionProblem(config)
     End If
 End Function
 
-' True when the request selected v3 with X-JA-Version: 3.
+' True when the request selected v3: the header is missing or "3".
 Function JaIsV3Request()
     JaIsV3Request = JaVersionIsV3(JaRequestVersion())
 End Function

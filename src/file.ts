@@ -60,7 +60,13 @@ export const file = {
             formData.append('height', String(option.pixel[1]));
           }
 
-          fetch(uploadPath, { method: 'post', body: formData })
+          fetch(uploadPath, {
+            method: 'post',
+            // Legacy (2.x) upload: speak protocol v2 explicitly, since the
+            // server defaults to v3 when the header is absent.
+            headers: { 'X-JA-Version': '2' },
+            body: formData,
+          })
             .then((response) => response.json())
             .then((result) => {
               callback(result);
@@ -71,6 +77,9 @@ export const file = {
             });
         });
       } else {
+        // iframe fallback, for browsers without FormData. A plain form post
+        // cannot set headers, so this path cannot send X-JA-Version: 2 and the
+        // server (v3 by default) will treat the upload as v3.
         input.addEventListener('change', function (this: HTMLInputElement) {
           const t = new Date().getTime();
           const jaTarget = 'JA_Form' + t;

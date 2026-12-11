@@ -17,15 +17,16 @@ it implements — the PHP adapter proves that its v2 responses match
 This document covers two protocol versions:
 
 - **v2 (legacy, still supported)** — the original wire format used by existing
-  pages. Adapters MUST keep accepting v2 requests unchanged.
-- **v3** — the 3.0 wire format. A request selects v3 by sending the
-  `X-JA-Version: 3` header. A request with no `X-JA-Version` header is v2.
+  pages. A request selects it with the `X-JA-Version: 2` header. Adapters MUST
+  keep accepting v2 requests exactly as before.
+- **v3 (the default)** — the 3.0 wire format. A request with no
+  `X-JA-Version` header, or with `X-JA-Version: 3`, is v3.
 
 ## Version selection and compatibility
 
-| Topic | v2 (legacy, still supported) | v3 |
+| Topic | v2 (legacy, still supported) | v3 (default) |
 | --- | --- | --- |
-| Version selection | No `X-JA-Version` header (missing header means v2) | `X-JA-Version: 3` header; a present value other than `3` is refused with `400 bad_request` (reserved for future versions) |
+| Version selection | `X-JA-Version: 2` header | No `X-JA-Version` header, or `X-JA-Version: 3`; any other present value is refused with `400 bad_request` (reserved for future versions) |
 | Endpoints | `json_adapter.*`, `upload.*` | Same endpoint files |
 | Operation choice | Client sends `ja_type` (`getDBFunc` / `getDBCust` / `setDBFunc`) and HTTP method | Server decides from the configured query kind (`read` / `write`) |
 | Read | `GET` with `ja_type=getDBFunc` (or `getDBCust`) | `GET` with `name`, `params`, optional `filter`, optional `page`/`size` |
@@ -48,8 +49,9 @@ endpoint implementation.
 
 ## Part A — v2 (legacy, still supported)
 
-The v2 protocol is the original JsonAdapter wire format. Adapters MUST continue
-to accept v2 requests exactly as described here so existing pages keep working.
+The v2 protocol is the original JsonAdapter wire format, selected by
+`X-JA-Version: 2`. Adapters MUST continue to accept v2 requests exactly as
+described here so existing pages keep working.
 
 ### A.1. Endpoints and deployment
 
@@ -374,9 +376,10 @@ Configuration keys: `debug`, `log`, `default_host`, `auth.hook`,
 
 ## Part B — v3 (JsonAdapter 3.0)
 
-v3 is added beside v2. A v3 request is identified by the `X-JA-Version: 3`
-header. A request without that header is v2 and MUST be handled by the v2
-rules above. Adapters MUST keep accepting v2 requests unchanged.
+v3 is the default protocol. A request without an `X-JA-Version` header, or with
+`X-JA-Version: 3`, is served by v3. A request with `X-JA-Version: 2` MUST be
+handled by the v2 rules above. Adapters MUST keep accepting v2 requests
+unchanged.
 
 ### B.1. Endpoints and version selection
 
@@ -385,13 +388,14 @@ v3 uses the same endpoint files as v2 (for example `json_adapter.php` and
 
 | Header | Protocol |
 | --- | --- |
-| missing | v2 (legacy) |
+| missing | v3 (default) |
 | `X-JA-Version: 3` | v3 |
+| `X-JA-Version: 2` | v2 (legacy) |
 | present with any other value | refused with `400 bad_request` (reserved for future versions) |
 
-A missing `X-JA-Version` header means v2. A present value other than `3` MUST be
-refused with `400 bad_request` and code `bad_request`; it MUST NOT be treated as
-v2. This keeps future protocol versions unambiguous.
+A missing `X-JA-Version` header means v3. A present value that is neither `3`
+nor `2` MUST be refused with `400 bad_request` and code `bad_request`; it MUST
+NOT be treated as v2 or v3. This keeps future protocol versions unambiguous.
 
 The `X-JA-Version` header is a normal custom header. Cross-origin browser
 requests that include it trigger a CORS preflight, which is part of the CSRF
@@ -738,7 +742,7 @@ Error mapping:
 
 | Status | `code` | When |
 | --- | --- | --- |
-| 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values (non-integer `page`/`size`, `page` below 1, `size` below 1), or a present `X-JA-Version` value other than `3` |
+| 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values (non-integer `page`/`size`, `page` below 1, `size` below 1), or a present `X-JA-Version` value other than `3` or `2` |
 | 401 | `unauthenticated` | no authenticated identity when the auth hook requires one |
 | 403 | `forbidden` | auth hook refused the request (including a hook that throws) or no hook is configured for a write/upload |
 | 404 | `unknown_query` | query name is not in the server allowlist |
@@ -923,7 +927,8 @@ Response headers on every v3 response (success and error):
 ### B.9. Uploads
 
 v3 uploads use the same endpoint file as v2 and the same server-side safety
-rules. A v3 upload request is identified by `X-JA-Version: 3`.
+rules. A v3 upload is any upload request that is not `X-JA-Version: 2` (no
+header or `X-JA-Version: 3`).
 
 Rules (same as v2, restated):
 
@@ -1017,7 +1022,7 @@ Cache-Control: no-store
 
 ### B.10. v3 checklist for adapters
 
-1. Detect `X-JA-Version`: missing means v2 unchanged; `3` means v3; any other present value is refused with `400 bad_request`.
+1. Detect `X-JA-Version`: missing means v3 (the default); `3` means v3; `2` means the v2 rules unchanged; any other present value is refused with `400 bad_request`.
 2. Route reads to `GET` + query config `kind: read`; route writes to `POST` + query config `kind: write`.
 3. Refuse method/kind mismatches with `405 wrong_method`.
 4. Resolve queries by server-side name only; return `404 unknown_query` for unknown names.

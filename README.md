@@ -93,10 +93,11 @@ CDN copy cannot reach your backend. Serve the file from your own origin.
 
 ## 3.0 API
 
-The 3.0 API is a promise-based API that speaks protocol v3 with
-`X-JA-Version: 3`. It lives beside the 2.x API, which keeps working unchanged
-and keeps speaking v2. See [docs/backend-contract.md](docs/backend-contract.md)
-Part B for the wire contract.
+The 3.0 API is a promise-based API that speaks protocol v3, which is the
+backend default (`X-JA-Version: 3` or no header at all). It lives beside the
+2.x API, which keeps working unchanged and now sends `X-JA-Version: 2` to keep
+speaking v2. See [docs/backend-contract.md](docs/backend-contract.md) Part B
+for the wire contract.
 
 ``` js
 import * as db from '@gracefullight/json-adapter';
@@ -165,9 +166,14 @@ or `bad_response`.
 
 ## Migrating from 2.x
 
-The 2.x API is deprecated but still supported. The new API is opt-in: nothing
-changes until you call the new functions. [docs/migration-2-to-3.md](docs/migration-2-to-3.md)
-covers the client calls and each adapter's server configuration in full.
+The 2.x API is deprecated but still supported. The backend now serves v3 by
+default, so the 2.x API sends `X-JA-Version: 2` on every request to keep the v2
+behavior. [docs/migration-2-to-3.md](docs/migration-2-to-3.md) covers the client
+calls and each adapter's server configuration in full.
+
+**Upgrade the client bundle together with the server files.** If you replace
+only the server adapter and keep an old 2.x client bundle (one that sends no
+`X-JA-Version` header), your pages will receive v3 responses and break.
 
 | 2.x | 3.0 |
 | --- | --- |
@@ -581,6 +587,7 @@ Every request carries these headers:
 | Header | Value |
 | --- | --- |
 | `content-type` | `application/json; charset=UTF-8` |
+| `x-ja-version` | `2` (the 2.x API opts into the legacy protocol; the server defaults to v3) |
 | `x-ja-callfrom` | url of the calling page |
 | `x-ja-calltime` | unix time in seconds |
 | `cache-control` | `no-cache` |

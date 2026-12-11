@@ -142,9 +142,14 @@ final class V3Test extends TestCase
 
     // -- version selection -------------------------------------------------
 
-    public function testMissingVersionHeaderStaysV2(): void
+    public function testMissingVersionHeaderSelectsV3(): void
     {
-        self::assertSame('v2', ja_protocol_version([]));
+        self::assertSame('v3', ja_protocol_version([]));
+    }
+
+    public function testVersionTwoSelectsV2(): void
+    {
+        self::assertSame('v2', ja_protocol_version(['X-JA-Version' => '2']));
     }
 
     public function testVersionThreeSelectsV3(): void
@@ -167,7 +172,7 @@ final class V3Test extends TestCase
     /** @return array<string, array{0: string}> */
     public static function badVersionProvider(): array
     {
-        return ['2' => ['2'], '3.0' => ['3.0'], 'four' => ['four'], 'empty' => ['']];
+        return ['4' => ['4'], '3.0' => ['3.0'], 'four' => ['four'], 'empty' => ['']];
     }
 
     public function testProblemBodyHasTheContractFields(): void

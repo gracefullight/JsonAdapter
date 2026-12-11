@@ -93,8 +93,9 @@ CDN 빌드도 같은 방식으로 동작하지만, 요청 경로는 스크립트
 
 ## 3.0 API
 
-3.0 API는 `X-JA-Version: 3`으로 protocol v3를 사용하는 promise 기반 API입니다.
-2.x API 옆에 나란히 있으며, 2.x는 바뀌지 않고 그대로 v2로 동작합니다. 요청 규격은
+3.0 API는 backend 기본값이 된 protocol v3(`X-JA-Version: 3` 또는 헤더 없음)를 사용하는
+promise 기반 API입니다. 2.x API 옆에 나란히 있으며, 2.x는 바뀌지 않고 그대로 동작하되
+이제 v2를 유지하기 위해 `X-JA-Version: 2`를 보냅니다. 요청 규격은
 [docs/backend-contract.md](docs/backend-contract.md)의 Part B를 참고하세요.
 
 ``` js
@@ -164,9 +165,12 @@ non-2xx 응답이면 RFC 9457 problem details 본문에서 이 값들을 채우�
 
 ## 2.x에서 옮기기
 
-2.x API는 deprecated 되었지만 계속 지원됩니다. 새 API는 선택 사항입니다: 새 함수를
-호출하기 전까지는 아무것도 바뀌지 않습니다. 클라이언트 호출과 어댑터별 서버 설정은
-[docs/migration-2-to-3.md](docs/migration-2-to-3.md)를 참고하세요.
+2.x API는 deprecated 되었지만 계속 지원됩니다. backend는 이제 기본으로 v3를 서빙하므로
+2.x API는 모든 요청에 `X-JA-Version: 2`를 보내 v2 동작을 유지합니다. 클라이언트 호출과
+어댑터별 서버 설정은 [docs/migration-2-to-3.md](docs/migration-2-to-3.md)를 참고하세요.
+
+**클라이언트 번들과 서버 파일은 함께 올리세요.** 서버 어댑터만 교체하고 헤더를 보내지 않는
+예전 2.x 클라이언트 번들을 그대로 두면, 이제 v3 응답을 받게 되어 페이지가 깨집니다.
 
 | 2.x | 3.0 |
 | --- | --- |
@@ -574,6 +578,7 @@ ja_filter[0][format]=
 | Header | 값 |
 | --- | --- |
 | `content-type` | `application/json; charset=UTF-8` |
+| `x-ja-version` | `2` (2.x API가 legacy protocol을 명시적으로 선택; 서버 기본값은 v3) |
 | `x-ja-callfrom` | 요청한 페이지의 url |
 | `x-ja-calltime` | unix time (초) |
 | `cache-control` | `no-cache` |

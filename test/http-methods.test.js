@@ -65,13 +65,23 @@ describe('db.get', () => {
     expect(fetchMock.calls[0].url).toBe('http://example.com/custom?keep=1&a=1');
   });
 
-  it('attaches call metadata headers', async () => {
+  it('attaches call metadata headers, including X-JA-Version: 2', async () => {
     db.get({ host: 'h', name: 'n', param: [] });
     const headers = fetchMock.calls[0].options.headers;
     expect(headers['content-type']).toBe('application/json; charset=UTF-8');
+    expect(headers['X-JA-Version']).toBe('2');
     expect(headers['x-ja-callfrom']).toBe(window.location.href);
     expect(headers['cache-control']).toBe('no-cache');
     expect(Number.isInteger(Number(headers['x-ja-calltime']))).toBe(true);
+  });
+
+  it('sends X-JA-Version: 2 on every 2.x write method', async () => {
+    db.post({ host: 'h', name: 'n', param: [] });
+    db.put({ host: 'h', name: 'n', param: [] });
+    db.delete({ host: 'h', name: 'n', param: [] });
+    for (const call of fetchMock.calls) {
+      expect(call.options.headers['X-JA-Version']).toBe('2');
+    }
   });
 
   it('consumes and clears queued filters', async () => {

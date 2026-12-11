@@ -12,8 +12,9 @@ info:
     the X-JA-Version header.
 
     Version selection:
-    - missing X-JA-Version header: handle as v2 (see docs/openapi.yaml)
+    - missing X-JA-Version header: handle as v3 (this document, the default)
     - X-JA-Version: 3: handle as v3 (this document)
+    - X-JA-Version: 2: handle as the legacy v2 contract (see docs/openapi.yaml)
     - any other present X-JA-Version value: refuse with 400 bad_request
       (reserved for future versions)
 
@@ -59,17 +60,18 @@ servers:
 
 tags:
   - name: queries
-    description: "v3 query endpoint (GET read, POST write) selected by X-JA-Version: 3."
+    description: "v3 query endpoint (GET read, POST write), the default protocol; X-JA-Version: 3 selects it explicitly."
   - name: uploads
-    description: "v3 upload endpoint selected by X-JA-Version: 3."
+    description: "v3 upload endpoint, the default protocol; X-JA-Version: 2 selects the legacy upload."
 
 paths:
   /json_adapter:
     description: |
       The v3 query endpoint (same endpoint file as v2, e.g. json_adapter.php).
-      The v3 contract is selected by the `X-JA-Version: 3` header. A missing
-      X-JA-Version means v2; a present value other than `3` is refused with
-      400 bad_request. Reads are GET; writes are POST with a JSON body.
+      The v3 contract is the default: it is selected when the `X-JA-Version`
+      header is absent or `3`. `X-JA-Version: 2` selects the legacy v2 contract;
+      any other present value is refused with 400 bad_request. Reads are GET;
+      writes are POST with a JSON body.
     get:
       tags:
         - queries
@@ -84,7 +86,7 @@ paths:
         clamped to 10000; missing size uses the configured default; size without
         page is ignored.
       parameters:
-        - $ref: "#/components/parameters/XJaVersionRequired"
+        - $ref: "#/components/parameters/XJaVersionOptional"
         - name: name
           in: query
           required: true
@@ -164,7 +166,7 @@ paths:
         the WHERE clause belongs to the server-side query. Auth hook is required.
         A non-JSON Content-Type is refused with 415 unsupported_type.
       parameters:
-        - $ref: "#/components/parameters/XJaVersionRequired"
+        - $ref: "#/components/parameters/XJaVersionOptional"
       requestBody:
         required: true
         content:
@@ -201,20 +203,21 @@ paths:
   /upload:
     description: |
       The v3 upload endpoint (same endpoint file as v2, e.g. upload.php).
-      Selected by the `X-JA-Version: 3` header. A missing X-JA-Version means v2;
-      a present value other than `3` is refused with 400 bad_request.
+      The v3 contract is the default: it is selected when the `X-JA-Version`
+      header is absent or `3`. `X-JA-Version: 2` selects the legacy v2 upload;
+      any other present value is refused with 400 bad_request.
     post:
       tags:
         - uploads
       operationId: uploadFileV3
       summary: Upload a file (v3)
       description: |
-        v3 upload selected by X-JA-Version: 3. Same server-side safety rules as v2
+        v3 upload, the default protocol. Same server-side safety rules as v2
         (folder map, type rules, content sniffing, server-generated names, auth hook required).
-        Missing X-JA-Version means v2; a present value other than `3` is 400 bad_request.
+        The header is optional: absent or `3` is v3, `2` is the legacy v2 upload, any other value is 400 bad_request.
         Success returns HTTP 201; errors return RFC 9457 problem details.
       parameters:
-        - $ref: "#/components/parameters/XJaVersionRequired"
+        - $ref: "#/components/parameters/XJaVersionOptional"
       requestBody:
         required: true
         content:
@@ -261,16 +264,18 @@ paths:
           $ref: "#/components/responses/V3ServerError"
 components:
   parameters:
-    XJaVersionRequired:
+    XJaVersionOptional:
       name: X-JA-Version
       in: header
-      required: true
+      required: false
       description: |
-        Selects the v3 contract. Must be `3`. A missing header means v2 (not this
-        document); a present value other than `3` is refused with 400 bad_request.
+        Selects the protocol. Absent or `3` selects v3 (this document); `2`
+        selects the legacy v2 contract (docs/openapi.yaml); any other present
+        value is refused with 400 bad_request.
       schema:
         type: string
         enum:
+          - "2"
           - "3"
 
   headers:
@@ -291,7 +296,7 @@ components:
       description: |
         Bad request (400). Includes malformed JSON/query, missing/unknown params,
         bad filter shape/operator/value, invalid paging values (non-integer page/size,
-        page < 1, size < 1), or a present X-JA-Version value other than "3".
+        page < 1, size < 1), or a present X-JA-Version value other than "3" or "2".
       content:
         application/problem+json:
           schema:

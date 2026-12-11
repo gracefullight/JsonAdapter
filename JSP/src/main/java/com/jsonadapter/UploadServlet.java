@@ -40,7 +40,7 @@ public class UploadServlet extends HttpServlet {
 
     @Override
     protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws IOException {
-        if (JsonAdapterServlet.hasVersionHeader(req) && !JsonAdapterServlet.isV3(req)) {
+        if (JsonAdapterServlet.hasUnsupportedVersion(req)) {
             String version = req.getHeader(JsonAdapterServlet.VERSION_HEADER);
             HttpSupport.log(config, "unsupported protocol version", String.valueOf(version));
             HttpSupport.writeProblem(resp, 400, "bad_request", "Bad request",
@@ -90,7 +90,7 @@ public class UploadServlet extends HttpServlet {
 
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
-        if (JsonAdapterServlet.hasVersionHeader(req) && !JsonAdapterServlet.isV3(req)) {
+        if (JsonAdapterServlet.hasUnsupportedVersion(req)) {
             String version = req.getHeader(JsonAdapterServlet.VERSION_HEADER);
             HttpSupport.log(config, "unsupported protocol version", String.valueOf(version));
             HttpSupport.writeProblem(resp, 400, "bad_request", "Bad request",

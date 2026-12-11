@@ -41,12 +41,13 @@ The same endpoint files serve both protocols. The request header selects one:
 
 | `X-JA-Version` | Protocol |
 | --- | --- |
-| missing | v2 (Part A) - behaves exactly as before |
+| missing | v3 (Part B) - the default |
 | `3` | v3 (Part B) |
+| `2` | v2 (Part A) - the legacy protocol, unchanged |
 | any other value | refused: `400 application/problem+json` `bad_request` |
 
 v3 requests carry no `ja_host`/`ja_type`: the server-side query definition
-decides everything. Existing v2 pages keep working unchanged.
+decides everything. v2 stays available for existing pages through the header.
 
 ### v3 configuration
 

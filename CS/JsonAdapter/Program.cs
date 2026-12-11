@@ -27,18 +27,19 @@ app.Map("/json_adapter", async (
     var method = http.Request.Method.ToUpperInvariant();
     var ip = http.Connection.RemoteIpAddress?.ToString();
 
-    // Protocol selection: an absent X-JA-Version is the v2 behavior, byte
-    // for byte; "3" selects the v3 engine; any other present value —
-    // including an empty one — is a 400 problem.
+    // Protocol selection: an absent X-JA-Version selects v3, "3" also selects
+    // v3, "2" selects the legacy v2 behavior byte for byte; any other present
+    // value is a 400 problem. (An empty header value is dropped by the HTTP
+    // stack, so it is indistinguishable from an absent header.)
     var versionHeader = http.Request.Headers["X-JA-Version"];
     var version = versionHeader.Count == 0 ? "" : versionHeader.ToString();
-    if (version == "3")
+    if (version == "3" || version.Length == 0)
     {
         var v3 = new QueryEngineV3(config, auth, jaLog);
         await (await v3.HandleAsync(http, method, cancellationToken)).WriteAsync(http, cancellationToken);
         return;
     }
-    if (version.Length > 0)
+    if (version != "2")
     {
         jaLog.Event(config, ip, "refused: unsupported X-JA-Version", version);
         await JaProblem.WriteAsync(http, 400, JaProblem.Body(400, "bad_request", $"X-JA-Version {version}", config.Debug), cancellationToken);
@@ -80,12 +81,12 @@ app.Map("/upload", async (
 
     var versionHeader = http.Request.Headers["X-JA-Version"];
     var version = versionHeader.Count == 0 ? "" : versionHeader.ToString();
-    if (version == "3")
+    if (version == "3" || version.Length == 0)
     {
         await (await handler.HandleV3Async(http, cancellationToken)).WriteAsync(http, cancellationToken);
         return;
     }
-    if (version.Length > 0)
+    if (version != "2")
     {
         jaLog.Event(config, ip, "refused: unsupported X-JA-Version", version);
         await JaProblem.WriteAsync(http, 400, JaProblem.Body(400, "bad_request", $"X-JA-Version {version}", config.Debug), cancellationToken);

@@ -21,6 +21,9 @@ export function request(
     method: method,
     headers: {
       'content-type': 'application/json; charset=UTF-8',
+      // The 2.x API speaks protocol v2; the server now defaults to v3, so
+      // every legacy request has to name its protocol explicitly.
+      'X-JA-Version': '2',
       'x-ja-callfrom':
         typeof document !== 'undefined' && document.location
           ? document.location.href
