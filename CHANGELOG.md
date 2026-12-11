@@ -1,9 +1,6 @@
 # Changelog
 
-## Unreleased
-
-**BREAKING** (the release number is decided by the owner; the package version
-is not bumped here.)
+## 3.1.0
 
 Protocol v3 is now the default and protocol v2 is opt-in. Previously a request
 without `X-JA-Version` was served as v2 and `X-JA-Version: 3` selected v3; now a
@@ -12,9 +9,9 @@ request without the header (or with `X-JA-Version: 3`) is served as v3, and
 still `400 bad_request`. This applies to the query and the upload endpoint in
 every adapter (PHP, JSP, .NET and Classic ASP).
 
-* A site that upgrades only the server files while keeping an old 2.x client
+* Upgrade the client bundle together with the server files: an old 2.x client
   bundle (one that sends no `X-JA-Version` header) now receives v3 responses
-  and breaks. Upgrade the client bundle together with the server files.
+  from the upgraded server and breaks.
 * The 2.x client API now sends `X-JA-Version: 2` on every request (reads,
   writes and uploads), so old call sites keep working against an upgraded
   server. The 3.x API keeps speaking v3.
