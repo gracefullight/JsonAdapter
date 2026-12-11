@@ -131,10 +131,11 @@ public sealed class V3UploadTests
     }
 
     [Fact]
-    public async Task MissingVersionOnUploadKeepsTheV2Shape()
+    public async Task VersionTwoOnUploadKeepsTheV2Shape()
     {
         using var harness = new UploadHarness();
-        var (status, body) = await harness.UploadAsync("notes.txt", "hello\n"u8.ToArray(), ("folder", "doc"));
+        using var response = await UploadRawAsync(harness, "notes.txt", "hello\n"u8.ToArray(), "2", ("folder", "doc"));
+        var (status, body) = await TestHttp.ReadAsync(response);
 
         Assert.Equal(200, status);
         Assert.Equal(1, (int?)body["code"]);

@@ -38,7 +38,7 @@ On Error GoTo 0
 
 method = CStr(Request.ServerVariables("REQUEST_METHOD"))
 
-' Version gate (B.1): a present X-JA-Version other than 3 is 400 bad_request.
+' Version gate (B.1): a present X-JA-Version other than 3 or 2 is 400 bad_request.
 Set versionProblem = JaVersionProblem(cfg)
 If Not versionProblem Is Nothing Then
     JaSendProblem 400, versionProblem
@@ -65,7 +65,7 @@ If JaIsV3Request() Then
     Response.End
 End If
 
-' v2 path: unchanged.
+' v2 path (X-JA-Version: 2): unchanged.
 On Error Resume Next
 Set payload = JaParseRequest(method)
 If Err.Number <> 0 Then

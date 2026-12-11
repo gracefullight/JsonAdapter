@@ -4,7 +4,8 @@ The reference implementation of the JsonAdapter backend contract
 ([../docs/backend-contract.md](../docs/backend-contract.md)) in plain PHP:
 8.2 or newer, PDO with prepared statements, no framework, and no Composer
 runtime dependency. It serves both protocol versions from the same endpoint
-files: v2 (no `X-JA-Version` header) and v3 (`X-JA-Version: 3`). The APIs are
+files: v3 (the default; no `X-JA-Version` header or `X-JA-Version: 3`) and v2
+(`X-JA-Version: 2`, the legacy protocol). The APIs are
 also described as OpenAPI 3.1 documents ([../docs/openapi.yaml](../docs/openapi.yaml)
 for v2, [../docs/openapi-v3.yaml](../docs/openapi-v3.yaml) for v3) that every
 adapter must conform to; `tests/OpenApiConformanceTest.php` and
@@ -109,8 +110,8 @@ name; `null` for uploads) in its context. A hook that throws is treated as
 
 ## Protocol v3
 
-`X-JA-Version: 3` selects v3; a missing header stays on v2 (unchanged), and
-any other value is `400 bad_request`. v2 and v3 share the endpoint files,
+`X-JA-Version: 2` selects the legacy v2; no header (or `X-JA-Version: 3`) is v3,
+and any other value is `400 bad_request`. v2 and v3 share the endpoint files,
 the upload policy and the host/DSN configuration. The full rules are
 [../docs/backend-contract.md](../docs/backend-contract.md) Part B; the
 OpenAPI description is [../docs/openapi-v3.yaml](../docs/openapi-v3.yaml).

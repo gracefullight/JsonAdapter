@@ -86,11 +86,12 @@ is used by the tests), parameterized commands only, and no other dependency.
 - `Uploads.Types` — allowed extensions, content-detected MIME types,
   `MaxSize` and image dimension limits, keyed by the client `type` hint.
 
-## Protocol v3 (X-JA-Version: 3)
+## Protocol v3 (the default)
 
 Protocol selection is per request: a request without the `X-JA-Version`
-header behaves exactly as v2 above; `X-JA-Version: 3` selects the v3
-protocol below; any other present value is refused with `400 bad_request`.
+header (or with `X-JA-Version: 3`) gets the v3 protocol below;
+`X-JA-Version: 2` gets exactly the v2 behavior described above; any other
+present value is refused with `400 bad_request`.
 The v3 wire format is specified in
 [docs/backend-contract.md](../docs/backend-contract.md) Part B and
 [docs/openapi-v3.yaml](../docs/openapi-v3.yaml).

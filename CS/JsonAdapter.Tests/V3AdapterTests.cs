@@ -354,11 +354,12 @@ public sealed class V3AdapterTests
     }
 
     [Fact]
-    public async Task MissingVersionHeaderKeepsTheV2Protocol()
+    public async Task VersionTwoHeaderKeepsTheV2Protocol()
     {
         using var harness = new AdapterHarness();
-        var (status, body) = await TestHttp.GetAsync(harness.Client,
-            ("ja_type", "getDBFunc"), ("ja_name", "getUser"), ("ja_param[]", "2"));
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
+            "/json_adapter?" + TestHttp.Query(("ja_type", "getDBFunc"), ("ja_name", "getUser"), ("ja_param[]", "2")), version: "2");
+        var (status, body) = await TestHttp.ReadAsync(response);
 
         Assert.Equal(200, status);
         Assert.Equal(1, (int?)body["code"]);
@@ -371,7 +372,7 @@ public sealed class V3AdapterTests
         using var harness = new AdapterHarness();
         // An empty header value is dropped by the HTTP client itself, so an
         // empty value is indistinguishable from an absent header on the wire.
-        foreach (var version in new[] { "2", "4", "9", "v3", "abc" })
+        foreach (var version in new[] { "4", "9", "v3", "abc" })
         {
             using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
                 "/json_adapter?" + TestHttp.Query(("name", "v3GetUser")), version: version);

@@ -135,7 +135,8 @@ public class OpenApiConformanceTest {
 
     @Test
     void uploadConforms() throws Exception {
-        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, null);
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, null)
+                .header("X-JA-Version", "2");
         req.param("folder", "doc");
         req.part("file", new FakeServletSupport.FakePart("notes.txt", "hello\n".getBytes(), "text/plain"));
         FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
@@ -147,14 +148,16 @@ public class OpenApiConformanceTest {
     }
 
     private JsonNode query(String method, String queryString, String body) throws Exception {
-        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, queryString, body);
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, queryString, body)
+                .header("X-JA-Version", "2");
         FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
         servlet.service(req, resp);
         return MAPPER.readTree(resp.body());
     }
 
     private JsonNode queryJson(String method, String json) throws Exception {
-        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, null, json);
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, null, json)
+                .header("X-JA-Version", "2");
         req.contentType("application/json; charset=UTF-8");
         FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
         servlet.service(req, resp);

@@ -63,7 +63,7 @@ If JaIsV3Request() Then
     Response.End
 End If
 
-' v2 path: unchanged.
+' v2 path (X-JA-Version: 2): unchanged.
 If method <> "POST" Then
     JaSendJson 405, JaErrorBody(cfg, "method not allowed", "upload.asp got " & method)
     Response.End

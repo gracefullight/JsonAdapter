@@ -71,7 +71,8 @@ public class DatabaseServletTest {
     }
 
     private JsonNode invoke(String method, String queryString, String body) throws Exception {
-        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, queryString, body);
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, queryString, body)
+                .header("X-JA-Version", "2");
         if (body != null) {
             req.contentType("application/json; charset=UTF-8");
         }
@@ -81,7 +82,8 @@ public class DatabaseServletTest {
     }
 
     private JsonNode invokeJson(String method, String bodyJson) throws Exception {
-        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, null, bodyJson);
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, null, bodyJson)
+                .header("X-JA-Version", "2");
         req.contentType("application/json; charset=UTF-8");
         FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
         servlet.service(req, resp);

@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+**BREAKING** (the release number is decided by the owner; the package version
+is not bumped here.)
+
+Protocol v3 is now the default and protocol v2 is opt-in. Previously a request
+without `X-JA-Version` was served as v2 and `X-JA-Version: 3` selected v3; now a
+request without the header (or with `X-JA-Version: 3`) is served as v3, and
+`X-JA-Version: 2` selects the unchanged v2 behavior. Any other present value is
+still `400 bad_request`. This applies to the query and the upload endpoint in
+every adapter (PHP, JSP, .NET and Classic ASP).
+
+* A site that upgrades only the server files while keeping an old 2.x client
+  bundle (one that sends no `X-JA-Version` header) now receives v3 responses
+  and breaks. Upgrade the client bundle together with the server files.
+* The 2.x client API now sends `X-JA-Version: 2` on every request (reads,
+  writes and uploads), so old call sites keep working against an upgraded
+  server. The 3.x API keeps speaking v3.
+* The iframe fallback of `db.file.upload` (only used when `FormData` is
+  unavailable) posts a plain HTML form and cannot set the header; with it the
+  upload would reach the v3 endpoint. Browsers without `FormData` are
+  effectively unsupported now.
+* Tests in every adapter were updated: an absent header now means v3, and the
+  v2 suites send `X-JA-Version: 2`.
+
 ## 3.0.0
 
 JsonAdapter 3.0 adds a promise-based client API speaking protocol v3, and the

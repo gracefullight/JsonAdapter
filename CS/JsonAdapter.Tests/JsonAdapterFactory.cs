@@ -233,9 +233,10 @@ public sealed class UploadHarness : IDisposable
         Factory.Dispose();
     }
 
+    /// <summary>The legacy v2 upload: the 2.x protocol is now opt-in by header.</summary>
     public Task<(int Status, JsonObject Body)> UploadAsync(string? fileName, byte[]? content, params (string Key, string Value)[] fields)
     {
-        return TestHttp.PostUploadAsync(Client, fileName, content, fields);
+        return TestHttp.PostUploadAsync(Client, fileName, content, "2", fields);
     }
 
     public Task<(int Status, JsonObject Body)> UploadV3Async(string? fileName, byte[]? content, params (string Key, string Value)[] fields)

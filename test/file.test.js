@@ -53,6 +53,7 @@ describe('db.file.upload', () => {
     const { url, options } = fetchMock.calls[0];
     expect(url).toBe('http://localhost/js/upload.php');
     expect(options.method).toBe('post');
+    expect(options.headers['X-JA-Version']).toBe('2');
 
     const form = options.body;
     expect(form).toBeInstanceOf(window.FormData);

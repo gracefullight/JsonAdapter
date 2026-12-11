@@ -132,17 +132,17 @@ function ja_request_header_value(array $headers, string $name): ?string
 }
 
 /**
- * Returns 'v2' when the header is missing, 'v3' for "3", or throws JaV3Problem
- * for any other present value.
+ * Returns 'v3' when the header is missing or "3", 'v2' for "2", or throws
+ * JaV3Problem for any other present value.
  */
 function ja_protocol_version(array $headers): string
 {
     $value = ja_request_header_value($headers, 'X-JA-Version');
-    if ($value === null) {
-        return 'v2';
-    }
-    if ($value === '3') {
+    if ($value === null || $value === '3') {
         return 'v3';
+    }
+    if ($value === '2') {
+        return 'v2';
     }
     throw new JaV3Problem('Bad request', 400, 'bad_request', 'unsupported X-JA-Version value');
 }

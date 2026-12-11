@@ -1,10 +1,16 @@
 # Migrating from JsonAdapter 2.x to 3.0
 
-3.0 adds the promise API that speaks protocol v3. Nothing breaks on upgrade:
-the 2.x API is still there (marked deprecated in JSDoc only) and keeps
-speaking protocol v2. A request without the `X-JA-Version` header is served by
-the v2 rules, so a page that never calls the new functions behaves exactly as
-before.
+3.0 adds the promise API that speaks protocol v3, and v3 is now what a backend
+adapter serves by default: a request without an `X-JA-Version` header is v3. The
+2.x API is still there (marked deprecated in JSDoc only) and it now sends
+`X-JA-Version: 2` on every request, so pages that keep calling the old
+functions keep getting the v2 behavior.
+
+**Upgrade the client bundle together with the server files.** A site that
+replaces only the server adapter but keeps an old 2.x client bundle (one that
+sends no `X-JA-Version` header) will now receive v3 responses it cannot parse,
+and its pages will break. Deploy the new client file and the new server files
+in the same release.
 
 The wire contract is [backend-contract.md](backend-contract.md) (Part B is v3)
 and [openapi-v3.yaml](openapi-v3.yaml).
@@ -54,10 +60,11 @@ Differences to know about:
 
 ## Server
 
-v3 is served by the same endpoint files as v2; the adapter selects it from
-the `X-JA-Version: 3` header. The v2 configuration and queries keep working,
-so a migration can be incremental: add v3 query definitions, move a call
-site, then remove the v2 one.
+v3 is served by the same endpoint files as v2 and is the default protocol: a
+request with no `X-JA-Version` header, or with `X-JA-Version: 3`, is v3, and
+`X-JA-Version: 2` selects the legacy v2 contract. The v2 configuration and
+queries keep working, so a migration can still be incremental on the server: add
+v3 query definitions, move a call site, then remove the v2 one.
 
 The general shape is the same in every adapter: a v3 query is a named entry
 with a `kind` (`read` or `write`), a connection, fixed SQL with named

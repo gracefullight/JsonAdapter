@@ -81,14 +81,17 @@ Function JaRequestVersion()
     JaRequestVersion = Trim(v)
 End Function
 
+' True for the v3 protocol: the header is missing or "3". "2" selects v2.
 Function JaVersionIsV3(versionValue)
-    JaVersionIsV3 = (CStr(versionValue) = "3")
+    JaVersionIsV3 = (CStr(versionValue) = "" Or CStr(versionValue) = "3")
 End Function
 
+' True when the header carries a value that is neither 3 nor 2.
 Function JaVersionIsBad(versionValue)
     JaVersionIsBad = False
     If CStr(versionValue) = "" Then Exit Function
     If CStr(versionValue) = "3" Then Exit Function
+    If CStr(versionValue) = "2" Then Exit Function
     JaVersionIsBad = True
 End Function
 

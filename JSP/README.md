@@ -121,7 +121,7 @@ Configure it as:
 
 ## Protocol v3
 
-v3 is selected per request by the `X-JA-Version: 3` header. A request without the header is handled exactly as before (v2); any other present value is refused with `400 bad_request`. Both versions share the same endpoint files.
+v3 is the default protocol: a request without the `X-JA-Version` header (or with `X-JA-Version: 3`) is v3. `X-JA-Version: 2` selects the legacy v2 behavior; any other present value is refused with `400 bad_request`. Both versions share the same endpoint files.
 
 ### v3 query configuration
 

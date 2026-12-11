@@ -22,6 +22,10 @@ info:
     and every failure — is pure JSON with no HTML wrapper, because the client
     parses every 2xx body as JSON and renders the upload response as text.
 
+    Versioning. v2 is the legacy protocol and is now opt-in: every v2 request
+    carries `X-JA-Version: 2`. A request without the header (or with
+    `X-JA-Version: 3`) is served by the v3 contract in docs/openapi-v3.yaml.
+
     Security model. Queries run only by name from a server-side allowlist: a
     configuration file maps `ja_name` to a fixed SQL statement with
     placeholders, per `ja_host`. The client never sends SQL, fragments of SQL
@@ -137,6 +141,7 @@ paths:
         Query-string values are strings after parsing, and the adapter lets the
         database driver coerce types.
       parameters:
+        - $ref: "#/components/parameters/XJaVersionV2"
         - name: ja_host
           in: query
           required: false
@@ -317,6 +322,7 @@ paths:
         a query without the `{filters}` marker is refused with `invalid filter`
         rather than silently dropped.
       parameters:
+        - $ref: "#/components/parameters/XJaVersionV2"
         - $ref: "#/components/parameters/JaCallFrom"
         - $ref: "#/components/parameters/JaCallTime"
       requestBody:
@@ -359,6 +365,7 @@ paths:
         instead of dropped: without its WHERE, a targeted UPDATE becomes a
         full-table write.
       parameters:
+        - $ref: "#/components/parameters/XJaVersionV2"
         - $ref: "#/components/parameters/JaCallFrom"
         - $ref: "#/components/parameters/JaCallTime"
       requestBody:
@@ -397,6 +404,7 @@ paths:
         placeholders, decide which rows are removed; `ja_param` is usually empty
         because the conditions carry the values.
       parameters:
+        - $ref: "#/components/parameters/XJaVersionV2"
         - $ref: "#/components/parameters/JaCallFrom"
         - $ref: "#/components/parameters/JaCallTime"
       requestBody:
@@ -467,6 +475,7 @@ paths:
         execution disabled, and served through the application; the `url` in the
         success envelope points at that serving path.
       parameters:
+        - $ref: "#/components/parameters/XJaVersionV2"
         - $ref: "#/components/parameters/JaCallFrom"
         - $ref: "#/components/parameters/JaCallTime"
       requestBody:
@@ -535,6 +544,18 @@ paths:
 
 components:
   parameters:
+    XJaVersionV2:
+      name: X-JA-Version
+      in: header
+      required: true
+      description: |
+        Selects the v2 contract. Must be `2`. The server now defaults to v3 when
+        the header is absent (see docs/openapi-v3.yaml); a present value other
+        than `2` or `3` is refused with 400 bad_request.
+      schema:
+        type: string
+        enum:
+          - "2"
     JaCallFrom:
       name: x-ja-callfrom
       in: header

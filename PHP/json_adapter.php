@@ -7,7 +7,7 @@ declare(strict_types=1);
  * with a config.php beside it (copy config.example.php). The contract it
  * implements is docs/backend-contract.md in the repository root.
  *
- * A request without X-JA-Version is v2; X-JA-Version: 3 selects v3.
+ * A request without X-JA-Version is v3; X-JA-Version: 2 selects the legacy v2.
  */
 
 require_once __DIR__ . '/src/http.php';

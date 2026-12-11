@@ -119,8 +119,8 @@ public sealed class V3AuthTests
     public async Task TheHookStillGetsTheV2ContextOnV2Requests()
     {
         using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
-        var (status, _) = await TestHttp.GetAsync(harness.Client,
-            ("ja_type", "getDBFunc"), ("ja_name", "getUser"), ("ja_param[]", "1"));
+        var (status, _) = await V3Http.SendAsync(harness.Client, HttpMethod.Get, "/json_adapter?" + TestHttp.Query(
+            ("ja_type", "getDBFunc"), ("ja_name", "getUser"), ("ja_param[]", "1")), version: "2");
 
         Assert.Equal(200, status);
         var auth = (AllowAllAuth)harness.Factory.Services.GetRequiredService<IJsonAdapterAuth>();

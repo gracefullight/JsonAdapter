@@ -156,8 +156,16 @@ public class V3ServletTest {
     // --- version selection ---------------------------------------------------
 
     @Test
-    void missingVersionHeaderUsesV2Path() throws Exception {
-        FakeServletSupport.FakeResponse resp = invokeRaw("GET", "ja_type=getDBFunc&ja_name=v2User&ja_param[]=1", null, Map.of());
+    void missingVersionHeaderUsesV3Path() throws Exception {
+        FakeServletSupport.FakeResponse resp = invokeRaw("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null, Map.of());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertEquals(200, resp.getStatus());
+        assertEquals("alice", field(body.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void versionTwoSelectsTheV2Path() throws Exception {
+        FakeServletSupport.FakeResponse resp = invokeRaw("GET", "ja_type=getDBFunc&ja_name=v2User&ja_param[]=1", null, Map.of("X-JA-Version", "2"));
         JsonNode body = MAPPER.readTree(resp.body());
         assertEquals(200, resp.getStatus());
         assertEquals("application/json; charset=utf-8", resp.getContentType());
@@ -167,7 +175,7 @@ public class V3ServletTest {
 
     @Test
     void unknownVersionIs400Problem() throws Exception {
-        FakeServletSupport.FakeResponse resp = invokeRaw("GET", "name=getUser", null, Map.of("X-JA-Version", "2"));
+        FakeServletSupport.FakeResponse resp = invokeRaw("GET", "name=getUser", null, Map.of("X-JA-Version", "4"));
         assertEquals(400, resp.getStatus());
         assertEquals("application/problem+json; charset=utf-8", resp.getContentType());
         JsonNode body = MAPPER.readTree(resp.body());
