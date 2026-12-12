@@ -141,9 +141,9 @@ function matches(expected, actual) {
       // A plain generated name only: a hex stem (adapters differ in its
       // length), one dot, the validated extension — no separator or dot
       // segment survives (B.9).
-      return new RegExp(`^[0-9a-f]{8,}\\.${extension.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`).test(
-        actual,
-      );
+      return new RegExp(
+        `^[0-9a-f]{8,}\\.${extension.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
+      ).test(actual);
     }
     if (expected.$matcher === 'generatedUrl') {
       if (typeof actual !== 'string') return false;
@@ -220,7 +220,9 @@ async function runStep(_kase, request, expect, label, fileName) {
         typeof request.body === 'string'
           ? request.body
           : JSON.stringify(request.body);
-      if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+      if (
+        !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')
+      ) {
         headers['Content-Type'] = 'application/json; charset=utf-8';
       }
     }

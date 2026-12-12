@@ -82,7 +82,11 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
             JsonAdapterAuthResult verdict;
             try
             {
-                verdict = await auth.AuthorizeV3Async(new JsonAdapterAuthContext { Method = "POST", IsWrite = true, Http = http, Operation = "upload" }, cancellationToken);
+                // Go through the outcome form (which wraps AuthorizeV3Async
+                // by default) so a hook supplying server values is honoured
+                // here too, exactly as on the query paths.
+                var outcome = await auth.AuthorizeV3OutcomeAsync(new JsonAdapterAuthContext { Method = "POST", IsWrite = true, Http = http, Operation = "upload" }, cancellationToken);
+                verdict = outcome.Result;
             }
             catch (Exception e)
             {

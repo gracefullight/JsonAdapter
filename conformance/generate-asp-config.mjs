@@ -114,15 +114,17 @@ lines.push('');
 const uploadsFixture = fixture.uploads ?? {};
 lines.push('    Set uploads = Server.CreateObject("Scripting.Dictionary")');
 lines.push('    Set folders = Server.CreateObject("Scripting.Dictionary")');
-for (const [folderName, folder] of Object.entries(uploadsFixture.folders ?? {})) {
+for (const [folderName, folder] of Object.entries(
+  uploadsFixture.folders ?? {},
+)) {
   const varName = `${folderName.replace(/[^A-Za-z0-9_]/g, '')}Folder`;
-  lines.push(`    Set ${varName} = Server.CreateObject("Scripting.Dictionary")`);
+  lines.push(
+    `    Set ${varName} = Server.CreateObject("Scripting.Dictionary")`,
+  );
   lines.push(
     `    ${varName}.Add "dir", "C:\\ja-storage\\${folderName.replaceAll('"', '""')}"`,
   );
-  lines.push(
-    `    ${varName}.Add "url", ${aspString(folder.url ?? '')}`,
-  );
+  lines.push(`    ${varName}.Add "url", ${aspString(folder.url ?? '')}`);
   lines.push(`    folders.Add ${aspString(folderName)}, ${varName}`);
 }
 lines.push('    uploads.Add "folders", folders');
@@ -132,7 +134,9 @@ lines.push(
 lines.push('    Set types = Server.CreateObject("Scripting.Dictionary")');
 for (const [typeName, type] of Object.entries(uploadsFixture.types ?? {})) {
   const varName = `${typeName.replace(/[^A-Za-z0-9_]/g, '')}Type`;
-  lines.push(`    Set ${varName} = Server.CreateObject("Scripting.Dictionary")`);
+  lines.push(
+    `    Set ${varName} = Server.CreateObject("Scripting.Dictionary")`,
+  );
   lines.push(
     `    ${varName}.Add "extensions", Array(${(type.extensions ?? []).map(aspString).join(', ')})`,
   );
