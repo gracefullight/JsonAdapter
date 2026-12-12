@@ -73,7 +73,7 @@ public sealed class V3BatchTests
     [Fact]
     public async Task FailedExpectationRollsBackWith409BatchFailed()
     {
-        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>(), debug: true);
         var update = new JsonObject
         {
             ["name"] = "v3UpdateUser",
@@ -86,6 +86,8 @@ public sealed class V3BatchTests
                 ["batch"] = new JsonArray(InsertStep("v3InsertUser", "eve", 22), update),
             }.ToJsonString(), "application/json"));
 
+        var rawBody = await response.Content.ReadAsStringAsync();
+        Assert.True((int)response.StatusCode == 409, "DIAGNOSTIC2 status=" + (int)response.StatusCode + " body=" + rawBody);
         var body = await V3Http.AssertProblemAsync(response, 409, "batch_failed");
         Assert.Equal(1, (int?)body["step"]);
         Assert.Null(await ReadUserAsync(harness, 5));
