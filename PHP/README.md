@@ -205,7 +205,8 @@ POST upload.php              multipart/form-data (folder, file, optional type)
 ```
 
 Reads answer `{data}` or, with `page`, `{data, page: {page, size, total}}`.
-Writes answer `{affected}` plus `insertId` when the driver reports one.
+Writes answer `{affected}`, plus `insertId` only for an `INSERT`/`REPLACE`
+whose id the driver reported (never a stale connection-scoped id).
 Uploads answer `201` with `{file, folder, size, url?}`.
 
 A batch body runs 1 to 50 write steps in ONE PDO transaction on one

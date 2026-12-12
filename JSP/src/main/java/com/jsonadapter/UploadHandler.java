@@ -74,7 +74,7 @@ public final class UploadHandler {
         }
         AdapterConfig.UploadType type = config.uploadTypes.get(typeName);
         if (type == null) {
-            throw v3 ? v3Error(415, "unsupported_type", "Unsupported upload type", "upload type is not configured: " + typeName)
+            throw v3 ? v3Error(415, "unsupported_type", "Unsupported type", "upload type is not configured: " + typeName)
                     : new JaException("upload refused", "upload type is not configured: " + typeName);
         }
 
@@ -87,7 +87,7 @@ public final class UploadHandler {
         String originalName = filePart.getSubmittedFileName() == null ? "" : filePart.getSubmittedFileName();
         String extension = extensionOf(originalName).toLowerCase(Locale.ROOT);
         if (extension.isBlank() || !containsIgnoreCase(type.extensions, extension)) {
-            throw v3 ? v3Error(415, "unsupported_type", "Unsupported upload type", "extension " + extension + " not allowed")
+            throw v3 ? v3Error(415, "unsupported_type", "Unsupported type", "extension " + extension + " not allowed")
                     : new JaException("upload refused", "extension " + extension + " not allowed");
         }
 
@@ -100,7 +100,7 @@ public final class UploadHandler {
 
             String mime = detectMime(temp);
             if (mime == null || mime.isBlank() || !containsIgnoreCase(type.mimeTypes, mime)) {
-                throw v3 ? v3Error(415, "unsupported_type", "Unsupported upload type", "mime type " + String.valueOf(mime) + " not allowed")
+                throw v3 ? v3Error(415, "unsupported_type", "Unsupported type", "mime type " + String.valueOf(mime) + " not allowed")
                         : new JaException("upload refused", "mime type " + String.valueOf(mime) + " not allowed");
             }
 
@@ -108,7 +108,7 @@ public final class UploadHandler {
             if (needsImageCheck) {
                 BufferedImage image = ImageIO.read(temp.toFile());
                 if (image == null) {
-                    throw v3 ? v3Error(415, "unsupported_type", "Unsupported upload type", "file does not decode as an image")
+                    throw v3 ? v3Error(415, "unsupported_type", "Unsupported type", "file does not decode as an image")
                             : new JaException("upload refused", "file does not decode as an image");
                 }
                 int width = image.getWidth();

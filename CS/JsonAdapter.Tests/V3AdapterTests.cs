@@ -224,7 +224,8 @@ public sealed class V3AdapterTests
     {
         using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
         using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Post, "/json_adapter", content: V3Http.Content("name=v3InsertUser", "application/x-www-form-urlencoded"));
-        await V3Http.AssertProblemAsync(response, 415, "unsupported_type");
+        var body = await V3Http.AssertProblemAsync(response, 415, "unsupported_type");
+        Assert.Equal("Unsupported type", (string?)body["title"]);
     }
 
     [Fact]
@@ -283,6 +284,30 @@ public sealed class V3AdapterTests
         Assert.Null(body["insertId"]);
         var (_, read) = await V3Http.GetAsync(harness.Client, ("name", "v3GetUser"), ("params", """{"id":2}"""));
         Assert.Equal(41, (int?)((JsonObject)((JsonArray)read["data"]!)[0]!)["age"]);
+    }
+
+    [Fact]
+    public async Task SingleUpdateAfterInsertReportsNoStaleInsertId()
+    {
+        // Single writes follow the batch rule (contract B.2.2):
+        // last_insert_rowid() is connection-scoped, so after an INSERT on the
+        // same connection an UPDATE must not report that id.
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
+        var (_, insert) = await V3Http.PostAsync(harness.Client, new JsonObject
+        {
+            ["name"] = "v3InsertUser",
+            ["params"] = new JsonObject { ["name"] = "eve", ["age"] = 99 },
+        });
+        Assert.Equal(5, (int?)insert["insertId"]);
+        var (status, body) = await V3Http.PostAsync(harness.Client, new JsonObject
+        {
+            ["name"] = "v3UpdateUser",
+            ["params"] = new JsonObject { ["age"] = 41, ["id"] = 2 },
+        });
+
+        Assert.Equal(200, status);
+        Assert.Equal(1, (int?)body["affected"]);
+        Assert.Null(body["insertId"]);
     }
 
     [Fact]

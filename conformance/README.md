@@ -35,17 +35,23 @@ than noticed by a person.
 
 ## Matchers
 
-Exactly two, only where a value is volatile:
+One remains in use, only where a value reflects a real database difference:
 
 - `{"$matcher":"anyOf","of":[...]}` — the actual value must deep-equal one
-  of the listed options. Used for the 415 title, which the contract's
-  example spells "Unsupported type" while the .NET title table (shared with
-  the upload title) says "Unsupported upload type".
+  of the listed options. Used only in case 62 for the insert id after a
+  rolled-back insert: insert ids are assigned by the database, not the
+  adapter, and gaps after a rollback are normal — SQLite returns the id to
+  the pool, H2 sequences skip past it (contract B.2.2). Clients must not
+  assume insert ids are consecutive.
+
+The runners still understand one more matcher, which no case uses any more:
+
 - `{"$matcher":"problem","status":415,"code":"unsupported_type","title":{...}}`
   — a problem body checked field by field: `type` is `about:blank`, the
   status and code match, the title matches (itself possibly an `anyOf`), and
-  `detail` is absent (debug is off). Used wherever a title legitimately
-  varies by adapter.
+  `detail` is absent (debug is off). This was needed while the contract left
+  the 415 title open; B.7 now fixes one title per problem code, so problem
+  bodies are compared exactly like everything else.
 
 Everything else is compared exactly, including which keys exist: a problem
 body with a stray `detail`, or a write result with a stale `insertId`,

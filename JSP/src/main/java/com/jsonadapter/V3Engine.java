@@ -761,11 +761,20 @@ public final class V3Engine {
     }
 
     private Map<String, Object> runWrite(Connection conn, String sql, List<Object> bindings) throws SQLException {
-        try (PreparedStatement stmt = conn.prepareStatement(sql, PreparedStatement.RETURN_GENERATED_KEYS)) {
+        // Some JDBC drivers return generated keys for UPDATEs too (H2 among
+        // them). A write reports insertId only for INSERT/REPLACE statements
+        // (contract B.2.2/B.2.3), so generated keys are read only then.
+        String firstKeyword = sqlFirstKeyword(sql);
+        boolean insertStatement = "insert".equals(firstKeyword) || "replace".equals(firstKeyword);
+        try (PreparedStatement stmt = conn.prepareStatement(sql,
+                insertStatement ? PreparedStatement.RETURN_GENERATED_KEYS : PreparedStatement.NO_GENERATED_KEYS)) {
             bind(stmt, bindings);
             int affected = stmt.executeUpdate();
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("affected", affected);
+            if (!insertStatement) {
+                return out;
+            }
             try (ResultSet keys = stmt.getGeneratedKeys()) {
                 if (keys != null && keys.next()) {
                     Object id = keys.getObject(1);
@@ -1162,8 +1171,8 @@ public final class V3Engine {
                     // Some drivers return generated keys for UPDATEs too, which
                     // inside a batch would report an id the step did not insert.
                     // A batch step reports insertId only for INSERT/REPLACE
-                    // (contract B.2.3); single writes keep reporting whatever
-                    // the driver returns, exactly as before.
+                    // (contract B.2.3); runWrite applies the same rule to
+                    // single writes (contract B.2.2).
                     String firstKeyword = sqlFirstKeyword(step.query().sql);
                     if (!"insert".equals(firstKeyword) && !"replace".equals(firstKeyword)) {
                         result.remove("insertId");

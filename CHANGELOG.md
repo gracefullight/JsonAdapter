@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+* The remaining v3 adapter differences the shared conformance suite left
+  open are settled in the contract (`docs/backend-contract.md` Part B) and
+  in every adapter (PHP, .NET, JSP and Classic ASP). Existing v3 requests
+  and configurations keep working unchanged, and v2 is untouched; only the
+  v3 responses named here are corrected:
+  * Each problem code has exactly one fixed `title` (contract B.7 lists
+    them). `unsupported_type` (415) now answers `Unsupported type` in
+    every adapter, on the query endpoint and the upload endpoint alike —
+    .NET previously answered `Unsupported upload type` from its shared
+    title table, and the other adapters' upload paths now use the same
+    fixed title. The conformance case for the 415 write refusal compares
+    the exact problem body.
+  * A single v3 write reports `insertId` only when its statement is an
+    `INSERT` or `REPLACE` and the database reported an id (contract
+    B.2.2), the same rule batch steps already followed (B.2.3). Previously
+    a single write reported whatever the driver returned: an `UPDATE`
+    could carry generated keys (JSP on H2) or a stale connection-scoped id
+    from an earlier statement on a pooled connection. A single-write
+    `INSERT` keeps its `insertId` exactly as before; v2 `insert_id`
+    responses are not touched. Conformance case 36 now pins an `UPDATE`
+    answering `{ "affected": 1 }` only, and case 37 keeps requiring the
+    `insertId` of a single `INSERT`.
+  * Insert ids are assigned by the database, not the adapter (contract
+    B.2.2): gaps after a rolled-back insert are normal — SQLite returns the
+    id to the pool, sequence-based databases skip past it — and clients
+    must not assume they are consecutive. The conformance case for a failed
+    keyed write keeps its `anyOf` matcher for the retry insert id and
+    references this rule; it is now the only matcher the suite uses, the
+    `problem` matcher being unnecessary once titles are fixed.
+
 ## 3.2.0
 
 ### Added

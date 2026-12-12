@@ -1198,19 +1198,10 @@ Function JaV3ExecuteBatchStep(conn, sql, bindings, results, stepIndex, config, e
     End If
     Set resultBody = execRes("body")
 
-    ' A step reports insertId only when it itself inserted. The @@IDENTITY
-    ' fallback is connection-scoped, so inside a batch it would report an
-    ' earlier step's id after an UPDATE/DELETE; drop it unless this step's
-    ' statement is an INSERT/REPLACE (contract B.2.3). SQL Server's
-    ' SCOPE_IDENTITY path already returns Null for non-inserts, so removing
-    ' a reported id there changes nothing.
-    Dim firstKeyword
-    firstKeyword = JaV3SqlFirstKeyword(sql)
-    If firstKeyword <> "insert" Then
-        If firstKeyword <> "replace" Then
-            If resultBody.Exists("insertId") Then resultBody.Remove "insertId"
-        End If
-    End If
+    ' A step reports insertId only when it itself inserted: JaV3ExecuteWrite
+    ' applies the INSERT/REPLACE gate (contract B.2.2/B.2.3) for single writes
+    ' and batch steps alike, so a non-insert step never carries a stale
+    ' connection-scoped id here.
 
     If expectAffected >= 0 Then
         If CLng(resultBody("affected")) <> expectAffected Then
@@ -2578,9 +2569,10 @@ Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, page
     Set JaV3ExecutePaged = res
 End Function
 
-' Executes a v3 write: { "affected": n } (+ "insertId" when reported).
+' Executes a v3 write: { "affected": n } (+ "insertId" only for an
+' INSERT/REPLACE whose id the database reported, contract B.2.2/B.2.3).
 Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
-    Dim res, cmd, affected, body, idVal, fv, extra, isSqlServer, rsWrite, finalSql
+    Dim res, cmd, affected, body, idVal, fv, extra, isSqlServer, rsWrite, finalSql, firstKeyword
     Set res = Server.CreateObject("Scripting.Dictionary")
     res.Add "error", ""
 
@@ -2591,6 +2583,14 @@ Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
     extra.Add "__count", 0
 
     isSqlServer = JaIsSqlServerConnection(conn, config)
+    ' A write reports insertId only when it itself inserted (contract
+    ' B.2.2/B.2.3): the @@IDENTITY / last_insert_rowid() follow-up below is
+    ' connection-scoped and would otherwise report a stale id from an earlier
+    ' statement on a pooled connection, so read it only for INSERT/REPLACE
+    ' (first SQL keyword). SQL Server's appended SCOPE_IDENTITY() batch stays
+    ' harmless for non-inserts (it returns Null there) and still feeds
+    ' JaAffectedValue's -1 fallback, so only the insertId report is gated.
+    firstKeyword = JaV3SqlFirstKeyword(sql)
     finalSql = CStr(sql)
     If isSqlServer Then
         ' Same batch as the write: a separate SCOPE_IDENTITY() statement is
@@ -2621,6 +2621,28 @@ Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
     On Error GoTo 0
 
     idVal = Null
+    If firstKeyword = "insert" Then
+        ' INSERT: read the reported id below.
+    ElseIf firstKeyword = "replace" Then
+        ' REPLACE: read the reported id below.
+    ElseIf isSqlServer Then
+        ' Non-insert on SQL Server: still read the appended SCOPE_IDENTITY()
+        ' resultset (it is Null for a non-insert) so JaAffectedValue keeps
+        ' its fallback; the insertId report is gated below.
+        On Error Resume Next
+        idVal = JaFindInsertId(rsWrite)
+        If Err.Number <> 0 Then Err.Clear
+        If Not rsWrite Is Nothing Then
+            If rsWrite.State <> 0 Then rsWrite.Close
+            Set rsWrite = Nothing
+        End If
+        On Error GoTo 0
+        GoTo InsertIdDone
+    Else
+        ' Non-insert elsewhere: skip the connection-scoped follow-up entirely
+        ' (no stale id, and no wasted round trip).
+        GoTo InsertIdDone
+    End If
     If isSqlServer Then
         On Error Resume Next
         idVal = JaFindInsertId(rsWrite)
@@ -2648,17 +2670,32 @@ Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
         On Error GoTo 0
     End If
 
+InsertIdDone:
     Set body = Server.CreateObject("Scripting.Dictionary")
     body.Add "affected", JaAffectedValue(affected, idVal, isSqlServer)
-    If Not IsNull(idVal) And Not IsEmpty(idVal) Then
-        If CStr(idVal) <> "" And CStr(idVal) <> "0" Then
-            On Error Resume Next
-            body.Add "insertId", CLng(idVal)
-            If Err.Number <> 0 Then
-                Err.Clear
-                body.Add "insertId", CStr(idVal)
+    If firstKeyword = "insert" Then
+        If Not IsNull(idVal) And Not IsEmpty(idVal) Then
+            If CStr(idVal) <> "" And CStr(idVal) <> "0" Then
+                On Error Resume Next
+                body.Add "insertId", CLng(idVal)
+                If Err.Number <> 0 Then
+                    Err.Clear
+                    body.Add "insertId", CStr(idVal)
+                End If
+                On Error GoTo 0
             End If
-            On Error GoTo 0
+        End If
+    ElseIf firstKeyword = "replace" Then
+        If Not IsNull(idVal) And Not IsEmpty(idVal) Then
+            If CStr(idVal) <> "" And CStr(idVal) <> "0" Then
+                On Error Resume Next
+                body.Add "insertId", CLng(idVal)
+                If Err.Number <> 0 Then
+                    Err.Clear
+                    body.Add "insertId", CStr(idVal)
+                End If
+                On Error GoTo 0
+            End If
         End If
     End If
 

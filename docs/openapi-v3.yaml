@@ -33,7 +33,13 @@ info:
       inserted: on connection-scoped drivers (PHP lastInsertId, .NET
       last_insert_rowid, ASP @@IDENTITY, and JDBC drivers that return keys for
       UPDATEs) a batch step reports an id only for an INSERT/REPLACE statement
-      (first SQL keyword), never a stale id from an earlier step. Every batch
+      (first SQL keyword), never a stale id from an earlier step. Single
+      writes follow the same rule: insertId is present only when the statement
+      is an INSERT or REPLACE and the database reported an id; a single-write
+      INSERT keeps its insertId exactly as before. Insert ids are assigned by
+      the database: gaps after a rolled-back insert are normal (SQLite may
+      reuse the id, sequence-based databases skip past it) and clients must
+      not assume they are consecutive. Every batch
       failure tied to one step carries its zero-based step index in the
       problem body's step field. Statements that
       commit implicitly (e.g. MySQL DDL) cannot be rolled back.
@@ -89,7 +95,8 @@ info:
       default level, where total can still drift under concurrent writes —
       prefer total=false there when exact totals are not needed).
     - Success: read {data} or {data,page}; write {affected, insertId?}; upload 201.
-    - Errors: RFC 9457 application/problem+json with stable code.
+    - Errors: RFC 9457 application/problem+json with stable code. Each code
+      has exactly one fixed title in every adapter (contract B.7).
     - Auth hook returns allow/deny/unauthenticated (PHP true/false/null;
       .NET/Java/ASP equivalent three-value result or nullable boolean) and, on
       allow, may supply server param values alongside the decision (PHP
@@ -576,7 +583,7 @@ components:
             unsupportedType:
               value:
                 type: about:blank
-                title: Unsupported upload type
+                title: Unsupported type
                 status: 415
                 code: unsupported_type
     V3ServerError:
@@ -718,7 +725,10 @@ components:
           type: integer
           minimum: 0
         insertId:
-          description: Inserted identity when reported by the database.
+          description: |
+            Inserted identity when the statement is an INSERT or REPLACE and
+            the database reported one. Absent for every other write. Insert
+            ids are assigned by the database and need not be consecutive.
           oneOf:
             - type: integer
             - type: string

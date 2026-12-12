@@ -79,7 +79,7 @@ function ja_v3_upload_error(JaError $e): array
     $status = $e->problemStatus ?? 400;
     return match ($e->problemCode) {
         'too_large' => [413, 'too_large', 'Upload too large'],
-        'unsupported_type' => [415, 'unsupported_type', 'Unsupported upload type'],
+        'unsupported_type' => [415, 'unsupported_type', 'Unsupported type'],
         default => [$status, 'bad_request', 'Bad request'],
     };
 }

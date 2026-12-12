@@ -1,6 +1,6 @@
 {
   "name": "62-idempotency-failed-write-leaves-no-key",
-  "description": "A failed keyed write rolls its key row back: the same key may be retried and then runs normally. The retry insertId is 5 where a rolled-back insert returns its identity value to the pool (SQLite), and 7 where the sequence advances past rolled-back inserts (H2) -- both are the database's own identity behaviour, not adapter variance.",
+  "description": "A failed keyed write rolls its key row back: the same key may be retried and then runs normally. The retry insertId is 5 where a rolled-back insert returns its identity value to the pool (SQLite), and 7 where the sequence advances past rolled-back inserts (H2). Insert ids are assigned by the database and gaps after a rollback are normal; clients must not assume they are consecutive (contract B.2.2).",
   "state": "seed",
   "request": {
     "method": "POST",

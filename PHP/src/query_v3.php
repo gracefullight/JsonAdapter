@@ -190,7 +190,7 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType, ?str
     if ($idempotencyKey === null) {
         $statement = $pdo->prepare($sql);
         ja_v3_execute($statement, $bindings);
-        return [200, ja_v3_write_result($pdo, $statement)];
+        return [200, ja_v3_write_result($pdo, $statement, $sql)];
     }
 
     // Keyed write (contract B.2.4): auth and validation already ran above, so
@@ -207,11 +207,11 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType, ?str
         $table,
         $idempotencyKey,
         $fingerprint,
-        static fn (): array => ja_v3_write_result($pdo, (static function () use ($pdo, $sql, $bindings): PDOStatement {
+        static function () use ($pdo, $sql, $bindings): array {
             $statement = $pdo->prepare($sql);
             ja_v3_execute($statement, $bindings);
-            return $statement;
-        })()),
+            return ja_v3_write_result($pdo, $statement, $sql);
+        },
     );
 }
 
@@ -219,17 +219,18 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType, ?str
  * The write result of one executed statement: the affected count plus the
  * insert id when the driver reports one. Shared by single writes and batches.
  *
- * In a batch, PDO's lastInsertId() is connection-scoped: it still holds an
- * earlier step's id after a step that inserted nothing, so it is read only
- * for INSERT/REPLACE statements (contract B.2.3). Single writes are
- * unchanged and always read it, exactly as before.
+ * PDO's lastInsertId() is connection-scoped: it still holds an earlier
+ * statement's id after a statement that inserted nothing (an UPDATE after an
+ * INSERT, or on a pooled connection), so it is read only for INSERT/REPLACE
+ * statements (contract B.2.2/B.2.3). A single-write INSERT keeps reporting its
+ * insertId exactly as before.
  *
  * @return array{affected: int, insertId?: int|string}
  */
 function ja_v3_write_result(PDO $pdo, PDOStatement $statement, ?string $sql = null): array
 {
     $data = ['affected' => $statement->rowCount()];
-    if ($sql === null || ja_v3_sql_first_keyword($sql) === 'insert' || ja_v3_sql_first_keyword($sql) === 'replace') {
+    if ($sql !== null && (ja_v3_sql_first_keyword($sql) === 'insert' || ja_v3_sql_first_keyword($sql) === 'replace')) {
         $insertId = $pdo->lastInsertId();
         if ($insertId !== '' && $insertId !== '0') {
             $data['insertId'] = ctype_digit($insertId) && strlen($insertId) <= 18 ? (int) $insertId : $insertId;

@@ -346,18 +346,41 @@ else:
         ("batch_failed", "failed expectations and missing insert ids must answer 409 batch_failed"),
         ("JaV3ExecuteWrite", "batch steps must reuse the single-write executor (SCOPE_IDENTITY handling)"),
         ("expectAffected", "expect.affected must be checked inside the transaction"),
-        ("JaV3SqlFirstKeyword", "a batch step may report a connection-scoped insert id only for INSERT/REPLACE"),
     ):
         if needle not in step_body:
             BAD.append(v3_path + ": " + why + ": " + needle)
-    # The stale @@IDENTITY of an earlier step must be dropped for non-inserts.
-    if 'resultBody.Remove "insertId"' not in step_body:
-        BAD.append(v3_path + ": JaV3ExecuteBatchStep must drop a stale insertId for non-INSERT steps")
     # $insertId indexes are client-controlled: CLng, never CInt.
     if "CInt(bindings(bk))" in step_body:
         BAD.append(v3_path + ": CInt on a client-controlled $insertId index overflows; use CLng")
 
-check(v3_path, "Function JaV3SqlFirstKeyword", "first-keyword helper for the batch insert-id rule")
+check(v3_path, "Function JaV3SqlFirstKeyword", "first-keyword helper for the insert-id rule")
+
+# Single writes report insertId only for INSERT/REPLACE (contract B.2.2):
+# JaV3ExecuteWrite gates the connection-scoped @@IDENTITY /
+# last_insert_rowid() follow-up (and the insertId report itself) on the first
+# SQL keyword, for single writes and batch steps alike. The gate must be
+# visible as separate "insert" and "replace" keyword checks (VBScript And/Or
+# do not short-circuit and the keyword helper is cheap, but the explicit
+# If/ElseIf form keeps a stale id out of every path), and no batch-step code
+# may keep its own drop-a-stale-id filter (the old resultBody.Remove guard).
+write_match = re.search(r"Function JaV3ExecuteWrite.*?End Function", v3_text, re.S)
+if not write_match:
+    BAD.append(v3_path + ": JaV3ExecuteWrite not found")
+else:
+    write_body = write_match.group(0)
+    for needle, why in (
+        ("JaV3SqlFirstKeyword", "JaV3ExecuteWrite must judge the statement keyword before reading any insert id (B.2.2)"),
+        ('firstKeyword = "insert"', "JaV3ExecuteWrite must gate the insert id on the insert keyword"),
+        ('firstKeyword = "replace"', "JaV3ExecuteWrite must gate the insert id on the replace keyword"),
+        ("JaInsertIdSql", "JaV3ExecuteWrite must keep the SQLite/@@IDENTITY follow-up for INSERT/REPLACE"),
+        ("JaFindInsertId", "JaV3ExecuteWrite must keep reading SCOPE_IDENTITY() for SQL Server inserts"),
+    ):
+        if needle not in write_body:
+            BAD.append(v3_path + ": " + why + ": " + needle)
+    if "Or firstKeyword" in write_body:
+        BAD.append(v3_path + ": the insert-id gate must not use Or on the keyword checks (VBScript And/Or do not short-circuit; use separate If/ElseIf branches)")
+    if 'resultBody.Remove "insertId"' in v3_text:
+        BAD.append(v3_path + ": JaV3ExecuteBatchStep must not keep its own stale-id filter (JaV3ExecuteWrite owns the B.2.2 gate)")
 
 # Consistent paging totals and the optional total (contract B.6): the v3
 # paged read parses total ("true" default / "false", anything else 400;
@@ -661,11 +684,21 @@ for base, _, names in os.walk(ROOT):
             if re.search(r"\[:[a-z]+:\]", code):
                 BAD.append(path + ":" + str(lineno) + ": POSIX character class in a VBScript RegExp pattern (unsupported; the pattern never matches as intended)")
 
-# (7) The 415 write-refusal title is "Unsupported type" (the upload
-# title "Unsupported upload type" is the other sanctioned spelling);
-# a third title ("Unsupported media type") drifted from the suite.
+# (7) The 415 title is fixed per problem code (contract B.7): the write
+# refusal and the upload refusals all say "Unsupported type". A third title
+# ("Unsupported media type") or the old upload title on the write path
+# drifted from the contract.
 if '"Unsupported media type"' in dispatch_text:
-    BAD.append(v3_dispatch_path + ": the 415 write title must be \"Unsupported type\" (the suite allows only that and \"Unsupported upload type\")")
+    BAD.append(v3_dispatch_path + ": the 415 write title must be \"Unsupported type\" (the fixed B.7 title for unsupported_type)")
+if '"Unsupported upload type"' in dispatch_text:
+    BAD.append(v3_dispatch_path + ": the 415 write title must be \"Unsupported type\" (the fixed B.7 title for unsupported_type)")
+upload_v3_path = os.path.join(ROOT, "ASP/inc/ja_upload_v3.asp")
+if os.path.exists(upload_v3_path):
+    upload_text = read_text(upload_v3_path)
+    if '"Unsupported upload type"' in upload_text:
+        BAD.append(upload_v3_path + ": the 415 upload title must be \"Unsupported type\" (the fixed B.7 title for unsupported_type)")
+    if '"Unsupported media type"' in upload_text:
+        BAD.append(upload_v3_path + ": the 415 upload title must be \"Unsupported type\" (the fixed B.7 title for unsupported_type)")
 
 if BAD:
     print("\n".join(BAD))

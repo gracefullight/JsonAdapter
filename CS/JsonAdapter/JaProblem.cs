@@ -25,7 +25,7 @@ public static class JaProblem
         ["idempotency_mismatch"] = "Idempotency mismatch",
         ["idempotency_in_progress"] = "Idempotency in progress",
         ["too_large"] = "Upload too large",
-        ["unsupported_type"] = "Unsupported upload type",
+        ["unsupported_type"] = "Unsupported type",
         ["server_error"] = "Server error",
     };
 
