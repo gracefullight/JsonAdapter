@@ -15,7 +15,12 @@ import type {
  * — an array of scalars, which the adapter expands into one bound
  * placeholder per element (e.g. `WHERE id IN (:ids)`).
  */
-export type QueryParamValue = string | number | boolean | null | (string | number | boolean | null)[];
+export type QueryParamValue =
+  | string
+  | number
+  | boolean
+  | null
+  | (string | number | boolean | null)[];
 
 /**
  * Named client parameter values bound to :name placeholders. A query may also

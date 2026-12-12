@@ -149,7 +149,9 @@ describe('v3 query wire format', () => {
   it('sends an array parameter as a JSON array of scalars', async () => {
     db.query('getUsersByIds', { ids: [1, 2, 3] });
     await tick();
-    expect(queryOf(fetchMock.calls[0].url).get('params')).toBe('{"ids":[1,2,3]}');
+    expect(queryOf(fetchMock.calls[0].url).get('params')).toBe(
+      '{"ids":[1,2,3]}',
+    );
   });
 
   it('resolves a plain read with the data array', async () => {
