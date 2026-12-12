@@ -848,23 +848,14 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             // database as literal text. Refuse it as the configuration error it is.
             throw new JaError("server error", $"write query {name} must not contain a {{filters}} marker", 500, "server_error");
         }
-        string connectionName;
-        JsonAdapterConnectionOptions? connectionOptions = null;
-        if (sharedConnectionName is null)
-        {
-            connectionName = queryDef.Connection;
-            if (!config.V3.Connections.TryGetValue(connectionName, out connectionOptions))
-            {
-                throw new JaError("server error", $"query {name} names no configured connection", 500, "server_error");
-            }
-        }
-        else if (queryDef.Connection != sharedConnectionName)
+        if (sharedConnectionName is not null && queryDef.Connection != sharedConnectionName)
         {
             throw new JaError("bad request", "all batch steps must use the same connection", 400, "bad_request");
         }
-        else
+        var connectionName = sharedConnectionName ?? queryDef.Connection;
+        if (!config.V3.Connections.TryGetValue(connectionName, out var connectionOptions))
         {
-            connectionName = sharedConnectionName;
+            throw new JaError("server error", $"query {name} names no configured connection", 500, "server_error");
         }
 
         var serverParams = await AuthorizeAsync(http, method, "write", name, cancellationToken);

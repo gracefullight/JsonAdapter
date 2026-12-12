@@ -35,18 +35,15 @@ public sealed class V3BatchTests
     [Fact]
     public async Task TwoStepsCommitInOneTransaction()
     {
-        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>(), debug: true);
-        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Post, "/json_adapter",
-            content: V3Http.Content(new JsonObject
-            {
-                ["batch"] = new JsonArray(
-                    InsertStep("v3InsertUser", "eve", 22),
-                    InsertStep("v3InsertUser", "frank", 23)),
-            }.ToJsonString(), "application/json"));
-        var rawBody = await response.Content.ReadAsStringAsync();
-        Assert.True((int)response.StatusCode == 200, "DIAGNOSTIC status=" + (int)response.StatusCode + " body=" + rawBody);
-        var body = Assert.IsType<JsonObject>(JsonNode.Parse(rawBody));
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
+        var (status, body) = await V3Http.PostAsync(harness.Client, new JsonObject
+        {
+            ["batch"] = new JsonArray(
+                InsertStep("v3InsertUser", "eve", 22),
+                InsertStep("v3InsertUser", "frank", 23)),
+        });
 
+        Assert.Equal(200, status);
         var results = (JsonArray)body["results"]!;
         Assert.Equal(2, results.Count);
         Assert.Equal(1, (int?)((JsonObject)results[0]!)["affected"]);
