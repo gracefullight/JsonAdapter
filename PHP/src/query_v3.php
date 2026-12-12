@@ -440,6 +440,9 @@ function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey 
             } catch (Throwable $insertFailure) {
                 ja_v3_idempotency_rollback($pdo);
                 $inTransaction = false;
+                if (ja_v3_idempotency_is_replay($pdo, $idempotencyTable, $idempotencyKey, $fingerprint, $replayBody)) {
+                    return [200, $replayBody, 'application/json; charset=utf-8', ['Idempotency-Replayed' => 'true']];
+                }
                 throw ja_v3_idempotency_conflict($pdo, $idempotencyTable, $idempotencyKey, $fingerprint, $insertFailure);
             }
         }

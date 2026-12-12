@@ -136,7 +136,8 @@ export async function sendWithReplay<T>(
     throw problemError(response, problem);
   }
 
-  const replayed = response.headers.get('Idempotency-Replayed') === 'true';
+  const replayed =
+    response.headers?.get('Idempotency-Replayed') === 'true';
   try {
     return { body: (await response.json()) as T, replayed };
   } catch (error) {
