@@ -129,7 +129,7 @@ Function JaHandleQuery(config, method, payload)
     End If
 
     If isWrite Then
-        Set execRes = JaExecuteWrite(conn, sql, fragment, merged)
+        Set execRes = JaExecuteWrite(conn, sql, fragment, merged, config)
         conn.Close
         Set conn = Nothing
         JaResultFromExec result, config, execRes

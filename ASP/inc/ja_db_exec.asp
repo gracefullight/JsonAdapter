@@ -13,13 +13,108 @@ Function JaOpenConnection(hostDef)
     Set JaOpenConnection = conn
 End Function
 
-Function JaExecuteWrite(conn, sql, fragment, bindings)
-    Dim res, finalSql, cmd, affected, body, data
+' True when the open ADO connection talks to SQL Server. Detection needs no
+' new setting: the provider/connection string SQLOLEDB, MSOLEDBSQL, SQLNCLI
+' or the ODBC driver name identify SQL Server, and the existing
+' paging.dialect "offset_fetch" (documented as SQL Server 2012+) is the
+' fallback for DSN connections whose provider stays opaque (MSDASQL).
+Function JaIsSqlServerConnection(conn, config)
+    Dim probe, dialect
+    JaIsSqlServerConnection = False
+    probe = ""
+    On Error Resume Next
+    probe = LCase(CStr(conn.Provider) & " " & CStr(conn.ConnectionString))
+    Err.Clear
+    On Error GoTo 0
+    If InStr(probe, "sqloledb") > 0 Then JaIsSqlServerConnection = True
+    If InStr(probe, "msoledb") > 0 Then JaIsSqlServerConnection = True
+    If InStr(probe, "sqlncli") > 0 Then JaIsSqlServerConnection = True
+    If InStr(probe, "sqlsrv") > 0 Then JaIsSqlServerConnection = True
+    If InStr(probe, "sql server") > 0 Then JaIsSqlServerConnection = True
+    If InStr(probe, "sqlclient") > 0 Then JaIsSqlServerConnection = True
+    If InStr(probe, "microsoft.sqlserver") > 0 Then JaIsSqlServerConnection = True
+    If JaIsSqlServerConnection Then Exit Function
+    If Not config Is Nothing Then
+        If config.Exists("paging") Then
+            If JaIsDict(config("paging")) Then
+                dialect = LCase(JaToString(JaDictGet(config("paging"), "dialect", "limit")))
+                If dialect = "offset_fetch" Then JaIsSqlServerConnection = True
+            End If
+        End If
+    End If
+End Function
+
+' Walks the recordsets of a multi-statement batch and returns the first
+' "insert_id" column value found (Null when the batch produced none).
+' SCOPE_IDENTITY() is appended to the write itself, so it comes back as a
+' later recordset of the same batch/scope.
+Function JaFindInsertId(rs)
+    Dim i, dummy
+    JaFindInsertId = Null
+    On Error Resume Next
+    Do While Not rs Is Nothing
+        If rs.State = 0 Then Exit Do
+        If Not rs.EOF Then
+            For i = 0 To rs.Fields.Count - 1
+                If LCase(CStr(rs.Fields(i).Name)) = "insert_id" Then
+                    JaFindInsertId = rs.Fields(i).Value
+                    Err.Clear
+                    On Error GoTo 0
+                    Exit Function
+                End If
+            Next
+        End If
+        Set rs = rs.NextRecordset(dummy)
+        If Err.Number <> 0 Then
+            Err.Clear
+            Exit Do
+        End If
+    Loop
+    On Error GoTo 0
+End Function
+
+' Records-affected for a write. Drivers executing a multi-statement batch
+' with a trailing SELECT may report no usable count (-1/empty); an insert
+' that produced an identity affected at least the inserted row.
+Function JaAffectedValue(affected, insertIdVal, isSqlServer)
+    Dim n
+    JaAffectedValue = 0
+    On Error Resume Next
+    n = CLng(affected)
+    If Err.Number <> 0 Then
+        Err.Clear
+        n = -2
+    End If
+    On Error GoTo 0
+    If n >= 0 Then
+        JaAffectedValue = n
+        Exit Function
+    End If
+    If isSqlServer Then
+        If Not IsNull(insertIdVal) And Not IsEmpty(insertIdVal) Then
+            If CStr(insertIdVal) <> "" And CStr(insertIdVal) <> "0" Then
+                JaAffectedValue = 1
+            End If
+        End If
+    End If
+End Function
+
+Function JaExecuteWrite(conn, sql, fragment, bindings, config)
+    Dim res, finalSql, cmd, affected, body, data, isSqlServer, rsWrite, idVal
     Set res = Server.CreateObject("Scripting.Dictionary")
     res.Add "error", ""
     res.Add "client", ""
 
     finalSql = Replace(sql, "{filters}", fragment)
+    isSqlServer = JaIsSqlServerConnection(conn, config)
+    If isSqlServer Then
+        ' @@IDENTITY is session-wide and is clobbered by inserts from
+        ' triggers in other tables; SCOPE_IDENTITY() only reports this
+        ' scope. It must run in the SAME batch as the write (a follow-up
+        ' statement is another scope and returns NULL), so append it and
+        ' read the insert_id recordset ADO returns for the batch.
+        finalSql = finalSql & "; SELECT SCOPE_IDENTITY() AS insert_id"
+    End If
     Set cmd = JaBuildCommand(conn, finalSql, bindings, res)
     If res("error") <> "" Then
         Set JaExecuteWrite = res
@@ -27,7 +122,11 @@ Function JaExecuteWrite(conn, sql, fragment, bindings)
     End If
 
     On Error Resume Next
-    cmd.Execute affected
+    If isSqlServer Then
+        Set rsWrite = cmd.Execute(affected)
+    Else
+        cmd.Execute affected
+    End If
     If Err.Number <> 0 Then
         res("error") = "execute failed: " & Err.Description
         res("client") = "server error"
@@ -39,30 +138,41 @@ Function JaExecuteWrite(conn, sql, fragment, bindings)
     End If
     On Error GoTo 0
 
-    Set data = Server.CreateObject("Scripting.Dictionary")
-    data.Add "affected", CLng(affected)
-
-    ' insert_id: best-effort (works for SQL Server/MySQL via @@IDENTITY/LAST_INSERT_ID()).
-    ' We run a follow-up only when caller might need it; cheap and safe.
-    On Error Resume Next
-    Dim rsId
-    Set rsId = conn.Execute("SELECT @@IDENTITY AS insert_id")
-    If Err.Number = 0 Then
-        If Not rsId.EOF Then
-            Dim idVal
-            idVal = rsId.Fields(0).Value
-            If Not IsNull(idVal) And Not IsEmpty(idVal) Then
-                If CStr(idVal) <> "" And CStr(idVal) <> "0" Then
-                    data.Add "insert_id", CStr(idVal)
-                End If
-            End If
+    idVal = Null
+    If isSqlServer Then
+        On Error Resume Next
+        idVal = JaFindInsertId(rsWrite)
+        If Err.Number <> 0 Then Err.Clear
+        If Not rsWrite Is Nothing Then
+            If rsWrite.State <> 0 Then rsWrite.Close
+            Set rsWrite = Nothing
         End If
-        rsId.Close
-        Set rsId = Nothing
+        On Error GoTo 0
     Else
-        Err.Clear
+        ' Legacy best-effort follow-up for MySQL and other drivers: keep the
+        ' pre-existing @@IDENTITY behaviour exactly as it was.
+        On Error Resume Next
+        Dim rsId
+        Set rsId = conn.Execute("SELECT @@IDENTITY AS insert_id")
+        If Err.Number = 0 Then
+            If Not rsId.EOF Then
+                idVal = rsId.Fields(0).Value
+            End If
+            rsId.Close
+            Set rsId = Nothing
+        Else
+            Err.Clear
+        End If
+        On Error GoTo 0
     End If
-    On Error GoTo 0
+
+    Set data = Server.CreateObject("Scripting.Dictionary")
+    data.Add "affected", JaAffectedValue(affected, idVal, isSqlServer)
+    If Not IsNull(idVal) And Not IsEmpty(idVal) Then
+        If CStr(idVal) <> "" And CStr(idVal) <> "0" Then
+            data.Add "insert_id", CStr(idVal)
+        End If
+    End If
 
     Set body = Server.CreateObject("Scripting.Dictionary")
     body.Add "code", 1

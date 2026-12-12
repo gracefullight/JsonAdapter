@@ -199,7 +199,7 @@ Function JaV3RunWrite(config, name, paramsObj)
     End If
     On Error GoTo 0
 
-    Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"))
+    Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config)
     conn.Close
     Set conn = Nothing
 
@@ -747,8 +747,8 @@ Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, page
 End Function
 
 ' Executes a v3 write: { "affected": n } (+ "insertId" when reported).
-Function JaV3ExecuteWrite(conn, sql, paramBindings)
-    Dim res, cmd, affected, body, rsId, idVal, fv, extra
+Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
+    Dim res, cmd, affected, body, idVal, fv, extra, isSqlServer, rsWrite, finalSql
     Set res = Server.CreateObject("Scripting.Dictionary")
     res.Add "error", ""
 
@@ -758,14 +758,26 @@ Function JaV3ExecuteWrite(conn, sql, paramBindings)
     Set extra = Server.CreateObject("Scripting.Dictionary")
     extra.Add "__count", 0
 
-    Set cmd = JaV3BuildCommand(conn, sql, paramBindings, fv, extra, res)
+    isSqlServer = JaIsSqlServerConnection(conn, config)
+    finalSql = CStr(sql)
+    If isSqlServer Then
+        ' Same batch as the write: a separate SCOPE_IDENTITY() statement is
+        ' another scope and returns NULL, and @@IDENTITY can report a
+        ' trigger's insert into another table.
+        finalSql = finalSql & "; SELECT SCOPE_IDENTITY() AS insert_id"
+    End If
+    Set cmd = JaV3BuildCommand(conn, finalSql, paramBindings, fv, extra, res)
     If res("error") <> "" Then
         Set JaV3ExecuteWrite = res
         Exit Function
     End If
 
     On Error Resume Next
-    cmd.Execute affected
+    If isSqlServer Then
+        Set rsWrite = cmd.Execute(affected)
+    Else
+        cmd.Execute affected
+    End If
     If Err.Number <> 0 Then
         res("error") = "execute failed: " & Err.Description
         Err.Clear
@@ -776,26 +788,45 @@ Function JaV3ExecuteWrite(conn, sql, paramBindings)
     End If
     On Error GoTo 0
 
-    Set body = Server.CreateObject("Scripting.Dictionary")
-    body.Add "affected", CLng(affected)
-
-    On Error Resume Next
-    Set rsId = conn.Execute("SELECT @@IDENTITY AS insert_id")
-    If Err.Number = 0 Then
-        If Not rsId.EOF Then
-            idVal = rsId.Fields(0).Value
-            If Not IsNull(idVal) And Not IsEmpty(idVal) Then
-                If CStr(idVal) <> "" And CStr(idVal) <> "0" Then
-                    body.Add "insertId", CLng(idVal)
-                End If
-            End If
+    idVal = Null
+    If isSqlServer Then
+        On Error Resume Next
+        idVal = JaFindInsertId(rsWrite)
+        If Err.Number <> 0 Then Err.Clear
+        If Not rsWrite Is Nothing Then
+            If rsWrite.State <> 0 Then rsWrite.Close
+            Set rsWrite = Nothing
         End If
-        rsId.Close
-        Set rsId = Nothing
+        On Error GoTo 0
     Else
-        Err.Clear
+        On Error Resume Next
+        Dim rsId
+        Set rsId = conn.Execute("SELECT @@IDENTITY AS insert_id")
+        If Err.Number = 0 Then
+            If Not rsId.EOF Then
+                idVal = rsId.Fields(0).Value
+            End If
+            rsId.Close
+            Set rsId = Nothing
+        Else
+            Err.Clear
+        End If
+        On Error GoTo 0
     End If
-    On Error GoTo 0
+
+    Set body = Server.CreateObject("Scripting.Dictionary")
+    body.Add "affected", JaAffectedValue(affected, idVal, isSqlServer)
+    If Not IsNull(idVal) And Not IsEmpty(idVal) Then
+        If CStr(idVal) <> "" And CStr(idVal) <> "0" Then
+            On Error Resume Next
+            body.Add "insertId", CLng(idVal)
+            If Err.Number <> 0 Then
+                Err.Clear
+                body.Add "insertId", CStr(idVal)
+            End If
+            On Error GoTo 0
+        End If
+    End If
 
     Set cmd = Nothing
     res.Add "body", body

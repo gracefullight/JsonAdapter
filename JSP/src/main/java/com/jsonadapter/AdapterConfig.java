@@ -32,6 +32,7 @@ public final class AdapterConfig {
 
     public static final class HostConfig {
         public String dsn;
+        public String jndiDataSource;
         public String user;
         public String password;
         public final Map<String, QueryConfig> queries = new LinkedHashMap<>();
@@ -126,6 +127,7 @@ public final class AdapterConfig {
                 JsonNode h = hosts.get(hostName);
                 HostConfig host = new HostConfig();
                 host.dsn = h.path("dsn").asText("");
+                host.jndiDataSource = textOrNull(h.get("jndiDataSource"));
                 host.user = textOrNull(h.get("user"));
                 host.password = textOrNull(h.get("password"));
                 JsonNode queries = h.path("queries");
@@ -192,6 +194,7 @@ public final class AdapterConfig {
         String hostName = props.getProperty("host.name", cfg.defaultHost);
         HostConfig host = new HostConfig();
         host.dsn = props.getProperty("host.dsn", "");
+        host.jndiDataSource = blankToNull(props.getProperty("host.jndiDataSource"));
         host.user = blankToNull(props.getProperty("host.user"));
         host.password = blankToNull(props.getProperty("host.password"));
         String names = props.getProperty("host.queries", "");

@@ -186,6 +186,13 @@ substring check would let `https://your-site.example.evil.com` through.
 Implement `IJsonAdapterAuth` yourself for a session or token check instead;
 it runs for every query request and every upload, and returns `true` to
 allow. `x-ja-callfrom` is client-controlled and never sufficient on its own.
+ASP.NET Core sessions are read-only here in effect: the shipped
+`SameOriginAuth` does not touch `HttpContext.Session`, and the adapter
+never enables session middleware itself. If your own hook reads
+`HttpContext.Session`, add session middleware explicitly and know that
+concurrent requests sharing one session no longer queue the way PHP's or
+Classic ASP's session lock queues them — keep the read cheap and do not
+hold a session lock across the database work.
 
 v3 requests call `AuthorizeV3Async` instead, whose three-value result —
 `JsonAdapterAuthResult.Allow`, `Deny` or `Unauthenticated` — decides between

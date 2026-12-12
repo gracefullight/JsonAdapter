@@ -27,6 +27,14 @@ This is the Classic ASP (VBScript) implementation of the JsonAdapter backend con
 2. Deploy this `ASP/` folder (or its contents) to the directory where the built JsonAdapter script is served. The client calls `<script dir>/json_adapter.asp` and `<script dir>/upload.asp`.
 3. Copy `config.example.asp` to `config.asp` and fill in the connection string and the query allowlist. Keep `config.asp` private (it contains credentials); do not commit it.
 4. Point `auth.enabled` / `JaAuthAllow` at your session and same-origin check. While auth is not configured, the adapter refuses every write (`setDBFunc`) and every upload; reads still run unauthenticated. Configure the hook when a query must not be exposed to anonymous users.
+
+   **Session state serializes requests.** Classic ASP serializes concurrent requests that share a session when session state is enabled: while one request using a session runs, another request from the same session waits. If your `JaAuthAllow` hook does not read `Session(...)`, turn session state off on the two endpoint pages so parallel requests from one user are not queued:
+
+   ```asp
+   <%@LANGUAGE="VBSCRIPT" CODEPAGE="65001" EnableSessionState=False%>
+   ```
+
+   Put that directive at the top of `json_adapter.asp` and `upload.asp` (or set `enableSessionState="false"` for those pages in `web.config`). When the hook does need `Session("user")`, keep session state on and accept the serialization, or move the identity check out of the session (for example a signed cookie/header the hook validates without `Session`).
 5. Configure the ADO provider/connection string for your database (SQL Server `SQLOLEDB`/`MSOLEDBSQL`, Access Jet/ACE, MySQL ODBC/OLE DB, etc.). The adapter binds every value through `ADODB.Command` parameters and never concatenates values into SQL.
 6. Set `paging.dialect` to `"limit"` (MySQL/PostgreSQL/SQLite) or `"offset_fetch"` (SQL Server 2012+).
 7. IIS request limits: raise **Maximum allowed content length** (Request Filtering) and Classic ASP limits (`AspMaxRequestEntityAllowed`, `maxRequestLength`) to at least the largest configured upload `max_size`.
@@ -217,5 +225,5 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 - VBScript has no native CSPRNG. `JaRandomHex` prefers `CAPICOM.Utilities.GetRandom`, then the .NET `RNGCryptoServiceProvider` when `mscorlib` is registered for COM interop, then `Scriptlet.TypeLib` GUIDs, and only falls back to `Rnd()` (logged) when none is available. The collision check on the stored file name stays in every case.
 - MIME detection is magic-bytes based for the configured types (PNG/JPEG/GIF/WEBP/PDF and text heuristics). Extend `JaDetectMime` if you add types.
 - Paging `dialect="offset_fetch"` uses SQL Server 2012+ syntax. Use `"limit"` for MySQL/PostgreSQL/SQLite.
-- `insert_id` is best-effort (`SELECT @@IDENTITY`); confirm behavior for your database driver or replace with a provider-specific query in `JaExecuteWrite`.
+- `insert_id` is best-effort. On SQL Server the write batch appends `SELECT SCOPE_IDENTITY() AS insert_id` and reads that recordset, so a trigger inserting into another table cannot clobber the reported id (and the appended SELECT runs in the same scope — a separate statement would return `NULL`). SQL Server is detected from the connection's provider/connection string (`SQLOLEDB`, `MSOLEDBSQL`, `SQLNCLI`, ...), falling back to the existing `paging.dialect = "offset_fetch"` setting for DSN connections. Other databases keep the pre-existing follow-up `SELECT @@IDENTITY AS insert_id`; confirm behavior for your driver or replace it in `JaExecuteWrite`.
 - The multipart parser reads the whole request into memory. Before reading, the adapter refuses a body larger than the largest configured upload `max_size` plus a 64 KB multipart overhead allowance (v2: `upload refused`, v3: `413 too_large`), but keep IIS request limits and `max_size` conservative.
