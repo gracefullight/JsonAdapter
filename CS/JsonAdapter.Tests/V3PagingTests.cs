@@ -384,7 +384,7 @@ internal sealed class RecordingProvider : DbProviderFactory
         }
     }
 
-    private sealed class RecordingTransaction(DbTransaction inner) : DbTransaction
+    public sealed class RecordingTransaction(DbTransaction inner) : DbTransaction
     {
         public override IsolationLevel IsolationLevel => inner.IsolationLevel;
         protected override DbConnection? DbConnection => inner.Connection;

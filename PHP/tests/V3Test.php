@@ -1548,6 +1548,16 @@ final class JaV3TestCountingPdo extends PDO
     /** @var list<string> */
     private array $log = [];
 
+    /**
+     * PDO::ATTR_CLASS instantiates this subclass with the connection
+     * arguments (dsn, user, password, options); accept and forward them so
+     * the subclass can be constructed at all.
+     */
+    public function __construct(string $dsn, ?string $user = null, ?string $pass = null, ?array $options = null)
+    {
+        parent::__construct($dsn, $user, $pass, $options);
+    }
+
     public function prepare(string $query, array $options = []): PDOStatement|false
     {
         $this->log[] = 'prepare:' . $query;
