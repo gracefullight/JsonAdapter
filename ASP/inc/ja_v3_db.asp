@@ -3426,7 +3426,8 @@ End Function
 ' True when a declared parameter name collides with a name the engines
 ' generate: the filter bindings (ja_f0, ja_f1, …, plus their BETWEEN/IN
 ' splits ja_f0a/ja_f0b/ja_f0_0), the paging bindings (ja_limit, ja_offset)
-' and the array-expansion bindings (ja_a1_0, …). ASP numbers its bindings
+' and the array-expansion bindings (ja_a1_0, …) and the keyset cursor
+' bindings (ja_k0_1, …). ASP numbers its bindings
 ' positionally (?), so the generated names never overwrite a binding here
 ' the way they could in the named-binding adapters; the collision rule is
 ' still reported, because the contract applies it in every adapter.
@@ -3484,8 +3485,8 @@ Function JaV3ParamNameReserved(nameValue)
             End If
         End If
     End If
-    ' ja_a<digits>_<digits>
-    If Left(s, 4) = "ja_a" Then
+    ' ja_a<digits>_<digits> and ja_k<digits>_<digits> (keyset cursor bindings)
+    If Left(s, 4) = "ja_a" Or Left(s, 4) = "ja_k" Then
         rest = Mid(s, 5)
         hasDigit = False
         i = 1

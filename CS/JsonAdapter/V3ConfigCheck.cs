@@ -84,7 +84,9 @@ public static partial class V3ConfigCheck
     /// adds under those two exact names.
     /// </summary>
     internal static bool ParamNameReserved(string name) =>
-        name is "ja_limit" or "ja_offset" || FilterParamNameReserved(name) || Regex.IsMatch(name, @"^ja_a\d+_\d+$");
+        name is "ja_limit" or "ja_offset" || FilterParamNameReserved(name)
+        || Regex.IsMatch(name, @"^ja_a\d+_\d+$")
+        || Regex.IsMatch(name, @"^ja_k\d+_\d+$");
 
     /// <summary>
     /// True when a name collides with a filter binding QueryEngineV3.BuildFilters

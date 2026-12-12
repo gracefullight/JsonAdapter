@@ -79,7 +79,7 @@ The runners still understand one more matcher, which no case uses any more:
   match `^[A-Za-z0-9._-]{1,64}$`. A generated id is random, so its exact
   value is never compared; a valid client-supplied id is compared exactly
   like any other header. The HTTP runner and all three in-process harnesses
-  understand it. Cases 115–121 cover the header on a read, a write, a
+  understand it. Cases 131–137 cover the header on a read, a write, a
   problem, an upload and a replay, a valid id echoed, an invalid one
   replaced, and the generated shape. No conformance case exercises a time
   limit (B.3.1): a real limit needs a slow statement, so each adapter pins

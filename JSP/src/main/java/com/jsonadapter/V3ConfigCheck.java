@@ -37,6 +37,7 @@ public final class V3ConfigCheck {
     private static final Pattern PLACEHOLDER_PATTERN = Pattern.compile("(?<!:):([A-Za-z_][A-Za-z0-9_]*)");
     private static final Pattern JA_F_PATTERN = Pattern.compile("^ja_f\\d+([ab]|_\\d+)?$");
     private static final Pattern JA_A_PATTERN = Pattern.compile("^ja_a\\d+_\\d+$");
+    private static final Pattern JA_K_PATTERN = Pattern.compile("^ja_k\\d+_\\d+$");
 
     private V3ConfigCheck() {
     }
@@ -92,7 +93,8 @@ public final class V3ConfigCheck {
         if ("ja_limit".equals(name) || "ja_offset".equals(name)) {
             return true;
         }
-        return JA_F_PATTERN.matcher(name).matches() || JA_A_PATTERN.matcher(name).matches();
+        return JA_F_PATTERN.matcher(name).matches() || JA_A_PATTERN.matcher(name).matches()
+                || JA_K_PATTERN.matcher(name).matches();
     }
 
     /**

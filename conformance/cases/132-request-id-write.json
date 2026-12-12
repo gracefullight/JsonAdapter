@@ -1,10 +1,10 @@
 {
-  "name": "116-request-id-write",
+  "name": "132-request-id-write",
   "description": "A v3 write answers with X-Request-Id echoing a valid client id (contract B.8).",
   "state": "seed",
   "request": {
     "method": "POST",
-    "headers": { "X-Request-Id": "conf-write-116" },
+    "headers": { "X-Request-Id": "conf-write-132" },
     "body": {
       "name": "insertUser",
       "params": { "name": "eve", "age": 22, "status": "active" }
@@ -12,7 +12,7 @@
   },
   "expect": {
     "status": 200,
-    "headers": { "x-request-id": "conf-write-116" },
+    "headers": { "x-request-id": "conf-write-132" },
     "body": { "affected": 1, "insertId": 5 }
   }
 }

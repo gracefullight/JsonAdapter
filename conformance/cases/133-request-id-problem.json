@@ -1,15 +1,15 @@
 {
-  "name": "117-request-id-problem",
+  "name": "133-request-id-problem",
   "description": "A v3 problem response carries X-Request-Id echoing a valid client id (contract B.8).",
   "state": "seed",
   "request": {
     "method": "GET",
-    "headers": { "X-Request-Id": "conf-problem-117" },
+    "headers": { "X-Request-Id": "conf-problem-133" },
     "query": { "name": "missing" }
   },
   "expect": {
     "status": 404,
-    "headers": { "x-request-id": "conf-problem-117" },
+    "headers": { "x-request-id": "conf-problem-133" },
     "body": {
       "type": "about:blank",
       "title": "Unknown query",

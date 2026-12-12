@@ -295,6 +295,14 @@ final class V3ConfigCheckTest extends TestCase
                 },
                 'getUser: parameter ja_a1_0 collides with a name the engine generates.',
             ],
+            'reserved ja_k name' => [
+                static function (array $config): array {
+                    $config['v3']['queries']['getUser']['sql'] = 'SELECT id FROM users WHERE id = :ja_k0_1';
+                    $config['v3']['queries']['getUser']['params'] = ['ja_k0_1'];
+                    return $config;
+                },
+                'getUser: parameter ja_k0_1 collides with a name the engine generates.',
+            ],
             'invalid idempotency table' => [
                 static function (array $config): array {
                     $config['hosts']['main']['idempotency_table'] = 'keys; DROP TABLE users';

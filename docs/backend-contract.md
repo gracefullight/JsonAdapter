@@ -1998,8 +1998,9 @@ every adapter:
   filter column names match the identifier pattern the engine already
   enforces (`^[A-Za-z_][A-Za-z0-9_.]*$`).
 - No declared parameter name collides with the names the engines generate
-  (the `ja_f…`, `ja_limit`, `ja_offset`, `ja_a…` families); the check
-  reports it instead of letting a binding be overwritten silently.
+  (the `ja_f…`, `ja_limit`, `ja_offset`, `ja_a…` and `ja_k…` keyset-cursor
+  families); the check reports it instead of letting a binding be
+  overwritten silently.
 - A configured idempotency table name and the paging dialect have valid
   values.
 - A configured upload tracking table name is a valid identifier, its

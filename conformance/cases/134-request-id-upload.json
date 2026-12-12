@@ -1,11 +1,11 @@
 {
-  "name": "118-request-id-upload",
+  "name": "134-request-id-upload",
   "description": "A v3 upload response carries X-Request-Id echoing a valid client id (contract B.8).",
   "state": "seed",
   "request": {
     "method": "POST",
     "headers": {
-      "X-Request-Id": "conf-upload-118"
+      "X-Request-Id": "conf-upload-134"
     },
     "upload": {
       "fields": {
@@ -22,7 +22,7 @@
   "expect": {
     "status": 201,
     "headers": {
-      "x-request-id": "conf-upload-118"
+      "x-request-id": "conf-upload-134"
     },
     "body": {
       "file": {

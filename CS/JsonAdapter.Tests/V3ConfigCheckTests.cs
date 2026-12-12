@@ -85,6 +85,7 @@ public sealed class V3ConfigCheckTests
     [InlineData("reservedLimit", "getUser: parameter ja_limit collides with a name the engine generates.")]
     [InlineData("reservedOffset", "getUser: parameter ja_offset collides with a name the engine generates.")]
     [InlineData("reservedA", "getUser: parameter ja_a1_0 collides with a name the engine generates.")]
+    [InlineData("reservedK", "getUser: parameter ja_k0_1 collides with a name the engine generates.")]
     [InlineData("badTable", "connection main: the configured idempotency table name is not a valid identifier.")]
     [InlineData("badDialect", "the configured paging dialect \"nonsense\" is not valid; use \"limit\" or \"offset_fetch\".")]
     [InlineData("keysetWrite", "insertUser: a write query must not declare a keyset.")]
@@ -158,6 +159,10 @@ public sealed class V3ConfigCheckTests
                 case "reservedA":
                     getUser.Sql = "SELECT id FROM users WHERE id = :ja_a1_0";
                     getUser.Params = ["ja_a1_0"];
+                    break;
+                case "reservedK":
+                    getUser.Sql = "SELECT id FROM users WHERE id = :ja_k0_1";
+                    getUser.Params = ["ja_k0_1"];
                     break;
                 case "badTable":
                     options.V3.Connections["main"].IdempotencyTable = "keys; DROP TABLE users";

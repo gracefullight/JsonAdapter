@@ -276,6 +276,15 @@ public class V3ConfigCheckTest {
     }
 
     @Test
+    void reservedJaKNameIsReported() {
+        AdapterConfig.QueryConfig q = query("getUser");
+        q.sql = "SELECT id FROM users WHERE id = :ja_k0_1";
+        q.params.clear();
+        q.params.add("ja_k0_1");
+        assertTrue(V3ConfigCheck.check(config).contains("getUser: parameter ja_k0_1 collides with a name the engine generates."));
+    }
+
+    @Test
     void invalidIdempotencyTableIsReported() {
         config.hosts.get("main").idempotencyTable = "keys; DROP TABLE users";
         assertTrue(V3ConfigCheck.check(config).contains("connection main: the configured idempotency table name is not a valid identifier."));

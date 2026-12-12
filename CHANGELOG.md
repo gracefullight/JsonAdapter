@@ -68,7 +68,7 @@
   and accepts a caller-supplied `requestId` option on every call; a
   cross-origin site must expose the header
   (`Access-Control-Expose-Headers: X-Request-Id`) and allow it on requests.
-  Shared conformance cases 115–121 cover the response header on a read, a
+  Shared conformance cases 131–137 cover the response header on a read, a
   write, a problem, an upload and a replay, a valid id echoed, an invalid
   one replaced, and the generated shape.
 * Reads in the request body and batch reads (contract B.2.5/B.2.6), in every

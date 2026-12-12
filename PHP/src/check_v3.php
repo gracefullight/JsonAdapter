@@ -131,9 +131,11 @@ function ja_v3_param_name_reserved(string $name): bool
     if ($name === 'ja_limit' || $name === 'ja_offset') {
         return true;
     }
-    // ja_f<digits>[a|b|_<digits>] and ja_a<digits>_<digits>.
+    // ja_f<digits>[a|b|_<digits>], ja_a<digits>_<digits> and the keyset
+    // cursor bindings ja_k<digits>_<digits> (contract B.6).
     return preg_match('/^ja_f\d+(?:[ab]|_\d+)?$/', $name) === 1
-        || preg_match('/^ja_a\d+_\d+$/', $name) === 1;
+        || preg_match('/^ja_a\d+_\d+$/', $name) === 1
+        || preg_match('/^ja_k\d+_\d+$/', $name) === 1;
 }
 
 /**
