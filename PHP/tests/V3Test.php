@@ -452,6 +452,131 @@ final class V3Test extends TestCase
         self::assertCount(4, $body['data']);
     }
 
+    public function testTotalFalseOnAFullPageReportsHasMoreAndRunsNoCount(): void
+    {
+        // Four rows at size 2: page 1 is full and a third row exists, so the
+        // size + 1 fetch sees more — hasMore true, at most size rows back,
+        // and no total field anywhere.
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '1', 'size' => '2', 'total' => 'false']);
+        self::assertSame(200, $status);
+        self::assertSame([1, 2], array_column($body['data'], 'id'));
+        self::assertSame(['page' => 1, 'size' => 2, 'hasMore' => true], $body['page']);
+
+        // The statement counter proves the COUNT never ran.
+        $this->assertNoCountStatementRan('false');
+    }
+
+    public function testTotalFalseOnTheLastPageReportsNoMore(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '2', 'size' => '2', 'total' => 'false']);
+        self::assertSame(200, $status);
+        self::assertSame([3, 4], array_column($body['data'], 'id'));
+        self::assertSame(['page' => 2, 'size' => 2, 'hasMore' => false], $body['page']);
+    }
+
+    public function testTotalFalseBeyondTheLastPageReportsNoMore(): void
+    {
+        [, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '9', 'size' => '2', 'total' => 'false']);
+        self::assertSame([], $body['data']);
+        self::assertSame(false, $body['page']['hasMore']);
+    }
+
+    public function testTotalTrueIsTheDefaultResponseUnchanged(): void
+    {
+        // Absent and explicit "true" are byte-for-byte the pre-existing
+        // envelope (page/size/total, no hasMore).
+        foreach ([[], ['total' => 'true']] as $extra) {
+            [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '2', 'size' => '2'] + $extra);
+            self::assertSame(200, $status);
+            self::assertSame(['page' => 2, 'size' => 2, 'total' => 4], $body['page']);
+            self::assertSame([3, 4], array_column($body['data'], 'id'));
+        }
+    }
+
+    #[DataProvider('pagingIsolationDriverProvider')]
+    public function testPagingIsolationStatementPerDriver(string $driver, ?string $expected): void
+    {
+        // The pure per-driver decision (contract B.6): only PostgreSQL needs
+        // an isolation statement (its default READ COMMITTED does not
+        // snapshot COUNT + page together). MySQL/MariaDB already defaults to
+        // REPEATABLE READ, SQLite transactions are snapshots, and every
+        // other driver keeps its default level — never raised.
+        self::assertSame($expected, ja_v3_paging_isolation_statement($driver));
+    }
+
+    /** @return array<string, array{0: string, 1: ?string}> */
+    public static function pagingIsolationDriverProvider(): array
+    {
+        return [
+            'pgsql' => ['pgsql', 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'],
+            'mysql' => ['mysql', null],
+            'sqlite' => ['sqlite', null],
+            'sqlsrv' => ['sqlsrv', null],
+            'unknown' => ['some-other-driver', null],
+        ];
+    }
+
+    #[DataProvider('badTotalProvider')]
+    public function testBogusTotalIs400(array $query): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers'] + $query);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    /** @return array<string, array{0: array<string, string>}> */
+    public static function badTotalProvider(): array
+    {
+        return [
+            'bogus' => [['page' => '1', 'size' => '2', 'total' => 'bogus']],
+            'one' => [['page' => '1', 'size' => '2', 'total' => '1']],
+            'zero' => [['page' => '1', 'size' => '2', 'total' => '0']],
+            'yes' => [['page' => '1', 'size' => '2', 'total' => 'yes']],
+            'empty' => [['page' => '1', 'size' => '2', 'total' => '']],
+        ];
+    }
+
+    public function testTotalWithoutPageIsIgnoredLikeSize(): void
+    {
+        // The documented rule (B.6): without page, total is ignored exactly
+        // as size is — no paging envelope, no refusal, even for bogus values.
+        foreach (['false', 'true', 'bogus'] as $value) {
+            [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'total' => $value]);
+            self::assertSame(200, $status, $value);
+            self::assertArrayNotHasKey('page', $body);
+            self::assertCount(4, $body['data']);
+        }
+    }
+
+    /**
+     * Runs a total=false paged read and asserts no COUNT SQL executed. The
+     * observation lives entirely in the tests: the host's PDO options pass
+     * PDO::ATTR_STATEMENT_CLASS naming the recording statement subclass
+     * below, which logs the SQL of every statement it executes. Production
+     * code needs no test seam for this.
+     */
+    private function assertNoCountStatementRan(string $totalValue): void
+    {
+        JaV3TestRecordingStatement::reset();
+        $config = $this->config();
+        $config['hosts']['main']['options'] = [
+            // One-element array: class name only, no constructor arguments
+            // (PDO rejects an arguments element for user statements).
+            PDO::ATTR_STATEMENT_CLASS => [JaV3TestRecordingStatement::class],
+        ];
+        [$status, $body] = $this->read($config, ['name' => 'listUsers', 'page' => '1', 'size' => '2', 'total' => $totalValue]);
+        self::assertSame(200, $status);
+        self::assertSame(true, $body['page']['hasMore']);
+
+        $executed = JaV3TestRecordingStatement::$executedSql;
+        self::assertNotEmpty($executed);
+        foreach ($executed as $sql) {
+            self::assertStringNotContainsString('COUNT(*)', $sql, 'total=false must run no COUNT');
+        }
+        // The page query itself did run (size + 1 fetch, one statement).
+        self::assertCount(1, $executed);
+    }
+
     #[DataProvider('badPagingProvider')]
     public function testInvalidPagingIs400(array $query): void
     {
@@ -1406,5 +1531,30 @@ final class V3Test extends TestCase
 
         self::assertSame(400, $status);
         self::assertSame('bad_request', $body['code']);
+    }
+}
+
+/**
+ * Test-only PDO statement subclass, passed through the host's PDO options
+ * as PDO::ATTR_STATEMENT_CLASS by the paging tests: it records the SQL of
+ * every statement it executes, so a test can prove total=false ran no
+ * COUNT. It lives entirely under PHP/tests; production code never names
+ * it and needs no test seam. (Transaction boundaries are asserted by the
+ * JSP and .NET suites, not here.)
+ */
+final class JaV3TestRecordingStatement extends PDOStatement
+{
+    /** @var list<string> */
+    public static array $executedSql = [];
+
+    public static function reset(): void
+    {
+        self::$executedSql = [];
+    }
+
+    public function execute(?array $params = null): bool
+    {
+        self::$executedSql[] = $this->queryString;
+        return parent::execute($params);
     }
 }

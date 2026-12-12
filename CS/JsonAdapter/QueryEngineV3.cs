@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -108,6 +109,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         List<object?>? rawFilters = null;
         string? pageText = null;
         string? sizeText = null;
+        string? totalText = null;
 
         if (method == "GET")
         {
@@ -134,6 +136,10 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             if (query.ContainsKey("size"))
             {
                 sizeText = query["size"].ToString();
+            }
+            if (query.ContainsKey("total"))
+            {
+                totalText = query["total"].ToString();
             }
         }
         else
@@ -276,7 +282,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
         if (pageText is not null)
         {
-            return await ExecutePagedAsync(connection, sql, fragment, bindings, arrayValues, pageText, sizeText, cancellationToken);
+            return await ExecutePagedAsync(connection, connectionOptions.Provider, sql, fragment, bindings, arrayValues, pageText, sizeText, totalText, cancellationToken);
         }
         return await ExecuteReadAsync(connection, sql, fragment, bindings, arrayValues, cancellationToken);
     }
@@ -400,10 +406,19 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// present; page and size must be integers, page below 1 or size below 1
     /// is refused, size above the maximum is clamped, a missing size uses the
     /// configured default, and the envelope reports the applied values and
-    /// the COUNT(*) over the same filtered statement. size without page never
-    /// reaches this path.
+    /// the COUNT(*) over the same filtered statement. size and total without
+    /// page never reach this path (total is ignored exactly as size is).
+    /// With a total requested (the default) the COUNT and the page query run
+    /// on this connection inside one transaction, ended on every path, at
+    /// REPEATABLE READ only where the database gives a consistent snapshot
+    /// without read locks (MySQL/MariaDB, PostgreSQL, SQLite — detected from
+    /// the provider setting); on every other provider the default isolation
+    /// level is kept, never raised, because REPEATABLE READ there (SQL
+    /// Server) takes shared locks on everything the COUNT reads. With
+    /// total=false no COUNT runs: size + 1 rows are fetched, at most size
+    /// returned, and the envelope carries hasMore instead of total.
     /// </summary>
-    private async Task<JaV3Response> ExecutePagedAsync(DbConnection connection, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, string pageText, string? sizeText, CancellationToken cancellationToken)
+    private async Task<JaV3Response> ExecutePagedAsync(DbConnection connection, string provider, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, string pageText, string? sizeText, string? totalText, CancellationToken cancellationToken)
     {
         var page = ParseInteger(pageText, "page");
         if (page < 1)
@@ -426,40 +441,132 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             size = Math.Min(size, Math.Max(1, config.Paging.MaxSize));
         }
 
-        var withFilters = sql.Replace("{filters}", fragment);
-        long total;
-        await using (var countCommand = Prepare(connection, $"SELECT COUNT(*) FROM ({withFilters}) AS ja_count", bindings, arrayValues))
+        var wantTotal = true;
+        if (totalText is not null)
         {
-            total = Convert.ToInt64(await countCommand.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+            var totalValue = totalText.Trim();
+            if (totalValue.Equals("true", StringComparison.OrdinalIgnoreCase))
+            {
+                wantTotal = true;
+            }
+            else if (totalValue.Equals("false", StringComparison.OrdinalIgnoreCase))
+            {
+                wantTotal = false;
+            }
+            else
+            {
+                throw new JaError("bad request", "total must be true or false", 400, "bad_request");
+            }
         }
 
+        var withFilters = sql.Replace("{filters}", fragment);
         var offset = checked((page - 1) * size);
-        var pageBindings = new Dictionary<string, object?>(bindings)
-        {
-            ["ja_limit"] = size,
-            ["ja_offset"] = offset,
-        };
         // The dialect option (Paging.Dialect) picks the provider's paging
         // syntax: LIMIT/OFFSET for SQLite, PostgreSQL and MySQL, OFFSET/FETCH
         // for SQL Server. OFFSET is bound before the FETCH size there.
         var dialect = (config.Paging.Dialect ?? "").Trim().ToLowerInvariant();
-        var pageSql = dialect == "offset_fetch"
-            ? $"SELECT * FROM ({withFilters}) AS ja_page ORDER BY (SELECT NULL) OFFSET :ja_offset ROWS FETCH NEXT :ja_limit ROWS ONLY"
-            : $"SELECT * FROM ({withFilters}) AS ja_page LIMIT :ja_limit OFFSET :ja_offset";
-        await using var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues);
-        await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
-        var rows = await JaDatabase.ReadRowsAsync(reader);
 
-        return new JaV3Response(200, new Dictionary<string, object?>
+        if (!wantTotal)
         {
-            ["data"] = rows,
-            ["page"] = new Dictionary<string, object?>
+            var pageBindings = new Dictionary<string, object?>(bindings)
             {
-                ["page"] = page,
-                ["size"] = size,
-                ["total"] = total,
-            },
-        }, IsProblem: false);
+                ["ja_limit"] = size + 1,
+                ["ja_offset"] = offset,
+            };
+            var pageSql = dialect == "offset_fetch"
+                ? $"SELECT * FROM ({withFilters}) AS ja_page ORDER BY (SELECT NULL) OFFSET :ja_offset ROWS FETCH NEXT :ja_limit ROWS ONLY"
+                : $"SELECT * FROM ({withFilters}) AS ja_page LIMIT :ja_limit OFFSET :ja_offset";
+            await using var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues);
+            await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
+            var fetched = await JaDatabase.ReadRowsAsync(reader);
+            var hasMore = fetched.Count > size;
+            if (hasMore)
+            {
+                fetched.RemoveAt(fetched.Count - 1);
+            }
+            return new JaV3Response(200, new Dictionary<string, object?>
+            {
+                ["data"] = fetched,
+                ["page"] = new Dictionary<string, object?>
+                {
+                    ["page"] = page,
+                    ["size"] = size,
+                    ["hasMore"] = hasMore,
+                },
+            }, IsProblem: false);
+        }
+
+        await using var transaction = await BeginPagedTransactionAsync(connection, provider, cancellationToken);
+        try
+        {
+            long total;
+            await using (var countCommand = Prepare(connection, $"SELECT COUNT(*) FROM ({withFilters}) AS ja_count", bindings, arrayValues, transaction))
+            {
+                total = Convert.ToInt64(await countCommand.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+            }
+
+            var pageBindings = new Dictionary<string, object?>(bindings)
+            {
+                ["ja_limit"] = size,
+                ["ja_offset"] = offset,
+            };
+            var pageSql = dialect == "offset_fetch"
+                ? $"SELECT * FROM ({withFilters}) AS ja_page ORDER BY (SELECT NULL) OFFSET :ja_offset ROWS FETCH NEXT :ja_limit ROWS ONLY"
+                : $"SELECT * FROM ({withFilters}) AS ja_page LIMIT :ja_limit OFFSET :ja_offset";
+            List<Dictionary<string, object?>> rows;
+            await using (var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues, transaction))
+            {
+                await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
+                rows = await JaDatabase.ReadRowsAsync(reader);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return new JaV3Response(200, new Dictionary<string, object?>
+            {
+                ["data"] = rows,
+                ["page"] = new Dictionary<string, object?>
+                {
+                    ["page"] = page,
+                    ["size"] = size,
+                    ["total"] = total,
+                },
+            }, IsProblem: false);
+        }
+        catch
+        {
+            try
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+            catch
+            {
+                // The original failure is the one to report.
+            }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Begins the paged-read transaction (contract B.6): REPEATABLE READ only
+    /// where the database gives a consistent snapshot without read locks —
+    /// MySQL/MariaDB and PostgreSQL (detected from the configured provider
+    /// name, the only signal the adapter already has) and SQLite, where a
+    /// transaction is already a snapshot. Every other provider (SQL Server
+    /// included) keeps its default isolation level; it is never raised,
+    /// because REPEATABLE READ there takes shared locks on everything the
+    /// COUNT reads and would block writers.
+    /// </summary>
+    private static async Task<DbTransaction> BeginPagedTransactionAsync(DbConnection connection, string provider, CancellationToken cancellationToken)
+    {
+        var name = (provider ?? "").Trim().ToLowerInvariant();
+        var snapshot = name.Contains("mysql")
+            || name.Contains("maria")
+            || name.Contains("npgsql")
+            || name.Contains("postgres")
+            || name.Contains("sqlite");
+        return snapshot
+            ? await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
+            : await connection.BeginTransactionAsync(cancellationToken);
     }
 
     /// <summary>An integer passes through; anything else is refused — v3 never guesses paging values.</summary>

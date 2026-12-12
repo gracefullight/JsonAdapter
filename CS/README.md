@@ -159,7 +159,18 @@ The v3 wire format is specified in
   (`page < 1`, `size < 1` or a non-integer is `400`), `size` above
   `Paging.MaxSize` is clamped, a missing `size` uses `Paging.DefaultSize`,
   and `size` without `page` is ignored. A paged read answers
-  `{ data, page: { page, size, total } }`.
+  `{ data, page: { page, size, total } }`. The optional `total` field
+  (`"true"` by default, or `"false"`) controls the COUNT: with a total
+  requested the COUNT and the page query run on one connection in one
+  transaction (at `IsolationLevel.RepeatableRead` where the configured
+  provider name says MySQL/MariaDB, PostgreSQL or SQLite; every other
+  provider, SQL Server included, keeps its default isolation level, never
+  raised, so `total` can still drift under concurrent writes there — prefer
+  `total=false` when exact totals are not needed). `total=false` runs no
+  COUNT: it fetches `size + 1` rows, returns at most `size`, and answers
+  `page.hasMore` with no `total`. Any other `total` value with `page`
+  present is `400 bad_request`; `total` without `page` is ignored exactly
+  like `size`.
 - Writes are `POST` with an `application/json` body `{ name, params }` (a
   non-JSON content type is `415 unsupported_type`) and answer
   `{ affected, insertId? }`.

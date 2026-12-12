@@ -142,6 +142,58 @@ describe('v3 query wire format', () => {
     expect(query.get('size')).toBe(null);
   });
 
+  it('sends total=false only when explicitly false', async () => {
+    db.query('listUsers', undefined, { page: 1, size: 20, total: false });
+    await tick();
+    const query = queryOf(fetchMock.calls[0].url);
+    expect(query.get('total')).toBe('false');
+  });
+
+  it('keeps the default paged request byte-for-byte (no total field)', async () => {
+    db.query('listUsers', undefined, { page: 2, size: 20 });
+    await tick();
+    const query = queryOf(fetchMock.calls[0].url);
+    expect(query.get('page')).toBe('2');
+    expect(query.get('size')).toBe('20');
+    expect(query.get('total')).toBe(null);
+  });
+
+  it('keeps total=true byte-for-byte (no total field sent)', async () => {
+    // total: true is the adapter default, so the client sends nothing extra.
+    db.query('listUsers', undefined, { page: 1, total: true });
+    await tick();
+    const query = queryOf(fetchMock.calls[0].url);
+    expect(query.get('page')).toBe('1');
+    expect(query.get('total')).toBe(null);
+  });
+
+  it('omits total when page is absent, exactly like size', async () => {
+    db.query('listUsers', undefined, { total: false });
+    await tick();
+    const query = queryOf(fetchMock.calls[0].url);
+    expect(query.get('page')).toBe(null);
+    expect(query.get('total')).toBe(null);
+  });
+
+  it('resolves a total=false paged read with hasMore and no total', async () => {
+    const result = db.query<{ id: number }>('listUsers', undefined, {
+      page: 1,
+      size: 20,
+      total: false,
+    });
+    await tick();
+    fetchMock.responses[0].resolve(
+      jsonResponse({
+        data: [{ id: 7 }],
+        page: { page: 1, size: 20, hasMore: true },
+      }),
+    );
+    await expect(result).resolves.toEqual({
+      data: [{ id: 7 }],
+      page: { page: 1, size: 20, hasMore: true },
+    });
+  });
+
   it('omits params when they are not given', async () => {
     db.query('listUsers');
     await tick();

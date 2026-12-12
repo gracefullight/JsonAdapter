@@ -60,9 +60,9 @@ End Function
 
 ' Runs a v3 read (B.2.1). Returns the success body Dictionary, or a problem
 ' Dictionary (it carries a "status" key).
-Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText)
+Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText, totalText)
     Dim queryDef, authRes, sql, bindRes, filterRes, serverParams
-    Dim pageApplied, sizeApplied, wantsPaging
+    Dim pageApplied, sizeApplied, wantsPaging, wantTotal, totalValue
 
     Set queryDef = JaV3FindQuery(config, name)
     If queryDef Is Nothing Then
@@ -102,7 +102,22 @@ Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText)
     wantsPaging = (Trim(CStr(pageText)) <> "")
     pageApplied = 1
     sizeApplied = 0
+    wantTotal = True
+    totalValue = LCase(Trim(CStr(totalText)))
+    ' total: "true" (the default) or "false", case-insensitive; any other
+    ' value is refused (never guessed). Without page, total is ignored
+    ' exactly as size is, so it is validated only inside the paging block.
     If wantsPaging Then
+        If totalValue <> "" Then
+            If totalValue = "true" Then
+                wantTotal = True
+            ElseIf totalValue = "false" Then
+                wantTotal = False
+            Else
+                Set JaV3RunRead = JaProblemBody(config, 400, "bad_request", "Bad request", "total must be true or false")
+                Exit Function
+            End If
+        End If
         Dim defaultSize, maxSize
         defaultSize = 20
         maxSize = 100
@@ -155,7 +170,7 @@ Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText)
     On Error GoTo 0
 
     If wantsPaging Then
-        Set execRes = JaV3ExecutePaged(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), pageApplied, sizeApplied, config)
+        Set execRes = JaV3ExecutePaged(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), pageApplied, sizeApplied, wantTotal, config)
     Else
         Set execRes = JaV3ExecuteRead(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"))
     End If
@@ -1924,41 +1939,55 @@ Function JaV3ExecuteRead(conn, sql, fragment, paramBindings, filterValues)
     Set JaV3ExecuteRead = res
 End Function
 
-' Executes a paged v3 read: { "data": rows, "page": { page, size, total } }.
-Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, pageNum, pageSize, config)
+' True when the connection's DBMS Name property (the signal the existing
+' SQL Server detector reads) names one of the databases that give a
+' consistent snapshot without read locks -- MySQL/MariaDB, PostgreSQL or
+' SQLite. Detection needs no new setting and must stay narrow: the DBMS
+' Name value only, never a substring search over the whole connection
+' string. Unreadable properties, or any other database (SQL Server
+' included), keep the default isolation level -- it is never raised,
+' because REPEATABLE READ there takes shared locks on everything the COUNT
+' reads and would block writers. (The paging.dialect setting says nothing
+' about the DBMS: PostgreSQL and DB2 accept OFFSET ... FETCH too.)
+Function JaDbmsNameIsSnapshotDb(conn)
+    Dim dbmsName
+    JaDbmsNameIsSnapshotDb = False
+    dbmsName = ""
+    On Error Resume Next
+    dbmsName = LCase(CStr(conn.Properties("DBMS Name").Value))
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+    If InStr(dbmsName, "mysql") > 0 Then JaDbmsNameIsSnapshotDb = True
+    If InStr(dbmsName, "maria") > 0 Then JaDbmsNameIsSnapshotDb = True
+    If InStr(dbmsName, "postgres") > 0 Then JaDbmsNameIsSnapshotDb = True
+    If InStr(dbmsName, "sqlite") > 0 Then JaDbmsNameIsSnapshotDb = True
+End Function
+
+' ADO IsolationLevelEnum (adXact*): adXactReadUncommitted = 256,
+' adXactReadCommitted = 4096, adXactRepeatableRead = 65536,
+' adXactSerializable = 1048576. Any other value (a small integer such as 6)
+' raises an error when assigned; a failed assignment is handled by the
+' caller (clear and continue at the default level), never fatal.
+Const JA_ADACT_REPEATABLE_READ = 65536
+
+' Executes a paged v3 read. With a total requested (the default, B.6):
+' { "data": rows, "page": { page, size, total } }, the COUNT and the page
+' query inside one ADO transaction on this connection, committed or rolled
+' back on every path. With total=false: no COUNT runs, size + 1 rows are
+' fetched, at most size returned, and the envelope is
+' { page, size, hasMore } with no total field.
+Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, pageNum, pageSize, wantTotal, config)
     Dim res, countSql, cmdCount, rsCount, total, dialect
     Dim cmdPage, rsPage, rows, body, pageObj, offset, fv, extra, pagingExtra, pageSql
+    Dim inTrans, transErr, hasMore, fetchSize, rowCount, beginErr
 
     Set res = Server.CreateObject("Scripting.Dictionary")
     res.Add "error", ""
     Set fv = JaV3FilterValues(fragment, filterValues)
-
-    countSql = "SELECT COUNT(*) FROM (" & sql & ") AS ja_count"
-    Set extra = Server.CreateObject("Scripting.Dictionary")
-    extra.Add "__count", 0
-    ' The fragment marker inside the count template is replaced by the walk.
-    Set cmdCount = JaV3BuildCommand(conn, countSql, paramBindings, fv, extra, res)
-    If res("error") <> "" Then
-        Set JaV3ExecutePaged = res
-        Exit Function
-    End If
-
-    On Error Resume Next
-    Set rsCount = cmdCount.Execute
-    If Err.Number <> 0 Then
-        res("error") = "count failed: " & Err.Description
-        Err.Clear
-        Set cmdCount = Nothing
-        On Error GoTo 0
-        Set JaV3ExecutePaged = res
-        Exit Function
-    End If
-    On Error GoTo 0
-    total = 0
-    If Not rsCount.EOF Then total = CLng(rsCount.Fields(0).Value)
-    rsCount.Close
-    Set rsCount = Nothing
-    Set cmdCount = Nothing
 
     dialect = "limit"
     If config.Exists("paging") Then
@@ -1968,22 +1997,103 @@ Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, page
     End If
 
     offset = (pageNum - 1) * pageSize
+
+    ' With a total requested, COUNT and page run in one transaction on this
+    ' connection (B.6), ended on every path: commit after both succeed, roll
+    ' back on any failure. Snapshot isolation is requested only where the
+    ' DBMS Name says MySQL/MariaDB, PostgreSQL or SQLite; every other
+    ' database keeps its default level (never raised).
+    inTrans = False
+    hasMore = False
+    fetchSize = pageSize
+    If wantTotal Then
+        ' Setting the isolation level and beginning the transaction are two
+        ' separate error-prone steps, each checked immediately (nothing may
+        ' sit between a call and its Err check under On Error Resume Next):
+        ' a failed level assignment clears and continues at the default
+        ' level -- the read must still work -- while only a BeginTrans
+        ' failure fails the read.
+        On Error Resume Next
+        If JaDbmsNameIsSnapshotDb(conn) Then conn.IsolationLevel = JA_ADACT_REPEATABLE_READ
+        If Err.Number <> 0 Then Err.Clear
+        conn.BeginTrans
+        If Err.Number <> 0 Then
+            beginErr = Err.Description
+            Err.Clear
+            On Error GoTo 0
+            res("error") = "begin transaction failed: " & beginErr
+            Set JaV3ExecutePaged = res
+            Exit Function
+        End If
+        On Error GoTo 0
+        inTrans = True
+    Else
+        fetchSize = pageSize + 1
+    End If
+
+    If wantTotal Then
+        countSql = "SELECT COUNT(*) FROM (" & sql & ") AS ja_count"
+        Set extra = Server.CreateObject("Scripting.Dictionary")
+        extra.Add "__count", 0
+        ' The fragment marker inside the count template is replaced by the walk.
+        Set cmdCount = JaV3BuildCommand(conn, countSql, paramBindings, fv, extra, res)
+        If res("error") <> "" Then
+            If inTrans Then
+                On Error Resume Next
+                conn.RollbackTrans
+                Err.Clear
+                On Error GoTo 0
+            End If
+            Set JaV3ExecutePaged = res
+            Exit Function
+        End If
+
+        On Error Resume Next
+        Set rsCount = cmdCount.Execute
+        If Err.Number <> 0 Then
+            res("error") = "count failed: " & Err.Description
+            Err.Clear
+            Set cmdCount = Nothing
+            If inTrans Then
+                conn.RollbackTrans
+                Err.Clear
+                inTrans = False
+            End If
+            On Error GoTo 0
+            Set JaV3ExecutePaged = res
+            Exit Function
+        End If
+        On Error GoTo 0
+        total = 0
+        If Not rsCount.EOF Then total = CLng(rsCount.Fields(0).Value)
+        rsCount.Close
+        Set rsCount = Nothing
+        Set cmdCount = Nothing
+    End If
+
     Set pagingExtra = Server.CreateObject("Scripting.Dictionary")
     If dialect = "offset_fetch" Then
         ' OFFSET ? ROWS FETCH NEXT ? ROWS ONLY takes offset then size.
         pageSql = "SELECT * FROM (" & sql & ") AS ja_page ORDER BY (SELECT NULL) OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
         pagingExtra.Add "0", offset
-        pagingExtra.Add "1", pageSize
+        pagingExtra.Add "1", fetchSize
     Else
         ' LIMIT ? OFFSET ? takes size then offset.
         pageSql = "SELECT * FROM (" & sql & ") AS ja_page LIMIT ? OFFSET ?"
-        pagingExtra.Add "0", pageSize
+        pagingExtra.Add "0", fetchSize
         pagingExtra.Add "1", offset
     End If
     pagingExtra.Add "__count", 2
 
     Set cmdPage = JaV3BuildCommand(conn, pageSql, paramBindings, fv, pagingExtra, res)
     If res("error") <> "" Then
+        If inTrans Then
+            On Error Resume Next
+            conn.RollbackTrans
+            Err.Clear
+            On Error GoTo 0
+            inTrans = False
+        End If
         Set JaV3ExecutePaged = res
         Exit Function
     End If
@@ -1994,6 +2104,11 @@ Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, page
         res("error") = "page query failed: " & Err.Description
         Err.Clear
         Set cmdPage = Nothing
+        If inTrans Then
+            conn.RollbackTrans
+            Err.Clear
+            inTrans = False
+        End If
         On Error GoTo 0
         Set JaV3ExecutePaged = res
         Exit Function
@@ -2005,10 +2120,48 @@ Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, page
     Set rsPage = Nothing
     Set cmdPage = Nothing
 
+    If Not wantTotal Then
+        rowCount = 0
+        If IsArray(rows) Then rowCount = UBound(rows) + 1
+        If CLng(rowCount) > CLng(pageSize) Then
+            hasMore = True
+            ' Drop the extra (size + 1)th row: at most size rows return.
+            Dim trimmed(), i
+            ReDim trimmed(pageSize - 1)
+            For i = 0 To pageSize - 1
+                Set trimmed(i) = rows(i)
+            Next
+            rows = trimmed
+        End If
+    End If
+
+    If inTrans Then
+        On Error Resume Next
+        conn.CommitTrans
+        transErr = ""
+        If Err.Number <> 0 Then
+            transErr = Err.Description
+            Err.Clear
+            conn.RollbackTrans
+            Err.Clear
+        End If
+        On Error GoTo 0
+        inTrans = False
+        If transErr <> "" Then
+            res("error") = "commit failed: " & transErr
+            Set JaV3ExecutePaged = res
+            Exit Function
+        End If
+    End If
+
     Set pageObj = Server.CreateObject("Scripting.Dictionary")
     pageObj.Add "page", CLng(pageNum)
     pageObj.Add "size", CLng(pageSize)
-    pageObj.Add "total", CLng(total)
+    If wantTotal Then
+        pageObj.Add "total", CLng(total)
+    Else
+        pageObj.Add "hasMore", hasMore
+    End If
 
     Set body = Server.CreateObject("Scripting.Dictionary")
     body.Add "data", rows

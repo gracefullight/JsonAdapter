@@ -125,7 +125,18 @@ Filter `op` values are the canonical `eq`, `ne`, `lt`, `lte`, `gt`, `gte`,
 Paging happens only when `page` is present;
 `page`/`size` must be integers (`page >= 1`, `size >= 1`), `size` is clamped to
 `paging.max_size`, `page` is capped at 10000, and a missing `size` uses
-`paging.default_size`. A write query whose SQL contains a `{filters}` marker is
+`paging.default_size`. The optional `total` field (`"true"` by default, or
+`"false"`) controls the COUNT: with a total requested the COUNT and the page
+query run on one connection in one ADO transaction, committed or rolled back
+on every path (at ADO `adXactRepeatableRead` where the connection's
+`"DBMS Name"` property says MySQL/MariaDB, PostgreSQL or SQLite; every other
+database, SQL Server included, keeps its default isolation level, never
+raised, so `total` can still drift under concurrent writes there — prefer
+`total=false` when exact totals are not needed). `total=false` runs no COUNT:
+it fetches `size + 1` rows, returns at most `size`, and answers `page.hasMore`
+with no `total`. Any other `total` value with `page` present is
+`400 bad_request`; `total` without `page` is ignored exactly like `size`.
+A write query whose SQL contains a `{filters}` marker is
 refused with `500 server_error` (a configuration error), and an image over the
 configured dimensions is refused with `413 too_large`.
 
@@ -156,7 +167,7 @@ allow the header in `Access-Control-Allow-Headers` wherever
 
 ### v3 responses
 
-- Read: `{ "data": [ ... ] }`, plus `"page": { "page", "size", "total" }` when paged.
+- Read: `{ "data": [ ... ] }`, plus `"page": { "page", "size", "total" }` when paged, or `"page": { "page", "size", "hasMore" }` with `total=false` (no COUNT runs).
 - Write: `{ "affected": n }`, plus `"insertId"` when the database reports one.
 - Batch write: `{ "results": [ { "affected": n, "insertId"? }, ... ] }`, one
   entry per step. The auth hook runs for every step and every step's parameters
@@ -257,6 +268,9 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 - [ ] `ja_paging=true` / `"true"` / `"1"` returns page 1 at default size.
 - [ ] `ja_paging=false` / `"false"` / `"0"` / empty / missing returns no paging envelope.
 - [ ] Paging counts filtered rows.
+- [ ] v3 paged read with `total=false` returns `page.hasMore` (true on a full page with more rows, false on the last page), no `total` field, and runs no COUNT.
+- [ ] v3 paged read with `total=bogus` is refused `400 bad_request`; `total` without `page` is ignored like `size`.
+- [ ] v3 default paged read runs COUNT + page inside one transaction (both statements answer consistently).
 - [ ] `in` filter refuses lists over the configured cap.
 - [ ] `in`/`i` filter runs within the cap.
 - [ ] `between`/`btw` requires exactly 2 values.

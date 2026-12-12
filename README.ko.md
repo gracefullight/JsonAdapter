@@ -164,13 +164,23 @@ try {
 | 호출 | 용도 |
 | --- | --- |
 | `db.configure(options)` | 설정을 병합하고 현재 값을 반환: `endpoint`, `uploadEndpoint`, `headers`(객체 또는 요청마다 실행되는 함수), `credentials`, `timeout`, `logLevel`, `fetch` |
-| `db.query<T>(name, params?, options?)` | 조회; `options`: `filter`, `page`, `size`, `signal`, `timeout` |
+| `db.query<T>(name, params?, options?)` | 조회; `options`: `filter`, `page`, `size`, `total`, `signal`, `timeout` |
 | `db.mutate(name, params?, options?)` | 쓰기; `options`: `signal`, `timeout`, `idempotencyKey` |
 | `db.batch(steps, options?)` | 1–50개의 쓰기 단계를 하나의 트랜잭션으로 실행; 단계별 결과 배열로 resolve. 단계: `{ name, params?, expect? }`; 파라미터 값은 `{ $insertId: k }` 가능. `options`에 같은 `idempotencyKey` 가능 |
 | `db.createIdempotencyKey()` | `options.idempotencyKey`용 새 난수 멱등 키(`crypto.randomUUID()`에 fallback 포함) |
 | `db.upload(file, { folder, type?, signal?, onProgress? })` | multipart 업로드 |
 | `db.where(column, op, value)` | filter 객체 하나를 만듭니다 |
 | `db.JsonAdapterError` | 모든 v3 호출의 rejection 타입 |
+
+페이징(`page`/`size`)은 `{ data, page }`로 resolve됩니다. 기본값에서는 `page`에
+`total`(쿼리와 필터에 맞는 전체 행 수)도 함께 오며, 페이지 행과 같은 트랜잭션에서 계산되어
+동시 쓰기가 행과 어긋나게 만들 수 없습니다(MySQL/MariaDB, PostgreSQL, SQLite에서는
+snapshot 격리 수준; SQL Server 등 다른 데이터베이스에서는 기본 격리 수준을 유지하므로
+동시 쓰기 아래에서 `total`이 여전히 어긋날 수 있습니다). COUNT 자체를 건너뛰려면
+`total: false`를 넘기세요. 어댑터가 `size + 1`행을 가져와 최대 `size`행만 반환하고,
+`page`에는 `total` 대신 `hasMore`가 실립니다. 다음 페이지 존재 여부만 알면 될 때 사용하고,
+정확한 합계가 필요 없으면 SQL Server에서도 이 쪽을 권장합니다. `Page` 타입은 두 필드를
+그에 맞게 optional로 표시하며, 기본 요청은 변하지 않습니다.
 
 `configure` 없이도 엔드포인트는 스크립트가 서빙된 디렉터리에서 정해지므로 IIFE
 빌드는 이전처럼 동작합니다. ESM/CJS 번들에는 감지할 script 디렉터리가 없으므로 먼저

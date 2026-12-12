@@ -165,13 +165,25 @@ try {
 | Call | Purpose |
 | --- | --- |
 | `db.configure(options)` | merge settings and return them: `endpoint`, `uploadEndpoint`, `headers` (object or per-request function), `credentials`, `timeout`, `logLevel`, `fetch` |
-| `db.query<T>(name, params?, options?)` | read; `options`: `filter`, `page`, `size`, `signal`, `timeout` |
+| `db.query<T>(name, params?, options?)` | read; `options`: `filter`, `page`, `size`, `total`, `signal`, `timeout` |
 | `db.mutate(name, params?, options?)` | write; `options`: `signal`, `timeout`, `idempotencyKey` |
 | `db.batch(steps, options?)` | 1–50 write steps in one transaction; resolves with one result per step. Step: `{ name, params?, expect? }`; a param value may be `{ $insertId: k }`. `options` takes the same `idempotencyKey` |
 | `db.createIdempotencyKey()` | a fresh random idempotency key (`crypto.randomUUID()` with a fallback) for `options.idempotencyKey` |
 | `db.upload(file, { folder, type?, signal?, onProgress? })` | multipart upload |
 | `db.where(column, op, value)` | build one filter object |
 | `db.JsonAdapterError` | the rejection type of every v3 call |
+
+Paging (`page`/`size`) resolves with `{ data, page }`. By default `page` also
+carries `total`, the number of rows matching the query and filters, computed
+with the page rows in one transaction so a concurrent write cannot make it
+disagree with them (at snapshot isolation on MySQL/MariaDB, PostgreSQL and
+SQLite; on SQL Server and other databases the default isolation level is kept
+and `total` can still drift under concurrent writes). Pass `total: false` to
+skip the COUNT entirely: the adapter fetches `size + 1` rows, returns at most
+`size`, and `page` carries `hasMore` instead of `total` — use it when you only
+need to know whether a next page exists, and prefer it on SQL Server when an
+exact total is not needed. The `Page` type marks both fields optional
+accordingly, and the default request is unchanged.
 
 Without a `configure` call the endpoint comes from the directory the script was
 served from, so the IIFE build keeps working as before. In ESM/CJS bundles there

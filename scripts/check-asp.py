@@ -342,7 +342,106 @@ else:
 
 check(v3_path, "Function JaV3SqlFirstKeyword", "first-keyword helper for the batch insert-id rule")
 
+# Consistent paging totals and the optional total (contract B.6): the v3
+# paged read parses total ("true" default / "false", anything else 400;
+# ignored without page like size), runs no COUNT under total=false (size + 1
+# fetched, hasMore instead of total), and otherwise runs COUNT + page inside
+# one BeginTrans ended on every path (the generic BeginTrans rule above
+# already requires CommitTrans and RollbackTrans in JaV3ExecutePaged).
+# Snapshot isolation is requested only where the DBMS Name property names
+# MySQL/MariaDB, PostgreSQL or SQLite -- never raised on SQL Server, never
+# by substring-searching the connection string, never from paging.dialect.
+paged_match = re.search(r"Function JaV3ExecutePaged.*?End Function", v3_text, re.S)
+if not paged_match:
+    BAD.append(v3_path + ": JaV3ExecutePaged not found")
+else:
+    paged_body = paged_match.group(0)
+    for needle, why in (
+        ("BeginTrans", "the COUNT and page query must run inside one transaction (BeginTrans)"),
+        ("CommitTrans", "the paged-read transaction must commit (CommitTrans)"),
+        ("RollbackTrans", "the paged-read transaction must roll back on failure (RollbackTrans)"),
+        ("SELECT COUNT(*) FROM", "the default paged read must still count the filtered set"),
+        ("hasMore", "total=false must answer page.hasMore"),
+        ("JaDbmsNameIsSnapshotDb", "snapshot isolation must gate on the DBMS Name detection"),
+        ("JA_ADACT_REPEATABLE_READ", "the snapshot databases must use the REPEATABLE READ level constant"),
+        ("conn.IsolationLevel", "the isolation level must be set on the open connection"),
+    ):
+        if needle not in paged_body:
+            BAD.append(v3_path + ": JaV3ExecutePaged: " + why + ": " + needle)
+    if "DBMS Name" not in paged_body:
+        BAD.append(v3_path + ": JaV3ExecutePaged snapshot detection must read conn.Properties(\"DBMS Name\")")
+    # The IsolationLevelEnum value must be the real adXactRepeatableRead:
+    # a small integer (such as the old 6) raises when assigned.
+    const_match = re.search(r"Const JA_ADACT_REPEATABLE_READ = (\d+)", v3_text)
+    if not const_match or const_match.group(1) != "65536":
+        BAD.append(v3_path + ": JA_ADACT_REPEATABLE_READ must be 65536 (adXactRepeatableRead)")
+    # Under On Error Resume Next the Err check must be the NEXT statement
+    # after each error-prone call: a statement in between (the old code set
+    # IsolationLevel, then called BeginTrans, then checked Err) lets the
+    # first error poison the second check and fails every read while a
+    # transaction is actually open. The level-set gets its own immediate
+    # check (clear and continue at the default level); only BeginTrans
+    # failure fails the read.
+    paged_lines = [line.split("'", 1)[0].strip() for line in paged_body.splitlines()]
+    for i, line in enumerate(paged_lines):
+        if "conn.IsolationLevel =" in line:
+            following = [l for l in paged_lines[i + 1:] if l][:2]
+            if not following or "Err.Number" not in following[0]:
+                BAD.append(v3_path + ": JaV3ExecutePaged must check Err immediately after setting IsolationLevel (nothing may sit between the call and its check)")
+            if "Err.Clear" not in line and following and "Err.Clear" not in following[0]:
+                BAD.append(v3_path + ": JaV3ExecutePaged must clear a failed IsolationLevel assignment and continue at the default level")
+        if "conn.BeginTrans" in line:
+            following = [l for l in paged_lines[i + 1:] if l][:2]
+            if not following or "Err.Number" not in following[0]:
+                BAD.append(v3_path + ": JaV3ExecutePaged must check Err immediately after BeginTrans")
+    # total=false fetches one extra row (fetchSize = pageSize + 1) and the
+    # COUNT template runs only under wantTotal.
+    if "fetchSize = pageSize + 1" not in paged_body:
+        BAD.append(v3_path + ": JaV3ExecutePaged must fetch size + 1 rows under total=false")
+    if paged_body.count("If wantTotal Then") < 2:
+        BAD.append(v3_path + ": JaV3ExecutePaged must gate the COUNT and the total field on wantTotal")
+    # The hasMore trim reads counts with CLng (rowCount is an array bound).
+    if "CLng(rowCount) > CLng(pageSize)" not in paged_body:
+        BAD.append(v3_path + ": JaV3ExecutePaged must compare fetched counts with CLng, not CInt")
+    if "CInt(total)" in paged_body or "CInt(pageSize)" in paged_body:
+        BAD.append(v3_path + ": JaV3ExecutePaged must read counts with CLng, never CInt")
+
+snapshot_match = re.search(r"Function JaDbmsNameIsSnapshotDb.*?End Function", v3_text, re.S)
+if not snapshot_match:
+    BAD.append(v3_path + ": JaDbmsNameIsSnapshotDb not found")
+else:
+    snapshot_body = snapshot_match.group(0)
+    for needle in ("mysql", "maria", "postgres", "sqlite"):
+        if needle not in snapshot_body:
+            BAD.append(v3_path + ": JaDbmsNameIsSnapshotDb must name " + needle + " as a snapshot database")
+    if "ConnectionString" in snapshot_body:
+        BAD.append(v3_path + ": JaDbmsNameIsSnapshotDb must not substring-search the connection string")
+    if "offset_fetch" in snapshot_body:
+        BAD.append(v3_path + ": paging.dialect must not be used for snapshot detection")
+
+runread_match = re.search(r"Function JaV3RunRead\(config, name, paramsObj, filterObj, pageText, sizeText, totalText\).*?End Function", v3_text, re.S)
+if not runread_match:
+    BAD.append(v3_path + ": JaV3RunRead must take the total field (totalText) from the dispatcher")
+else:
+    runread_body = runread_match.group(0)
+    for needle, why in (
+        ('total must be true or false', "a bogus total with page present must be refused 400"),
+        ("wantTotal = False", "total=false must clear wantTotal"),
+        ("JaV3ExecutePaged(conn, sql, filterRes(\"fragment\"), bindRes(\"bindings\"), filterRes(\"values\"), pageApplied, sizeApplied, wantTotal, config)", "JaV3RunRead must pass wantTotal to the paged executor"),
+    ):
+        if needle not in runread_body:
+            BAD.append(v3_path + ": JaV3RunRead: " + why + ": " + needle)
+    # total is validated only inside the paging block (ignored without page,
+    # like size): the refusal must not sit at function top level.
+    if runread_body.index("total must be true or false") < runread_body.index("If wantsPaging Then"):
+        BAD.append(v3_path + ": the total refusal must live inside the paging block (ignored without page)")
+
+v3_dispatch_path = os.path.join(ROOT, "inc", "ja_v3.asp")
+dispatch_text = read_text(v3_dispatch_path)
+if 'CStr(Request.QueryString("total"))' not in dispatch_text:
+    BAD.append(v3_dispatch_path + ": the v3 dispatcher must pass the total query-string field to JaV3RunRead")
+
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored)")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name")

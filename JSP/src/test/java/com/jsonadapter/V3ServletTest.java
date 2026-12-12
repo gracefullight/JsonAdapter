@@ -9,12 +9,21 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import javax.sql.DataSource;
+import java.io.PrintWriter;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -135,13 +144,17 @@ public class V3ServletTest {
     }
 
     private JsonNode invoke(String method, String queryString, String body) throws Exception {
+        return invoke(servlet, method, queryString, body);
+    }
+
+    private JsonNode invoke(JsonAdapterServlet target, String method, String queryString, String body) throws Exception {
         FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, queryString, body)
                 .header("X-JA-Version", "3");
         if (body != null) {
             req.contentType("application/json; charset=UTF-8");
         }
         FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
-        servlet.service(req, resp);
+        target.service(req, resp);
         return MAPPER.readTree(resp.body());
     }
 
@@ -291,6 +304,116 @@ public class V3ServletTest {
         JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=10001&size=2", null);
         assertEquals(10000, body.get("page").get("page").asInt());
         assertEquals(0, body.get("data").size());
+    }
+
+    @Test
+    void readTotalFalseOnAFullPageReportsHasMoreAndRunsNoCount() throws Exception {
+        // Four rows at size 2: page 1 is full and a third row exists. The
+        // recording DataSource proves the COUNT SQL never ran.
+        RecordingDataSource pool = new RecordingDataSource();
+        ConnectionSources.registerForTest("jdbc/AppPool", pool);
+        try {
+            AdapterConfig.HostConfig pooled = new AdapterConfig.HostConfig();
+            pooled.jndiDataSource = "jdbc/AppPool";
+            pooled.queries.putAll(config.hosts.get("main").queries);
+            AdapterConfig pooledConfig = new AdapterConfig();
+            pooledConfig.pagingDefaultSize = 2;
+            pooledConfig.pagingMaxSize = 3;
+            pooledConfig.hosts.put("main", pooled);
+            JsonAdapterServlet pooledServlet = new JsonAdapterServlet();
+            pooledServlet.initForTestAuthorizer(pooledConfig, (ctx, req) -> AuthResult.ALLOW);
+
+            JsonNode body = invoke(pooledServlet, "GET", "name=listUsers&params=" + paramsJson("{}") + "&page=1&size=2&total=false", null);
+
+            assertEquals(2, body.get("data").size());
+            assertEquals(1, body.get("page").get("page").asInt());
+            assertEquals(2, body.get("page").get("size").asInt());
+            assertTrue(body.get("page").get("hasMore").asBoolean());
+            assertFalse(body.get("page").has("total"));
+            assertFalse(pool.preparedSql().stream().anyMatch(s -> s.contains("COUNT(*)")),
+                    "total=false must run no COUNT: " + pool.preparedSql());
+            assertEquals(0, pool.commits());
+            assertEquals(0, pool.rollbacks());
+        } finally {
+            ConnectionSources.clearCacheForTest();
+        }
+    }
+
+    @Test
+    void readTotalFalseOnTheLastPageReportsNoMore() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=2&size=2&total=false", null);
+        assertEquals(2, body.get("data").size());
+        assertFalse(body.get("page").get("hasMore").asBoolean());
+        assertFalse(body.get("page").has("total"));
+    }
+
+    @Test
+    void readTotalFalseBeyondTheLastPageReportsNoMore() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=9&size=2&total=false", null);
+        assertEquals(0, body.get("data").size());
+        assertFalse(body.get("page").get("hasMore").asBoolean());
+    }
+
+    @Test
+    void readTotalTrueAndAbsentKeepTheDefaultEnvelope() throws Exception {
+        for (String suffix : new String[] {"", "&total=true"}) {
+            JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=2&size=2" + suffix, null);
+            assertEquals(2, body.get("page").get("page").asInt());
+            assertEquals(4, body.get("page").get("total").asInt());
+            assertFalse(body.get("page").has("hasMore"));
+            assertEquals(2, body.get("data").size());
+        }
+    }
+
+    @Test
+    void readDefaultPagedRunsCountAndPageInOneTransaction() throws Exception {
+        // The recording proxy logs setAutoCommit/commit/rollback and every
+        // prepared statement: COUNT and page both run inside one transaction.
+        RecordingDataSource pool = new RecordingDataSource();
+        ConnectionSources.registerForTest("jdbc/AppPool", pool);
+        try {
+            AdapterConfig.HostConfig pooled = new AdapterConfig.HostConfig();
+            pooled.jndiDataSource = "jdbc/AppPool";
+            pooled.queries.putAll(config.hosts.get("main").queries);
+            AdapterConfig pooledConfig = new AdapterConfig();
+            pooledConfig.pagingDefaultSize = 2;
+            pooledConfig.pagingMaxSize = 3;
+            pooledConfig.hosts.put("main", pooled);
+            JsonAdapterServlet pooledServlet = new JsonAdapterServlet();
+            pooledServlet.initForTestAuthorizer(pooledConfig, (ctx, req) -> AuthResult.ALLOW);
+
+            JsonNode body = invoke(pooledServlet, "GET", "name=listUsers&params=" + paramsJson("{}") + "&page=1&size=2", null);
+
+            assertEquals(4, body.get("page").get("total").asInt());
+            assertEquals(1, pool.commits());
+            assertEquals(0, pool.rollbacks());
+            List<String> prepared = pool.preparedSql();
+            var countAt = prepared.stream().filter(s -> s.contains("COUNT(*)")).findFirst().orElseThrow();
+            var pageAt = prepared.stream().filter(s -> s.contains("ja_page")).findFirst().orElseThrow();
+            assertTrue(prepared.indexOf(countAt) < prepared.indexOf(pageAt),
+                    "COUNT must run before the page query: " + prepared);
+        } finally {
+            ConnectionSources.clearCacheForTest();
+        }
+    }
+
+    @Test
+    void readBogusTotalIs400() throws Exception {
+        for (String value : new String[] {"bogus", "1", "0", "yes", ""}) {
+            JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&page=1&size=2&total=" + value, null);
+            assertProblem(body, 400, "bad_request");
+        }
+    }
+
+    @Test
+    void readTotalWithoutPageIsIgnoredLikeSize() throws Exception {
+        // The documented rule (B.6): without page, total is ignored exactly
+        // as size is — no paging envelope, no refusal, even for bogus values.
+        for (String value : new String[] {"false", "true", "bogus"}) {
+            JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}") + "&total=" + value, null);
+            assertFalse(body.has("page"));
+            assertEquals(4, body.get("data").size());
+        }
     }
 
     @Test
@@ -1250,5 +1373,70 @@ public class V3ServletTest {
         JsonNode body = MAPPER.readTree(resp.body());
         assertEquals(400, body.get("status").asInt());
         assertEquals("bad_request", body.get("code").asText());
+    }
+
+    /**
+     * A DataSource over the test H2 database whose connections record every
+     * prepared statement's SQL and every commit/rollback, so the paging tests
+     * can prove total=false prepares no COUNT and that the default COUNT +
+     * page run inside one transaction. Registered as the fake pool behind a
+     * jndiDataSource host (the ConnectionSources test seam).
+     */
+    static final class RecordingDataSource implements DataSource {
+        private final List<String> prepared = new CopyOnWriteArrayList<>();
+        private final AtomicInteger commits = new AtomicInteger();
+        private final AtomicInteger rollbacks = new AtomicInteger();
+
+        List<String> preparedSql() {
+            return prepared;
+        }
+
+        int commits() {
+            return commits.get();
+        }
+
+        int rollbacks() {
+            return rollbacks.get();
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            Connection real = DriverManager.getConnection("jdbc:h2:mem:v3test;DB_CLOSE_DELAY=-1", "sa", "");
+            return (Connection) Proxy.newProxyInstance(RecordingDataSource.class.getClassLoader(),
+                    new Class<?>[] { Connection.class }, (proxy, method, args) -> {
+                        try {
+                            if ("prepareStatement".equals(method.getName()) && args != null && args.length > 0
+                                    && args[0] instanceof String sql) {
+                                prepared.add(sql);
+                            } else if ("commit".equals(method.getName())) {
+                                commits.incrementAndGet();
+                            } else if ("rollback".equals(method.getName())) {
+                                rollbacks.incrementAndGet();
+                            }
+                            return method.invoke(real, args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    });
+        }
+
+        @Override public Connection getConnection(String username, String password) throws SQLException {
+            return getConnection();
+        }
+
+        @Override public PrintWriter getLogWriter() { return null; }
+        @Override public void setLogWriter(PrintWriter out) { }
+        @Override public void setLoginTimeout(int seconds) { }
+        @Override public int getLoginTimeout() { return 0; }
+
+        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            throw new SQLFeatureNotSupportedException();
+        }
+
+        @Override public <T> T unwrap(Class<T> iface) throws SQLException {
+            throw new SQLException("not a wrapper");
+        }
+
+        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
     }
 }

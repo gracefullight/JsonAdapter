@@ -419,6 +419,9 @@ query type, or a raw/custom query.
     `page` is present.
   - `size` (integer, optional): page size; meaningful only when `page` is
     present.
+  - `total` (string, optional): `"true"` (the default) or `"false"`; whether a
+    paged read also computes the total row count. Meaningful only when `page`
+    is present (B.6).
 
 The configured query MUST declare `kind: read` (or equivalent). A read query
 called with `POST` is refused with `405 wrong_method`.
@@ -947,6 +950,22 @@ response includes a `page` object:
 }
 ```
 
+The same read with `total=false` runs no COUNT and carries `hasMore` instead
+of `total`:
+
+```json
+{
+  "data": [
+    { "id": 7, "name": "Ada" }
+  ],
+  "page": {
+    "page": 1,
+    "size": 20,
+    "hasMore": true
+  }
+}
+```
+
 Rules (one rule, no silent guessing):
 
 - `page` and `size` MUST be integers.
@@ -962,6 +981,39 @@ Rules (one rule, no silent guessing):
 - `page.total` is the total number of rows matching the query and filters.
 - `size` without `page` is ignored (no paging envelope is returned).
 - The total count is computed over the same filtered query.
+- `total` (optional): `"true"` (the default) or `"false"` — the literal
+  strings only, case-insensitive. Any other value (`"1"`, `"0"`, `"yes"`, `""`,
+  …) is refused with `400 bad_request`. Values are never guessed. Without
+  `page`, `total` is ignored exactly as `size` is (no paging envelope, no
+  refusal — even a bogus value, because no paging parameter is validated on an
+  unpaged read).
+- With `total=false` the adapter runs **no** `COUNT` query at all. It fetches
+  `size + 1` rows, returns at most `size`, and answers
+  `{ "data": [...], "page": { "page": n, "size": s, "hasMore": true|false } }`
+  with **no `total` field** (`hasMore` is true when the extra row exists). Use
+  it when the caller only needs to know whether a next page exists and exact
+  totals are not needed — the COUNT is the expensive half of a paged read.
+- With a total requested (the default, `total` absent or `"true"`) the adapter
+  runs the COUNT and the page query **on one connection inside one
+  transaction**, and ends that transaction on every path (commit or roll
+  back, including errors). The adapter asks for snapshot isolation only where
+  the database gives a consistent snapshot without read locks: MySQL/MariaDB
+  (`REPEATABLE READ`, already its default), PostgreSQL (`REPEATABLE READ`),
+  SQLite (a transaction is already a snapshot). On SQL Server and any other
+  database the adapter keeps the default isolation level — it MUST NOT raise
+  it, because `REPEATABLE READ` there takes shared locks on everything the
+  COUNT reads and would block writers on existing sites. Detection comes from
+  what the adapter already knows (the PDO driver name, the JDBC
+  `DatabaseMetaData` product name, the .NET provider setting, the ADO
+  `"DBMS Name"` property); there is no new setting.
+- Where `total` is guaranteed to match the rows: on the three databases above
+  (MySQL/MariaDB, PostgreSQL, SQLite) the COUNT and the page see the same
+  snapshot, so `total` always agrees with the rows of that read. On SQL Server
+  and any other database the two statements still run in one transaction on
+  one connection, but at the default isolation level a concurrent write
+  between them can still make `total` drift from the rows returned.
+  Recommendation: on SQL Server (and "other" databases) prefer `total=false`
+  when an exact total is not needed.
 
 #### Write
 
@@ -1005,7 +1057,7 @@ Error mapping:
 
 | Status | `code` | When |
 | --- | --- | --- |
-| 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values (non-integer `page`/`size`, `page` below 1, `size` below 1), or a present `X-JA-Version` value other than `3` or `2` |
+| 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values (non-integer `page`/`size`, `page` below 1, `size` below 1, a `total` value other than `true`/`false`), or a present `X-JA-Version` value other than `3` or `2` |
 | 401 | `unauthenticated` | no authenticated identity when the auth hook requires one |
 | 403 | `forbidden` | auth hook refused the request (including a hook that throws), no hook is configured for a write/upload, or a declared server parameter has no hook-supplied value (B.4) |
 | 404 | `unknown_query` | query name is not in the server allowlist |
@@ -1355,7 +1407,7 @@ Cache-Control: no-store
 4. Resolve queries by server-side name only; return `404 unknown_query` for unknown names.
 5. Bind named params by name; refuse missing/unknown params with `400 bad_request`. For a declared array parameter, expand each `:name` occurrence into one bound placeholder per element (never concatenated) and refuse an empty/oversized/non-scalar-element array, a scalar for an array parameter, or an array for a scalar parameter with `400 bad_request`.
 6. Validate filters against the query allowlist and operator rules; bind filter values.
-7. Apply paging only when `page` is present; enforce integer `page`/`size` rules (no silent guessing), clamp `size` above max, default missing `size`, report applied `page.size`, and return `page.total`.
+7. Apply paging only when `page` is present; enforce integer `page`/`size` rules (no silent guessing), clamp `size` above max, default missing `size`, report applied `page.size`, and return `page.total`. `total=true` (the default) runs the COUNT and the page query on one connection in one transaction (snapshot isolation only on MySQL/MariaDB, PostgreSQL and SQLite — never raised on SQL Server), ending the transaction on every path; `total=false` runs no COUNT, fetches `size + 1` rows and returns `page.hasMore` with no `total`. Any other `total` value is `400 bad_request`; `total` without `page` is ignored like `size`.
 8. Enforce auth hook result mapping (`allow`/`deny`/`unauthenticated`; PHP `true`/`false`/`null`; .NET/Java/ASP equivalent) and return RFC 9457 errors; no hook configured means writes/uploads `403` (logged) and reads run.
 9. Apply v2-equivalent upload safety rules and return the v3 upload success/error shapes.
 10. Emit `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response.
