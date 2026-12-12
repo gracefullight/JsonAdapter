@@ -13,7 +13,14 @@ function add(value) {
   }
 }
 
-for (const field of ['main', 'module', 'browser', 'unpkg', 'jsdelivr', 'types']) {
+for (const field of [
+  'main',
+  'module',
+  'browser',
+  'unpkg',
+  'jsdelivr',
+  'types',
+]) {
   add(pkg[field]);
 }
 add(pkg.exports);
@@ -27,6 +34,4 @@ if (missing.length > 0) {
   );
   process.exit(1);
 }
-console.log(
-  'All ' + paths.size + ' paths named in package.json exist.',
-);
+console.log('All ' + paths.size + ' paths named in package.json exist.');
