@@ -289,8 +289,8 @@ final class V3ConformanceTest extends TestCase
             $this->generatedPaths[$folder . '|' . $extension] = $body['path'];
             $this->generatedPaths['file|' . $body['file']] = $body['file'];
         }
-        $next = is_array($body) ? ($body['page']['next'] ?? null) : null;
-        if (is_string($next)) {
+        $next = $this->findKeysetCursor($body);
+        if ($next !== null) {
             $cursor = $next;
         }
         if ($expect === null) {
@@ -460,6 +460,25 @@ final class V3ConformanceTest extends TestCase
                 $_SERVER['HTTP_X_CONF_AUTH'] = $previousHttpAuth;
             }
         }
+    }
+
+    /** Finds a minted keyset cursor (page.next), descending into batch-read results. */
+    private function findKeysetCursor(mixed $body): ?string
+    {
+        if (!is_array($body)) {
+            return null;
+        }
+        $next = $body['page']['next'] ?? null;
+        if (is_string($next)) {
+            return $next;
+        }
+        foreach (($body['results'] ?? []) as $entry) {
+            $found = $this->findKeysetCursor(is_array($entry) ? ($entry['body'] ?? null) : null);
+            if ($found !== null) {
+                return $found;
+            }
+        }
+        return null;
     }
 
     /**

@@ -189,7 +189,7 @@ public sealed class V3PagingTests
         Assert.Equal("alice", (string?)((JsonObject)data2[1]!)["name"]);
         var page2 = (JsonObject)body2["page"]!;
         Assert.False((bool?)page2["hasMore"]);
-        Assert.Null(page2["next"]!.GetValue<object?>());
+        Assert.True(page2["next"] is null || page2["next"]!.GetValueKind() == System.Text.Json.JsonValueKind.Null);
     }
 
     [Fact]

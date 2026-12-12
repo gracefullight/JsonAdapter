@@ -182,7 +182,7 @@ export async function queryKeysetPages<T = Record<string, unknown>>(
       page: undefined,
       total: undefined,
       after,
-    });
+    } as QueryOptions & { after: string | null });
     pages.push(result.data);
     const next = result.page.next ?? null;
     if (next === null) {
