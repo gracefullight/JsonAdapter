@@ -1,8 +1,217 @@
 # Changelog
 
-## Unreleased
+## 3.2.0
 
 ### Added
+
+* Server-supplied query parameters in protocol v3, in every adapter (PHP,
+  .NET, JSP and Classic ASP): a v3 query definition may declare
+  `server_params` (`ServerParams` in .NET configuration, `JaV3ServerParams`
+  wrapping in Classic ASP) whose values come only from the auth hook on allow,
+  never from the client. The hook gains a value-carrying form beside its
+  existing allow/deny/unauthenticated result (PHP
+  `['allow' => true, 'params' => [...]]`, .NET `JsonAdapterAuthOutcome` via
+  `AuthorizeV3Async`'s outcome override, JSP `JsonAdapterServerParams` after
+  `ALLOW`, Classic ASP `JaAuthAllowWithParams`), and the adapter binds the
+  values through the same named-binding path as client parameters, for reads
+  and writes. Hooks that return only the decision keep working unchanged.
+  A client that sends a declared server parameter name is refused with
+  `400 bad_request`; a declared server parameter the hook did not supply (or
+  supplied as a non-scalar) is refused with `403 forbidden` and the query
+  never runs. Server values never appear in responses or problem details
+  when debug is off. v2 is untouched. The contract is in
+  `docs/backend-contract.md` Part B (B.3 query configuration, B.4 named
+  parameters, B.8 authentication) and `docs/openapi-v3.yaml`.
+* Array query parameters for `IN` lists in protocol v3, in every adapter
+  (PHP, .NET, JSP and Classic ASP): a v3 query definition may declare
+  `array_params` (`ArrayParams` in .NET configuration, `JaV3ArrayParams`
+  wrapping in Classic ASP) naming the client parameters that take a JSON
+  array of scalars. The adapter expands each `:name` occurrence into one
+  bound placeholder per element (never concatenated) — for reads and
+  writes, and when the same name appears twice in one statement — so
+  `WHERE id IN (:ids)` works with `{ "ids": [1, 2, 3] }`. An empty array,
+  more elements than the existing `filters.max_in_values` bound (default
+  100), a non-scalar element, a scalar sent for an array parameter, or an
+  array sent for a scalar parameter is refused with `400 bad_request` in
+  every adapter; server-supplied parameters stay scalar. Existing v3
+  requests and configurations keep working unchanged. The client types
+  (`QueryParams` values) accept arrays of scalars (`QueryParamValue`, now
+  exported). v2 is untouched. The contract is in
+  `docs/backend-contract.md` Part B.3/B.4 and `docs/openapi-v3.yaml`.
+* Batch writes in one transaction in protocol v3, in every adapter (PHP,
+  .NET, JSP and Classic ASP): a `POST` body `{ "batch": [ step, ... ] }` runs
+  1 to 50 write steps in one database transaction on one connection — either
+  every step applies or none does. Every step must be a configured
+  `kind: write` query; the auth hook runs for every step and every step's
+  parameters (server-supplied and array parameters included) are validated
+  before the transaction starts. A step may declare
+  `expect: { "affected": n }` — a mismatch rolls the whole batch back with
+  `409 batch_failed` — and a parameter value may be `{ "$insertId": k }` to
+  bind an earlier step's insert id (the only object allowed as a parameter
+  value, and only inside a batch); a forward reference is refused before
+  anything runs, and a reference to a step that reported no insert id rolls
+  back with the same `409`. A step reports `insertId` only when it itself
+  inserted — on connection-scoped drivers (PHP `lastInsertId()`, .NET
+  `last_insert_rowid()`, Classic ASP `@@IDENTITY`, and JDBC drivers that
+  return keys for `UPDATE`s) a batch step reports an id only for
+  `INSERT`/`REPLACE` statements, never a stale id from an earlier step.
+  Every batch failure tied to one step carries its
+  zero-based index in the problem body's `step` field. Statements that commit
+  implicitly (for example MySQL DDL) cannot be rolled back. The client gains
+  `db.batch(steps)` returning the results array, with `BatchStep`/`BatchExpect`/
+  `InsertIdRef` types and the same `JsonAdapterError`; single `mutate` calls
+  are unchanged. Existing v3 requests and configurations keep working
+  unchanged, and v2 is untouched. The contract is in
+  `docs/backend-contract.md` Part B.2.3 and `docs/openapi-v3.yaml`.
+* Idempotency keys for writes in protocol v3, in every adapter (PHP,
+  .NET, JSP and Classic ASP): a write or batch `POST` may carry an
+  `Idempotency-Key: <key>` header (1 to 128 visible ASCII characters;
+  anything else is `400 bad_request`). The site creates an idempotency
+  table in the write's database and names it in that connection's adapter
+  config (PHP `hosts.<connection>.idempotency_table`, .NET
+  `V3.Connections.<name>.IdempotencyTable`, JSP `hosts.<name>.idempotency_table`,
+  Classic ASP `JaV3ConnectionDef(connStr, table)`); the adapter never
+  creates or cleans the table, and a keyed request whose connection names
+  no table is `400 bad_request` with the write never run. The key row and
+  the write commit or roll back together in one transaction on the same
+  connection, so a failed request leaves no key behind. A same-fingerprint
+  repeat answers the stored body with `Idempotency-Replayed: true` and
+  runs nothing (authorization still runs first, replays included); the
+  same key with a different fingerprint is `409 idempotency_mismatch` and
+  never returns the stored body; a key whose first request is still
+  running is `409 idempotency_in_progress`. The fingerprint covers the
+  query/step names, client parameters (batch references and expectations
+  included) and bound server-supplied values. Reads ignore the header;
+  uploads carrying it are refused with `400`. The client gains an
+  `idempotencyKey` option on `mutate`/`batch`, a `replayed` flag on the
+  results, and a `createIdempotencyKey()` helper; it does not retry on its
+  own. Existing v3 requests and configurations keep working unchanged, and
+  v2 is untouched. The contract is in `docs/backend-contract.md` B.2.4 and
+  `docs/openapi-v3.yaml`.
+* Consistent paging totals and an optional total in protocol v3, in every
+  adapter (PHP, .NET, JSP and Classic ASP) and the client: a paged read now
+  runs its `SELECT COUNT(*) FROM (...)` and its page query on one connection
+  inside one transaction, ended (commit or roll back) on every path, so a
+  write between the two statements can no longer make `total` disagree with
+  the rows. Snapshot isolation (`REPEATABLE READ`) is requested only where
+  the database gives a consistent snapshot without read locks —
+  MySQL/MariaDB (already its default), PostgreSQL and SQLite — detected from
+  what each adapter already knows (PDO driver name, JDBC
+  `DatabaseMetaData` product name, the .NET provider setting, the ADO
+  `"DBMS Name"` property; no new setting). On SQL Server and every other
+  database the default isolation level is kept and never raised, because
+  `REPEATABLE READ` there takes shared locks on everything the COUNT reads;
+  `total` can still drift there under concurrent writes, where
+  `total=false` is recommended when exact totals are not needed. A paged
+  read accepts a `total` query-string field, `"true"` (the default) or
+  `"false"` (case-insensitive; anything else with `page` present is
+  `400 bad_request`; `total` without `page` is ignored exactly as `size`
+  is). With `total=false` no COUNT runs: the adapter fetches `size + 1`
+  rows, returns at most `size`, and answers
+  `{ data, page: { page, size, hasMore } }` with no `total` field. The
+  client gains a `total` paging option (`db.query(..., { total: false })`)
+  and `Page.total`/`Page.hasMore` are optional accordingly; the default
+  client request is byte-for-byte what it was. Existing v3 requests,
+  responses and configurations keep working unchanged, and v2 is untouched.
+  The contract is in `docs/backend-contract.md` B.6 and
+  `docs/openapi-v3.yaml`.
+* A v3 configuration check in every adapter (PHP, .NET, JSP and Classic
+  ASP): one validation routine per adapter checks every v3 query definition
+  ahead of requests — kind, sql and connection; every `:name` placeholder
+  declared and every declared parameter used (`::` casts ignored);
+  `params`/`server_params`/`array_params` overlap rules; `{filters}` marker
+  rules for reads and writes; filter column identifiers; collisions with
+  the engine-generated `ja_f…`/`ja_limit`/`ja_offset`/`ja_a…` parameter
+  names; a configured idempotency table name and the paging dialect — and
+  returns the complete list of problems (query name plus a plain sentence
+  each). Per-request behaviour does not change: a valid query keeps working
+  while another is broken, and a broken query still answers its existing
+  `500`. In .NET and JSP the problems are logged at application start
+  without stopping the application; PHP gains a deploy-step script
+  (`php PHP/bin/check-config.php path/to/config.php`) that prints the
+  problems and exits non-zero when there are any; Classic ASP runs the
+  check once per application start on the first v3 request and logs the
+  problems with `JaLog`. The routine's rule functions are reused in the
+  request path where an engine already performs the same check, so the two
+  cannot drift. No new settings, environment variables or switches. The
+  contract is in `docs/backend-contract.md` Part B ("configuration check").
+
+### Fixed
+
+* Classic ASP (v2 and v3): on SQL Server the insert id now comes from
+  `SCOPE_IDENTITY()` appended to the write batch itself
+  (`; SELECT SCOPE_IDENTITY() AS insert_id`, read from the following
+  recordset), instead of a follow-up `SELECT @@IDENTITY`, which returns
+  the identity a trigger inserted into another table. A separate
+  `SCOPE_IDENTITY()` statement would run in another scope and return
+  `NULL`. SQL Server is detected narrowly from the open connection's
+  DBMS name (`Microsoft SQL Server` for OLE DB and ODBC-through-MSDASQL);
+  only when that property cannot be read does detection fall back to the
+  `Provider` value and the `Driver=` value of the connection string (not
+  a substring search over the whole string, and not
+  `paging.dialect = "offset_fetch"`, which Oracle, PostgreSQL and DB2
+  also accept). No new setting is required. Other databases keep the
+  previous follow-up behaviour, and the response shape is unchanged.
+* JSP adapter: a host may now set `jndiDataSource` (a container JNDI
+  `DataSource` name, e.g. `jdbc/AppPool`) instead of `dsn`/`user`/
+  `password`. Connections are then borrowed from the container's pool
+  and returned on `close()`. Existing `dsn` configs are unchanged.
+* Auth hook examples no longer hold a session lock while the adapter
+  runs: the PHP example (config and README) opens the session with
+  `read_and_close`, the Classic ASP README documents session-state
+  serialization and `EnableSessionState=False` for the endpoints, and
+  the JSP and .NET hook examples note their read-only/no-session
+  behaviour. Request and response shapes are unchanged everywhere.
+* PHP adapter: `::` casts in SQL (for example `::text`) are no longer
+  mistaken for `:name` parameters. The placeholder scan now ignores
+  `::` casts, like the PostgreSQL PDO driver, so a cast is no longer
+  reported as an undeclared placeholder.
+* PHP adapter: `in`/`notin` filter lists are now bounded by
+  `filters.max_in_values` (default 100), the same bound array
+  parameters use. A longer list is refused with `400 bad_request`
+  instead of running.
+* Classic ASP, found by running the shared v3 conformance suite against
+  IIS Express for the first time (69/69 cases pass; see
+  `conformance/README.md` for the exact repeat steps):
+  * A Dictionary read of a missing `__count` key auto-created it,
+    inflating the v2 parameter count by one — every v2 request carrying
+    parameters was refused with `invalid parameter` (`JaMergeBindings`
+    now Exists-guards the read).
+  * `JaV3LookupIdempotency` read each recordset field twice (IsNull,
+    then CStr), and through MSDASQL a long field raises the multi-step
+    OLE DB error on the second read, so every idempotency
+    replay/mismatch answered 500 (each field is now read once).
+  * On SQLite the insert id came from `SELECT @@IDENTITY` (T-SQL only —
+    a syntax error there), so no write reported `insertId` (SQLite now
+    reads `last_insert_rowid()` through the narrow DBMS Name detection;
+    every other driver keeps `@@IDENTITY`).
+  * The auth hook received only seven fixed headers, so custom headers
+    a hook keys on never arrived (all `HTTP_*` headers are now
+    enumerated; the seven known names keep their spelling).
+  * Response headers were mutated by IIS: `Response.Charset` doubled
+    the charset (`; Charset=utf-8` appended to a Content-Type that
+    already carries it) and an AddHeader Cache-Control gained
+    `,private` (the charset now rides in ContentType only and
+    Cache-Control uses the `Response.CacheControl` property).
+  * The internal `__replayed` marker leaked into replay bodies (it is
+    now stripped before sending, and the stored body goes out verbatim).
+  * Uploads were always refused because the multipart boundary pattern
+    used a POSIX `[:space:]` class VBScript RegExp does not support
+    (the boundary is now read up to the next parameter separator).
+  * The conformance HTTP runner reset the database between a case's
+    repeat/after steps, erasing the state those steps prove (it now
+    resets once per case, like the in-process harnesses).
+  * The generated ASP conformance config gained the `v2GetUser` query
+    the version-selection case sends; the config's hook emulates "no
+    hook configured" for the `none` header (reads run, writes refused),
+    and its deny-step check no longer raises on uploads (whose context
+    name is Null).
+  * `scripts/check-asp.py` gained a guard per bug class.
+  * Existing v2/v3 requests and configs keep working; the only wire
+    change beyond the fixes is the corrected response headers above,
+    which the contract already requires verbatim.
+
+### Tests
 
 * A shared, language-neutral conformance suite for protocol v3
   (`conformance/`): one fixture describing the test world once
@@ -35,202 +244,6 @@
   and the problem bodies for every status the contract lists with debug
   off. No behaviour change: existing per-adapter tests are kept, no new
   settings, environment variables or switches, and no workflow changes.
-
-
-* A v3 configuration check in every adapter (PHP, .NET, JSP and Classic
-  ASP): one validation routine per adapter checks every v3 query definition
-  ahead of requests — kind, sql and connection; every `:name` placeholder
-  declared and every declared parameter used (`::` casts ignored);
-  `params`/`server_params`/`array_params` overlap rules; `{filters}` marker
-  rules for reads and writes; filter column identifiers; collisions with
-  the engine-generated `ja_f…`/`ja_limit`/`ja_offset`/`ja_a…` parameter
-  names; a configured idempotency table name and the paging dialect — and
-  returns the complete list of problems (query name plus a plain sentence
-  each). Per-request behaviour does not change: a valid query keeps working
-  while another is broken, and a broken query still answers its existing
-  `500`. In .NET and JSP the problems are logged at application start
-  without stopping the application; PHP gains a deploy-step script
-  (`php PHP/bin/check-config.php path/to/config.php`) that prints the
-  problems and exits non-zero when there are any; Classic ASP runs the
-  check once per application start on the first v3 request and logs the
-  problems with `JaLog`. The routine's rule functions are reused in the
-  request path where an engine already performs the same check, so the two
-  cannot drift. No new settings, environment variables or switches. The
-  contract is in `docs/backend-contract.md` Part B ("configuration check").
-* Consistent paging totals and an optional total in protocol v3, in every
-  adapter (PHP, .NET, JSP and Classic ASP) and the client: a paged read now
-  runs its `SELECT COUNT(*) FROM (...)` and its page query on one connection
-  inside one transaction, ended (commit or roll back) on every path, so a
-  write between the two statements can no longer make `total` disagree with
-  the rows. Snapshot isolation (`REPEATABLE READ`) is requested only where
-  the database gives a consistent snapshot without read locks —
-  MySQL/MariaDB (already its default), PostgreSQL and SQLite — detected from
-  what each adapter already knows (PDO driver name, JDBC
-  `DatabaseMetaData` product name, the .NET provider setting, the ADO
-  `"DBMS Name"` property; no new setting). On SQL Server and every other
-  database the default isolation level is kept and never raised, because
-  `REPEATABLE READ` there takes shared locks on everything the COUNT reads;
-  `total` can still drift there under concurrent writes, where
-  `total=false` is recommended when exact totals are not needed. A paged
-  read accepts a `total` query-string field, `"true"` (the default) or
-  `"false"` (case-insensitive; anything else with `page` present is
-  `400 bad_request`; `total` without `page` is ignored exactly as `size`
-  is). With `total=false` no COUNT runs: the adapter fetches `size + 1`
-  rows, returns at most `size`, and answers
-  `{ data, page: { page, size, hasMore } }` with no `total` field. The
-  client gains a `total` paging option (`db.query(..., { total: false })`)
-  and `Page.total`/`Page.hasMore` are optional accordingly; the default
-  client request is byte-for-byte what it was. Existing v3 requests,
-  responses and configurations keep working unchanged, and v2 is untouched.
-  The contract is in `docs/backend-contract.md` B.6 and
-  `docs/openapi-v3.yaml`.
-* Idempotency keys for writes in protocol v3, in every adapter (PHP,
-  .NET, JSP and Classic ASP): a write or batch `POST` may carry an
-  `Idempotency-Key: <key>` header (1 to 128 visible ASCII characters;
-  anything else is `400 bad_request`). The site creates an idempotency
-  table in the write's database and names it in that connection's adapter
-  config (PHP `hosts.<connection>.idempotency_table`, .NET
-  `V3.Connections.<name>.IdempotencyTable`, JSP `hosts.<name>.idempotency_table`,
-  Classic ASP `JaV3ConnectionDef(connStr, table)`); the adapter never
-  creates or cleans the table, and a keyed request whose connection names
-  no table is `400 bad_request` with the write never run. The key row and
-  the write commit or roll back together in one transaction on the same
-  connection, so a failed request leaves no key behind. A same-fingerprint
-  repeat answers the stored body with `Idempotency-Replayed: true` and
-  runs nothing (authorization still runs first, replays included); the
-  same key with a different fingerprint is `409 idempotency_mismatch` and
-  never returns the stored body; a key whose first request is still
-  running is `409 idempotency_in_progress`. The fingerprint covers the
-  query/step names, client parameters (batch references and expectations
-  included) and bound server-supplied values. Reads ignore the header;
-  uploads carrying it are refused with `400`. The client gains an
-  `idempotencyKey` option on `mutate`/`batch`, a `replayed` flag on the
-  results, and a `createIdempotencyKey()` helper; it does not retry on its
-  own. Existing v3 requests and configurations keep working unchanged, and
-  v2 is untouched. The contract is in `docs/backend-contract.md` B.2.4 and
-  `docs/openapi-v3.yaml`.
-* Batch writes in one transaction in protocol v3, in every adapter (PHP,
-  .NET, JSP and Classic ASP): a `POST` body `{ "batch": [ step, ... ] }` runs
-  1 to 50 write steps in one database transaction on one connection — either
-  every step applies or none does. Every step must be a configured
-  `kind: write` query; the auth hook runs for every step and every step's
-  parameters (server-supplied and array parameters included) are validated
-  before the transaction starts. A step may declare
-  `expect: { "affected": n }` — a mismatch rolls the whole batch back with
-  `409 batch_failed` — and a parameter value may be `{ "$insertId": k }` to
-  bind an earlier step's insert id (the only object allowed as a parameter
-  value, and only inside a batch); a forward reference is refused before
-  anything runs, and a reference to a step that reported no insert id rolls
-  back with the same `409`. A step reports `insertId` only when it itself
-  inserted — on connection-scoped drivers (PHP `lastInsertId()`, .NET
-  `last_insert_rowid()`, Classic ASP `@@IDENTITY`, and JDBC drivers that
-  return keys for `UPDATE`s) a batch step reports an id only for
-  `INSERT`/`REPLACE` statements, never a stale id from an earlier step.
-  Every batch failure tied to one step carries its
-  zero-based index in the problem body's `step` field. Statements that commit
-  implicitly (for example MySQL DDL) cannot be rolled back. The client gains
-  `db.batch(steps)` returning the results array, with `BatchStep`/`BatchExpect`/
-  `InsertIdRef` types and the same `JsonAdapterError`; single `mutate` calls
-  are unchanged. Existing v3 requests and configurations keep working
-  unchanged, and v2 is untouched. The contract is in
-  `docs/backend-contract.md` Part B.2.3 and `docs/openapi-v3.yaml`.
-* Array query parameters for `IN` lists in protocol v3, in every adapter
-  (PHP, .NET, JSP and Classic ASP): a v3 query definition may declare
-  `array_params` (`ArrayParams` in .NET configuration, `JaV3ArrayParams`
-  wrapping in Classic ASP) naming the client parameters that take a JSON
-  array of scalars. The adapter expands each `:name` occurrence into one
-  bound placeholder per element (never concatenated) — for reads and
-  writes, and when the same name appears twice in one statement — so
-  `WHERE id IN (:ids)` works with `{ "ids": [1, 2, 3] }`. An empty array,
-  more elements than the existing `filters.max_in_values` bound (default
-  100), a non-scalar element, a scalar sent for an array parameter, or an
-  array sent for a scalar parameter is refused with `400 bad_request` in
-  every adapter; server-supplied parameters stay scalar. Existing v3
-  requests and configurations keep working unchanged. The client types
-  (`QueryParams` values) accept arrays of scalars (`QueryParamValue`, now
-  exported). v2 is untouched. The contract is in
-  `docs/backend-contract.md` Part B.3/B.4 and `docs/openapi-v3.yaml`.
-* Server-supplied query parameters in protocol v3, in every adapter (PHP,
-  .NET, JSP and Classic ASP): a v3 query definition may declare
-  `server_params` (`ServerParams` in .NET configuration, `JaV3ServerParams`
-  wrapping in Classic ASP) whose values come only from the auth hook on allow,
-  never from the client. The hook gains a value-carrying form beside its
-  existing allow/deny/unauthenticated result (PHP
-  `['allow' => true, 'params' => [...]]`, .NET `JsonAdapterAuthOutcome` via
-  `AuthorizeV3Async`'s outcome override, JSP `JsonAdapterServerParams` after
-  `ALLOW`, Classic ASP `JaAuthAllowWithParams`), and the adapter binds the
-  values through the same named-binding path as client parameters, for reads
-  and writes. Hooks that return only the decision keep working unchanged.
-  A client that sends a declared server parameter name is refused with
-  `400 bad_request`; a declared server parameter the hook did not supply (or
-  supplied as a non-scalar) is refused with `403 forbidden` and the query
-  never runs. Server values never appear in responses or problem details
-  when debug is off. v2 is untouched. The contract is in
-  `docs/backend-contract.md` Part B (B.3 query configuration, B.4 named
-  parameters, B.8 authentication) and `docs/openapi-v3.yaml`.
-
-### Fixed
-
-* Classic ASP (v2 and v3): on SQL Server the insert id now comes from
-  `SCOPE_IDENTITY()` appended to the write batch itself
-  (`; SELECT SCOPE_IDENTITY() AS insert_id`, read from the following
-  recordset), instead of a follow-up `SELECT @@IDENTITY`, which returns
-  the identity a trigger inserted into another table. A separate
-  `SCOPE_IDENTITY()` statement would run in another scope and return
-  `NULL`. SQL Server is detected narrowly from the open connection's
-  DBMS name (`Microsoft SQL Server` for OLE DB and ODBC-through-MSDASQL);
-  only when that property cannot be read does detection fall back to the
-  `Provider` value and the `Driver=` value of the connection string (not
-  a substring search over the whole string, and not
-  `paging.dialect = "offset_fetch"`, which Oracle, PostgreSQL and DB2
-  also accept). No new setting is required. Other databases keep the
-  previous follow-up behaviour, and the response shape is unchanged.
-* JSP adapter: a host may now set `jndiDataSource` (a container JNDI
-  `DataSource` name, e.g. `jdbc/AppPool`) instead of `dsn`/`user`/
-  `password`. Connections are then borrowed from the container's pool
-  and returned on `close()`. Existing `dsn` configs are unchanged.
-* Auth hook examples no longer hold a session lock while the adapter
-  runs: the PHP example (config and README) opens the session with
-  `read_and_close`, the Classic ASP README documents session-state
-  serialization and `EnableSessionState=False` for the endpoints, and
-  the JSP and .NET hook examples note their read-only/no-session
-  behaviour. Request and response shapes are unchanged everywhere.
-* Classic ASP, found by running the shared v3 conformance suite against
-  IIS Express for the first time (69/69 cases pass; see
-  `conformance/README.md` for the exact repeat steps): a Dictionary read
-  of a missing `__count` key auto-created it, inflating the v2 parameter
-  count by one — every v2 request carrying parameters was refused with
-  `invalid parameter` (`JaMergeBindings` now Exists-guards the read);
-  `JaV3LookupIdempotency` read each recordset field twice (IsNull, then
-  CStr), and through MSDASQL a long field raises the multi-step OLE DB
-  error on the second read, so every idempotency replay/mismatch
-  answered 500 (each field is now read once); on SQLite the insert id
-  came from `SELECT @@IDENTITY` (T-SQL only — a syntax error there), so
-  no write reported `insertId` (SQLite now reads
-  `last_insert_rowid()` through the narrow DBMS Name detection, every
-  other driver keeps `@@IDENTITY`); the auth hook received only seven
-  fixed headers, so custom headers a hook keys on never arrived (all
-  `HTTP_*` headers are now enumerated, the seven known names keep their
-  spelling); response headers were mutated by IIS — `Response.Charset`
-  doubled the charset (`; Charset=utf-8` appended to a Content-Type
-  that already carries it) and an AddHeader Cache-Control gained
-  `,private` (the charset now rides in ContentType only and
-  Cache-Control uses the `Response.CacheControl` property); the
-  internal `__replayed` marker leaked into replay bodies (stripped
-  before sending, the stored body goes out verbatim); uploads were
-  always refused because the multipart boundary pattern used a POSIX
-  `[:space:]` class VBScript RegExp does not support (the boundary is
-  now read up to the next parameter separator); and the conformance
-  HTTP runner reset the database between a case's repeat/after steps,
-  erasing the state those steps prove (it now resets once per case,
-  like the in-process harnesses). The generated ASP conformance config
-  gained the `v2GetUser` query the version-selection case sends, its
-  hook emulates "no hook configured" for the `none` header (reads run,
-  writes refused), and its deny-step check no longer raises on uploads
-  (whose context name is Null). `scripts/check-asp.py` gained a guard
-  per bug class. Existing v2/v3 requests and configs keep working; the
-  only wire change beyond the fixes is the corrected response headers
-  above, which the contract already requires verbatim.
 
 ## 3.1.0
 
