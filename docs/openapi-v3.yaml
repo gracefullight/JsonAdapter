@@ -1062,9 +1062,5 @@ components:
         path:
           {
             type: string,
-            description:
-              "<folder>/<file>" claim value, present only while upload
-              tracking is configured (docs/backend-contract.md B.9). Pass it
-              back as an entry of a write/batch `uploads` array to claim the
-              file in that transaction.,
+            description: '"<folder>/<file>" claim value, present only while upload tracking is configured (docs/backend-contract.md B.9). Pass it back as an entry of a write/batch "uploads" array to claim the file in that transaction.',
           }

@@ -6,12 +6,23 @@
     "method": "POST",
     "body": {
       "name": "insertUserOther",
-      "params": { "name": "eve", "age": 22, "status": "active" },
-      "uploads": ["images/seeded-photo.png"]
+      "params": {
+        "name": "eve",
+        "age": 22,
+        "status": "active"
+      },
+      "uploads": [
+        "images/seeded-photo.png"
+      ]
     }
   },
   "expect": {
     "status": 400,
-    "body": { "type": "about:blank", "title": "Bad request", "status": 400, "code": "bad_request" }
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
   }
 }

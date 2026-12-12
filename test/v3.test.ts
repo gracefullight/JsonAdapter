@@ -676,7 +676,9 @@ describe('v3 upload claiming', () => {
     const promise = db.batch([{ name: 'insertUser', params: { name: 'Ada' } }]);
     await tick();
     expect(String(fetchMock.calls[0].options.body)).toBe(
-      JSON.stringify({ batch: [{ name: 'insertUser', params: { name: 'Ada' } }] }),
+      JSON.stringify({
+        batch: [{ name: 'insertUser', params: { name: 'Ada' } }],
+      }),
     );
     fetchMock.responses[0].resolve(
       jsonResponse({ results: [{ affected: 1 }] }),
@@ -704,7 +706,12 @@ describe('v3 upload claiming', () => {
   it('upload answers carry the claim path when tracking is configured', async () => {
     // The upload result type documents `path` as the value to pass back;
     // the wire body is parsed through, path included.
-    const data = { file: 'abc.png', folder: 'images', size: 12, path: 'images/abc.png' };
+    const data = {
+      file: 'abc.png',
+      folder: 'images',
+      size: 12,
+      path: 'images/abc.png',
+    };
     expect(data.path).toBe('images/abc.png');
   });
 });

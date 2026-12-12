@@ -3,29 +3,69 @@
   "description": "A write claiming an already-claimed path answers 409 upload_unclaimed and nothing is written (contract B.9); the after read proves the user insert never landed.",
   "state": "seed",
   "seed_uploads": [
-    { "path": "images/taken-photo.png", "claimed": 1 }
+    {
+      "path": "images/taken-photo.png",
+      "claimed": 1
+    }
   ],
   "request": {
     "method": "POST",
     "body": {
       "name": "insertUser",
-      "params": { "name": "eve", "age": 22, "status": "active" },
-      "uploads": ["images/taken-photo.png"]
+      "params": {
+        "name": "eve",
+        "age": 22,
+        "status": "active"
+      },
+      "uploads": [
+        "images/taken-photo.png"
+      ]
     }
   },
   "expect": {
     "status": 409,
-    "body": { "type": "about:blank", "title": "Upload not claimable", "status": 409, "code": "upload_unclaimed" }
+    "body": {
+      "type": "about:blank",
+      "title": "Upload not claimable",
+      "status": 409,
+      "code": "upload_unclaimed"
+    }
   },
-  "after": { "method": "GET", "query": { "name": "listUsers", "params": {} } },
+  "after": {
+    "method": "GET",
+    "query": {
+      "name": "listUsers",
+      "params": {}
+    }
+  },
   "expect_after": {
     "status": 200,
     "body": {
       "data": [
-        { "id": 1, "name": "alice", "age": 30, "status": "active" },
-        { "id": 2, "name": "bob", "age": 40, "status": "active" },
-        { "id": 3, "name": "carol", "age": 20, "status": "inactive" },
-        { "id": 4, "name": "dave", "age": 50, "status": "active" }
+        {
+          "id": 1,
+          "name": "alice",
+          "age": 30,
+          "status": "active"
+        },
+        {
+          "id": 2,
+          "name": "bob",
+          "age": 40,
+          "status": "active"
+        },
+        {
+          "id": 3,
+          "name": "carol",
+          "age": 20,
+          "status": "inactive"
+        },
+        {
+          "id": 4,
+          "name": "dave",
+          "age": 50,
+          "status": "active"
+        }
       ]
     }
   }

@@ -276,11 +276,11 @@ public final class V3Engine {
         try (Connection conn = openConnection(host)) {
             return runIdempotent(conn, table, idempotencyKey, fingerprint,
                     () -> {
-                        Map<String, Object> body = runWrite(conn, sql.sql, sql.bindings);
+                        Map<String, Object> writeBody = runWrite(conn, sql.sql, sql.bindings);
                         if (claimTable != null) {
                             UploadTracking.claimUploads(conn, claimTable, claimPaths);
                         }
-                        return body;
+                        return writeBody;
                     });
         } catch (JaException e) {
             throw e;
