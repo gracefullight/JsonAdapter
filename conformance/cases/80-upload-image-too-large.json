@@ -5,8 +5,15 @@
   "request": {
     "method": "POST",
     "upload": {
-      "fields": { "folder": "images", "type": "image" },
-      "file": { "name": "wide.png", "content_type": "image/png", "fixture": "tiny-3x3.png" }
+      "fields": {
+        "folder": "images",
+        "type": "image"
+      },
+      "file": {
+        "name": "wide.png",
+        "content_type": "image/png",
+        "fixture": "tiny-3x3.png"
+      }
     }
   },
   "expect": {

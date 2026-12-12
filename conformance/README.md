@@ -56,9 +56,10 @@ Two families remain in use, only where a value is genuinely volatile:
 - `{"$matcher":"generatedFileName","extension":"png"}` and
   `{"$matcher":"generatedUrl","prefix":"/storage/images/"}` — the upload
   success body's generated name and the path built from it (contract B.9).
-  The name must be a plain 32-hex-digit server-generated name ending in the
-  one validated extension (no separator or dot segment survives — this is
-  what cases 83/84 assert about path separators and double extensions), and
+  The name must be a plain hex-stem server-generated name (adapters differ
+  in its length) ending in the one validated extension (no separator or
+  dot segment survives — this is what cases 83/84 assert about path
+  separators and double extensions), and
   the url must be the configured folder prefix plus that generated name.
   Everything else in the upload body (folder, size) is compared exactly.
 

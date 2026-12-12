@@ -5,8 +5,15 @@
   "request": {
     "method": "POST",
     "upload": {
-      "fields": { "folder": "images", "type": "image" },
-      "file": { "name": "shell.php", "content_type": "application/x-php", "bytes_base64": "PD9waHAgZWNobyAxOw==" }
+      "fields": {
+        "folder": "images",
+        "type": "image"
+      },
+      "file": {
+        "name": "shell.php",
+        "content_type": "application/x-php",
+        "bytes_base64": "PD9waHAgZWNobyAxOw=="
+      }
     }
   },
   "expect": {

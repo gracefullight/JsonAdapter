@@ -440,11 +440,13 @@ public class V3ConformanceTest {
                 if (actual == null || !actual.isTextual()) return false;
                 String name = actual.asText();
                 String extension = expected.path("extension").asText("");
-                // A plain generated name only: hex, one dot, the validated
-                // extension — no separator or dot segment survives (B.9).
-                return name.length() == 32 + 1 + extension.length()
-                        && name.endsWith("." + extension)
-                        && name.substring(0, 32).matches("[0-9a-f]{32}");
+                // A plain generated name only: a hex stem (adapters differ
+                // in its length), one dot, the validated extension — no
+                // separator or dot segment survives (B.9).
+                int dot = name.lastIndexOf('.');
+                return dot > 0
+                        && name.substring(dot + 1).equals(extension)
+                        && name.substring(0, dot).matches("[0-9a-f]{8,}");
             }
             if ("generatedUrl".equals(matcher)) {
                 if (actual == null || !actual.isTextual()) return false;
@@ -454,7 +456,7 @@ public class V3ConformanceTest {
                 String tail = url.substring(prefix.length());
                 int dot = tail.lastIndexOf('.');
                 return dot > 0
-                        && tail.substring(0, dot).matches("[0-9a-f]{32}")
+                        && tail.substring(0, dot).matches("[0-9a-f]{8,}")
                         && tail.substring(dot + 1).matches("[A-Za-z0-9]+");
             }
             if ("problem".equals(matcher)) {

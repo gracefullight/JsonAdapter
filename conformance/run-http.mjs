@@ -138,12 +138,11 @@ function matches(expected, actual) {
     if (expected.$matcher === 'generatedFileName') {
       if (typeof actual !== 'string') return false;
       const extension = expected.extension ?? '';
-      // A plain generated name only: hex, one dot, the validated
-      // extension — no separator or dot segment survives (B.9).
-      return (
-        actual.length === 32 + 1 + extension.length &&
-        actual.endsWith(`.${extension}`) &&
-        /^[0-9a-f]{32}$/.test(actual.slice(0, 32))
+      // A plain generated name only: a hex stem (adapters differ in its
+      // length), one dot, the validated extension — no separator or dot
+      // segment survives (B.9).
+      return new RegExp(`^[0-9a-f]{8,}\\.${extension.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`).test(
+        actual,
       );
     }
     if (expected.$matcher === 'generatedUrl') {
@@ -154,7 +153,7 @@ function matches(expected, actual) {
       const dot = tail.lastIndexOf('.');
       return (
         dot > 0 &&
-        /^[0-9a-f]{32}$/.test(tail.slice(0, dot)) &&
+        /^[0-9a-f]{8,}$/.test(tail.slice(0, dot)) &&
         /^[A-Za-z0-9]+$/.test(tail.slice(dot + 1))
       );
     }

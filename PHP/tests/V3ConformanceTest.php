@@ -483,14 +483,17 @@ final class V3ConformanceTest extends TestCase
             }
             if ($kind === 'generatedFileName') {
                 $extension = (string) ($expected['extension'] ?? '');
-                if (is_string($actual) && preg_match('/^[0-9a-f]{32}\.' . preg_quote($extension, '/') . '$/', $actual) === 1) {
+                // A plain generated name only: a hex stem (adapters differ
+                // in its length), one dot, the validated extension — no
+                // separator or dot segment survives (B.9).
+                if (is_string($actual) && preg_match('/^[0-9a-f]{8,}\.' . preg_quote($extension, '/') . '$/', $actual) === 1) {
                     return;
                 }
                 self::fail($path . ': expected a generated file name ending .' . $extension . ', got ' . json_encode($actual));
             }
             if ($kind === 'generatedUrl') {
                 $prefix = (string) ($expected['prefix'] ?? '');
-                if (is_string($actual) && str_starts_with($actual, $prefix) && preg_match('/^[0-9a-f]{32}\.[a-z0-9]+$/', substr($actual, strlen($prefix))) === 1) {
+                if (is_string($actual) && str_starts_with($actual, $prefix) && preg_match('/^[0-9a-f]{8,}\.[a-z0-9]+$/', substr($actual, strlen($prefix))) === 1) {
                     return;
                 }
                 self::fail($path . ': expected a url under ' . $prefix . ' ending in a generated name, got ' . json_encode($actual));

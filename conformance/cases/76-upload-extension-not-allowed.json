@@ -5,8 +5,15 @@
   "request": {
     "method": "POST",
     "upload": {
-      "fields": { "folder": "images", "type": "image" },
-      "file": { "name": "cat.gif", "content_type": "image/gif", "fixture": "tiny-1x1.png" }
+      "fields": {
+        "folder": "images",
+        "type": "image"
+      },
+      "file": {
+        "name": "cat.gif",
+        "content_type": "image/gif",
+        "fixture": "tiny-1x1.png"
+      }
     }
   },
   "expect": {

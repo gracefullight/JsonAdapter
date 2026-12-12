@@ -5,7 +5,10 @@
   "request": {
     "method": "POST",
     "upload": {
-      "fields": { "folder": "doc", "type": "document" }
+      "fields": {
+        "folder": "doc",
+        "type": "document"
+      }
     }
   },
   "expect": {

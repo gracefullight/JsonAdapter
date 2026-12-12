@@ -5,8 +5,15 @@
   "request": {
     "method": "POST",
     "upload": {
-      "fields": { "folder": "doc", "type": "document" },
-      "file": { "name": "notes.txt", "content_type": "text/plain", "fixture": "tiny-1x1.png" }
+      "fields": {
+        "folder": "doc",
+        "type": "document"
+      },
+      "file": {
+        "name": "notes.txt",
+        "content_type": "text/plain",
+        "fixture": "tiny-1x1.png"
+      }
     }
   },
   "expect": {

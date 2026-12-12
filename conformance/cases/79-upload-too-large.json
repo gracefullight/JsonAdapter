@@ -5,8 +5,15 @@
   "request": {
     "method": "POST",
     "upload": {
-      "fields": { "folder": "doc", "type": "document" },
-      "file": { "name": "big.txt", "content_type": "text/plain", "bytes_base64": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=" }
+      "fields": {
+        "folder": "doc",
+        "type": "document"
+      },
+      "file": {
+        "name": "big.txt",
+        "content_type": "text/plain",
+        "bytes_base64": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"
+      }
     }
   },
   "expect": {

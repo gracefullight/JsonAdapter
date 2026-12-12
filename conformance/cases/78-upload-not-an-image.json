@@ -5,8 +5,15 @@
   "request": {
     "method": "POST",
     "upload": {
-      "fields": { "folder": "images", "type": "image" },
-      "file": { "name": "fake.png", "content_type": "image/png", "bytes_base64": "aGVsbG8gd29ybGQK" }
+      "fields": {
+        "folder": "images",
+        "type": "image"
+      },
+      "file": {
+        "name": "fake.png",
+        "content_type": "image/png",
+        "bytes_base64": "aGVsbG8gd29ybGQK"
+      }
     }
   },
   "expect": {

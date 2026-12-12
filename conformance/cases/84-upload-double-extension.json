@@ -5,17 +5,30 @@
   "request": {
     "method": "POST",
     "upload": {
-      "fields": { "folder": "images", "type": "image" },
-      "file": { "name": "shell.php.png", "content_type": "image/png", "fixture": "tiny-1x1.png" }
+      "fields": {
+        "folder": "images",
+        "type": "image"
+      },
+      "file": {
+        "name": "shell.php.png",
+        "content_type": "image/png",
+        "fixture": "tiny-1x1.png"
+      }
     }
   },
   "expect": {
     "status": 201,
     "body": {
-      "file": { "$matcher": "generatedFileName", "extension": "png" },
+      "file": {
+        "$matcher": "generatedFileName",
+        "extension": "png"
+      },
       "folder": "images",
       "size": 67,
-      "url": { "$matcher": "generatedUrl", "prefix": "/storage/images/" }
+      "url": {
+        "$matcher": "generatedUrl",
+        "prefix": "/storage/images/"
+      }
     }
   }
 }

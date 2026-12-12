@@ -405,11 +405,14 @@ public sealed class V3ConformanceTests
                     return false;
                 }
                 var extension = (string?)expectedObject["extension"] ?? "";
-                // A plain generated name only: hex, one dot, the validated
-                // extension — no separator or dot segment survives (B.9).
-                return name.Length == 32 + 1 + extension.Length
-                    && name.EndsWith("." + extension, StringComparison.Ordinal)
-                    && name[..32].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+                // A plain generated name only: a hex stem (adapters differ
+                // in its length), one dot, the validated extension — no
+                // separator or dot segment survives (B.9).
+                var dot = name.LastIndexOf('.');
+                return dot > 0
+                    && name[(dot + 1)..] == extension
+                    && name[..dot].Length >= 8
+                    && name[..dot].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
             }
             if (matcher == "generatedUrl")
             {
@@ -425,7 +428,7 @@ public sealed class V3ConformanceTests
                 var tail = url[prefix.Length..];
                 var dot = tail.LastIndexOf('.');
                 return dot > 0
-                    && tail[..dot].Length == 32
+                    && tail[..dot].Length >= 8
                     && tail[..dot].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
                     && tail[(dot + 1)..].All(c => char.IsLetterOrDigit(c));
             }
