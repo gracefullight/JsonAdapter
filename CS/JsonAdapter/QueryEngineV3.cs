@@ -780,7 +780,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 {
                     throw new JaError("server error", $"database error at step {index}: {e.GetType().Name}: {e.Message}", 500, "server_error", 500, index);
                 }
-                if (step.ExpectedAffected is not null && (long)result["affected"]! != step.ExpectedAffected.Value)
+                if (step.ExpectedAffected is not null && Convert.ToInt64(result["affected"], CultureInfo.InvariantCulture) != step.ExpectedAffected.Value)
                 {
                     throw new JaError("batch failed", $"step {index} affected {result["affected"]} rows, expected {step.ExpectedAffected.Value}", 409, "batch_failed", 409, index);
                 }
