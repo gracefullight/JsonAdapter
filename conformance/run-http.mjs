@@ -246,9 +246,7 @@ function matches(expected, actual) {
         return false;
       let decoded;
       try {
-        decoded = JSON.parse(
-          Buffer.from(actual, 'base64url').toString('utf8'),
-        );
+        decoded = JSON.parse(Buffer.from(actual, 'base64url').toString('utf8'));
       } catch {
         return false;
       }
@@ -316,7 +314,10 @@ function keysetStepRequest(step, cursor) {
   if (cursor === null) return request;
   if (request.body?.read && typeof request.body.read === 'object') {
     request.body.read.after = cursor;
-  } else if (Array.isArray(request.body?.reads) && request.body.reads.length > 0) {
+  } else if (
+    Array.isArray(request.body?.reads) &&
+    request.body.reads.length > 0
+  ) {
     // The keyset entry is the one declaring `after`.
     for (const entry of request.body.reads) {
       if (entry && typeof entry === 'object' && 'after' in entry) {
@@ -437,13 +438,7 @@ for (const file of files) {
   // resetting between steps would erase what those steps exist to prove.
   await resetDatabase();
   resetGeneratedPaths();
-  const first = await runStep(
-    kase,
-    kase.request,
-    kase.expect,
-    'request',
-    file,
-  );
+  const first = await runStep(kase, kase.request, kase.expect, 'request', file);
   failures = failures.concat(first.failures);
   let cursor = first.cursor;
   if (kase.steps) {

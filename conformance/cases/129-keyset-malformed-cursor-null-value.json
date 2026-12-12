@@ -4,7 +4,12 @@
   "state": "seed",
   "request": {
     "method": "GET",
-    "query": { "name": "listUsersKeyset", "params": {}, "after": "eyJ2IjoxLCJ2YWx1ZXMiOls0MCxudWxsXX0", "size": 2 }
+    "query": {
+      "name": "listUsersKeyset",
+      "params": {},
+      "after": "eyJ2IjoxLCJ2YWx1ZXMiOls0MCxudWxsXX0",
+      "size": 2
+    }
   },
   "expect": {
     "status": 400,

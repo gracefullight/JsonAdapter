@@ -42,9 +42,7 @@
     {
       "status": 200,
       "body": {
-        "data": [
-          { "id": 1, "name": "alice", "age": 30, "status": "active" }
-        ],
+        "data": [{ "id": 1, "name": "alice", "age": 30, "status": "active" }],
         "page": { "size": 2, "hasMore": false, "next": null }
       }
     }

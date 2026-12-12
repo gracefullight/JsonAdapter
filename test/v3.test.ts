@@ -225,7 +225,10 @@ describe('v3 query wire format', () => {
         page: { size: 2, hasMore: false, next: null },
       }),
     );
-    await expect(result).resolves.toEqual([[{ id: 1 }, { id: 2 }], [{ id: 3 }]]);
+    await expect(result).resolves.toEqual([
+      [{ id: 1 }, { id: 2 }],
+      [{ id: 3 }],
+    ]);
   });
 
   it('omits total when page is absent, exactly like size', async () => {

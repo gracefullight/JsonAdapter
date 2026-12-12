@@ -23,7 +23,12 @@
   "steps": [
     {
       "method": "GET",
-      "query": { "name": "listUsersKeyset", "params": {}, "after": "", "size": 2 }
+      "query": {
+        "name": "listUsersKeyset",
+        "params": {},
+        "after": "",
+        "size": 2
+      }
     }
   ],
   "expect_steps": [

@@ -5,7 +5,12 @@
   "request": {
     "method": "POST",
     "body": {
-      "read": { "name": "listUsersKeyset", "params": {}, "after": null, "size": 2 }
+      "read": {
+        "name": "listUsersKeyset",
+        "params": {},
+        "after": null,
+        "size": 2
+      }
     }
   },
   "expect": {
@@ -26,7 +31,12 @@
     {
       "method": "POST",
       "body": {
-        "read": { "name": "listUsersKeyset", "params": {}, "after": null, "size": 2 }
+        "read": {
+          "name": "listUsersKeyset",
+          "params": {},
+          "after": null,
+          "size": 2
+        }
       }
     }
   ],

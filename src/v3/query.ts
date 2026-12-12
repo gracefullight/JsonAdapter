@@ -77,8 +77,7 @@ export async function query<T = Record<string, unknown>>(
   options?: QueryOptions,
 ): Promise<T[] | Paged<T>> {
   const opts = options || {};
-  const paged =
-    opts.page !== undefined || opts.after !== undefined;
+  const paged = opts.page !== undefined || opts.after !== undefined;
   if (opts.body === true) {
     // Body read (contract B.2.5): explicitly opted in, never automatic. The
     // read object carries its real JSON types; the response is exactly what

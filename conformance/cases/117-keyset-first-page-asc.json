@@ -4,7 +4,12 @@
   "state": "seed",
   "request": {
     "method": "GET",
-    "query": { "name": "listUsersKeysetAsc", "params": {}, "after": "", "size": 2 }
+    "query": {
+      "name": "listUsersKeysetAsc",
+      "params": {},
+      "after": "",
+      "size": 2
+    }
   },
   "expect": {
     "status": 200,

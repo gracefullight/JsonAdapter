@@ -4,7 +4,13 @@
   "state": "seed",
   "request": {
     "method": "GET",
-    "query": { "name": "listUsersKeyset", "params": {}, "after": "", "page": 1, "size": 2 }
+    "query": {
+      "name": "listUsersKeyset",
+      "params": {},
+      "after": "",
+      "page": 1,
+      "size": 2
+    }
   },
   "expect": {
     "status": 400,
