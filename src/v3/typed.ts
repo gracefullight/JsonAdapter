@@ -31,26 +31,35 @@ import type {
  *
  * This is the structural minimum the typed client below needs; a generated
  * table satisfies it exactly.
+ *
+ * One query entry of a generated table:
+ */
+export interface JsonAdapterQueryDef {
+  readonly kind: 'read' | 'write';
+  readonly params: object;
+  readonly filters: string;
+  readonly keyset: boolean;
+  readonly row?: object;
+}
+
+/**
+ * Any object whose values are {@link JsonAdapterQueryDef}s — a generated
+ * `JsonAdapterQueries` interface satisfies it structurally, with no index
+ * signature required of the generated file.
  */
 export type JsonAdapterQueryTable = {
-  readonly [name: string]: {
-    readonly kind: 'read' | 'write';
-    readonly params: object;
-    readonly filters: string;
-    readonly keyset: boolean;
-    readonly row?: object;
-  };
+  readonly [name: string]: JsonAdapterQueryDef;
 };
 
 /** The row type a read of query `N` in table `Q` resolves with. */
 export type TypedRow<
-  Q extends JsonAdapterQueryTable,
+  Q extends { readonly [K in keyof Q]: JsonAdapterQueryDef },
   N extends keyof Q,
 > = Q[N]['row'] extends object ? Q[N]['row'] : Record<string, unknown>;
 
 /** The filter object a read of query `N` in table `Q` accepts. */
 export type TypedFilter<
-  Q extends JsonAdapterQueryTable,
+  Q extends { readonly [K in keyof Q]: JsonAdapterQueryDef },
   N extends keyof Q,
 > = Filter & { column: Q[N]['filters'] };
 
@@ -61,7 +70,7 @@ export type TypedFilter<
  * the untyped functions above behave and type exactly as today; this
  * wrapper changes no run-time behaviour (it calls them unchanged).
  */
-export interface TypedJsonAdapter<Q extends JsonAdapterQueryTable> {
+export interface TypedJsonAdapter<Q extends { readonly [K in keyof Q]: JsonAdapterQueryDef }> {
   /**
    * Runs a plain read of a declared read query and resolves with its rows
    * (typed when the manifest declares a `row` shape).
@@ -176,7 +185,7 @@ export interface TypedJsonAdapter<Q extends JsonAdapterQueryTable> {
  * ```
  */
 export function createTypedClient<
-  Q extends JsonAdapterQueryTable,
+  Q extends { readonly [K in keyof Q]: JsonAdapterQueryDef },
 >(): TypedJsonAdapter<Q> {
   const client = {
     query: ((

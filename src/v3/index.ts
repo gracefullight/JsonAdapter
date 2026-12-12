@@ -23,6 +23,7 @@ export {
 } from './query';
 export { configure } from './settings';
 export type {
+  JsonAdapterQueryDef,
   JsonAdapterQueryTable,
   TypedFilter,
   TypedJsonAdapter,
