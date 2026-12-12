@@ -108,7 +108,30 @@ for base, _, names in os.walk(ROOT):
                         "not short-circuit, use nested Ifs"
                     )
 
+# Array parameters (contract B.4): the v3 engine must validate them in
+# JaV3BindParams (bounded by filters.max_in_values, elements collected with
+# JaCollectScalarArray) and expand each :name occurrence in JaV3BuildCommand
+# into one ? per element -- never a single ? for an array value, and never
+# concatenated values.
+v3_text = read_text(v3_path)
+check(v3_path, "array_params", "array parameter declaration read from the query definition")
+check(v3_path, "__array_", "array elements dictionary keyed by __array_<name>")
+check(v3_path, "JaV3ArrayPlaceholders", "per-occurrence placeholder expansion helper")
+for fn in ("JaV3BindParams", "JaV3BuildCommand"):
+    match = re.search(r"(?:Function|Sub) " + fn + r".*?End (?:Function|Sub)", v3_text, re.S)
+    if not match:
+        BAD.append(v3_path + ": " + fn + " not found")
+    elif fn == "JaV3BindParams" and "JaCollectScalarArray" not in match.group(0):
+        BAD.append(v3_path + ": JaV3BindParams must collect array elements with JaCollectScalarArray (scalar check)")
+    elif fn == "JaV3BuildCommand" and "JaV3ArrayPlaceholders(paramBindings" not in match.group(0):
+        BAD.append(v3_path + ": JaV3BuildCommand must expand :name through JaV3ArrayPlaceholders (one ? per element)")
+
+# The config helper exists and the example declares at least one array query.
+config_path = os.path.join(ROOT, "config.example.asp")
+check(config_path, "Function JaV3ArrayParams", "JaV3ArrayParams config helper")
+check(config_path, "getUsersByIdsV3", "example array-parameter query")
+
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element")

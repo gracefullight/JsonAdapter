@@ -144,6 +144,18 @@ return [
                 'sql' => 'SELECT id, name, age FROM users WHERE id = :id',
                 'params' => ['id'],
             ],
+            // array_params: the client sends a JSON array of scalars for
+            // `ids` and the adapter expands :ids into one bound placeholder
+            // per element (e.g. WHERE id IN (:ids)). An empty list, more
+            // than filters.max_in_values elements, a non-scalar element, or
+            // a scalar sent here is refused with 400 bad_request.
+            'getUsersByIds' => [
+                'kind' => 'read',
+                'connection' => 'main',
+                'sql' => 'SELECT id, name, age FROM users WHERE id IN (:ids)',
+                'params' => ['ids'],
+                'array_params' => ['ids'],
+            ],
             // server_params: values come only from the auth hook, never from
             // the client (a client sending one is refused with 400). The
             // hook supplies them on allow (see 'auth' above); a declared
@@ -176,6 +188,14 @@ return [
                 'connection' => 'main',
                 'sql' => 'INSERT INTO users (name, age) VALUES (:name, :age)',
                 'params' => ['name', 'age'],
+            ],
+            // write with an array parameter: statuses are bound per element
+            'deactivateUsers' => [
+                'kind' => 'write',
+                'connection' => 'main',
+                'sql' => "UPDATE users SET status = 'inactive' WHERE id IN (:ids)",
+                'params' => ['ids'],
+                'array_params' => ['ids'],
             ],
         ],
     ],

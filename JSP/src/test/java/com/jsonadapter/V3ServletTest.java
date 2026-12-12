@@ -63,6 +63,15 @@ public class V3ServletTest {
         host.password = "";
 
         host.queries.put("getUser", v3Query("read", "SELECT id, name, age FROM users WHERE id = :id", List.of("id"), List.of()));
+        AdapterConfig.QueryConfig byIds = v3Query("read", "SELECT id, name, age FROM users WHERE id IN (:ids) ORDER BY id", List.of("ids"), List.of());
+        byIds.arrayParams.add("ids");
+        host.queries.put("getUsersByIds", byIds);
+        AdapterConfig.QueryConfig byIdsTwice = v3Query("read", "SELECT id, name, age FROM users WHERE id IN (:ids) OR id IN (:ids) ORDER BY id", List.of("ids"), List.of());
+        byIdsTwice.arrayParams.add("ids");
+        host.queries.put("getUsersByIdsTwice", byIdsTwice);
+        AdapterConfig.QueryConfig deactivate = v3Query("write", "UPDATE users SET age = 0 WHERE id IN (:ids)", List.of("ids"), List.of());
+        deactivate.arrayParams.add("ids");
+        host.queries.put("deactivateUsers", deactivate);
         host.queries.put("listUsers", v3Query("read", "SELECT id, name, age FROM users WHERE {filters} ORDER BY id", List.of(), List.of("id", "name", "age", "created_at")));
         host.queries.put("noFilterUsers", v3Query("read", "SELECT id, name FROM users", List.of(), List.of()));
         host.queries.put("insertUser", v3Query("write", "INSERT INTO users (name, age) VALUES (:name, :age)", List.of("name", "age"), List.of()));
@@ -311,6 +320,62 @@ public class V3ServletTest {
     void arrayParamValueIs400() throws Exception {
         JsonNode body = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":[1]}"), null);
         assertProblem(body, 400, "bad_request");
+    }
+
+    // --- array parameters (contract B.4) ------------------------------------
+
+    @Test
+    void arrayParamWithOneValueRuns() throws Exception {
+        JsonNode body = invoke("GET", "name=getUsersByIds&params=" + paramsJson("{\"ids\":[2]}"), null);
+        assertEquals(1, body.get("data").size());
+        assertEquals("bob", field(body.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void arrayParamWithManyValuesRuns() throws Exception {
+        JsonNode body = invoke("GET", "name=getUsersByIds&params=" + paramsJson("{\"ids\":[1,3]}"), null);
+        assertEquals(2, body.get("data").size());
+        assertEquals("alice", field(body.get("data").get(0), "name").asText());
+        assertEquals("carol", field(body.get("data").get(1), "name").asText());
+    }
+
+    @Test
+    void arrayParamNameUsedTwiceRuns() throws Exception {
+        JsonNode body = invoke("GET", "name=getUsersByIdsTwice&params=" + paramsJson("{\"ids\":[1,3]}"), null);
+        assertEquals(2, body.get("data").size());
+    }
+
+    @Test
+    void emptyArrayParamIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=getUsersByIds&params=" + paramsJson("{\"ids\":[]}"), null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void oversizedArrayParamIs400() throws Exception {
+        // filtersMaxInValues is 3 in this test config.
+        JsonNode body = invoke("GET", "name=getUsersByIds&params=" + paramsJson("{\"ids\":[1,2,3,4]}"), null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void nonScalarArrayElementIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=getUsersByIds&params=" + paramsJson("{\"ids\":[[1]]}"), null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void scalarForAnArrayParamIs400() throws Exception {
+        JsonNode body = invoke("GET", "name=getUsersByIds&params=" + paramsJson("{\"ids\":1}"), null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void writeWithAnArrayParamRuns() throws Exception {
+        JsonNode body = invoke("POST", null, "{\"name\":\"deactivateUsers\",\"params\":{\"ids\":[1,2]}}");
+        assertEquals(2, body.get("affected").asInt());
+        JsonNode after = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
+        assertEquals(0, field(after.get("data").get(0), "age").asInt());
     }
 
     @Test

@@ -148,6 +148,7 @@ A v3 query is a normal entry in `hosts.<name>.queries` that declares `kind`:
 | `connection` | host name whose connection source (`jndiDataSource` pool or `dsn`) is used; defaults to `defaultHost` |
 | `sql` | fixed SQL with `:name` placeholders (`{filters}` marks the filter position in reads) |
 | `params` | allowed client parameter names; every declared name must be sent |
+| `array_params` | optional: the subset of `params` sent as a JSON array of scalars; each `:name` expands into one bound `?` per element (for reads and writes, and when the name appears twice) |
 | `server_params` | optional: server parameter names whose values come only from the auth hook (`JsonAdapterServerParams`), never from the client (sending one is `400`; a declared one the hook did not supply is `403`) |
 | `filters` | allowed filter columns (read queries only) |
 
@@ -200,7 +201,7 @@ POST /upload.php            (multipart/form-data, X-JA-Version: 3)
 - Paging: `page` and `size` must be integers; `page < 1`, a non-integer `page`/`size`, or `size < 1` is `400`; `size` above `paging.maxSize` is clamped, `page` is capped at 10000; a missing `size` uses `paging.defaultSize`; `size` without `page` is ignored.
 - Filters use canonical `op` values: `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `notin`, `between`, `like` (case-sensitive: `EQ` is refused).
 - A write query whose SQL contains a `{filters}` marker is refused with `500 server_error` (a configuration error), and an image over the configured dimensions is refused with `413 too_large`.
-- Named parameters are validated against the query's `params` list and bound by name through `PreparedStatement` (arrays/objects are refused).
+- Named parameters are validated against the query's `params` list and bound by name through `PreparedStatement` (objects are refused; arrays are refused except for a parameter declared in `array_params`, which expands into one bound placeholder per element — an empty list, more than `filters.maxInValues` elements, a non-scalar element, or a scalar sent for an array parameter is `400`).
 - Method/kind mismatches are `405`, unknown names `404`, non-JSON write bodies `415`.
 
 Errors are RFC 9457 problem details with `Content-Type: application/problem+json; charset=utf-8` and a stable `code` (`bad_request`, `unauthenticated`, `forbidden`, `unknown_query`, `wrong_method`, `too_large`, `unsupported_type`, `server_error`). The `detail` field is present only when `debug` is on. Every response carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.

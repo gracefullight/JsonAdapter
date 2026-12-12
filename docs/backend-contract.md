@@ -544,6 +544,7 @@ A v3 query definition MUST declare:
 | `connection` / host binding | the server-side database connection to use |
 | `sql` | fixed SQL text containing only named placeholders such as `:id` |
 | `params` | the allowed client parameter names for this query |
+| `array_params` | optional: the subset of `params` that are array parameters (B.4) — spelled `ArrayParams` in .NET configuration and declared with `JaV3ArrayParams(def, names)` wrapping a `JaV3QueryDef` in Classic ASP; PHP and JSP use `array_params` |
 | `server_params` | optional: the server parameter names for this query — values come only from the auth hook (B.8), never from the client |
 | `filters` | for read queries that accept filters: the allowlisted column names |
 
@@ -606,8 +607,30 @@ Rules:
 - Parameter values MUST be bound by name through the platform's
   parameter-binding API. Values are never concatenated into SQL.
 - Parameter values are scalars (`string`, `number`, `boolean`, `null`). Arrays
-  and objects are refused with `400 bad_request` unless a future contract
-  revision defines them explicitly.
+  and objects are refused with `400 bad_request` — except for array parameters
+  (next bullet).
+- A query MAY declare array parameters: names, drawn from `params`, that the
+  client sends as a JSON array of scalars instead of one scalar (B.3,
+  `array_params`). For an array parameter the adapter MUST expand each
+  `:name` placeholder in the SQL into one bound placeholder per element —
+  for example `WHERE id IN (:ids)` with `ids = [1, 2, 3]` binds three
+  values — never by concatenating element values into the SQL text. The
+  expansion applies for reads and writes, and every occurrence of the name
+  in the SQL expands independently, so the same name used twice in one
+  statement works. Each element is bound through the platform's
+  parameter-binding API in the adapter's binding style (named placeholders
+  in PHP, `@name` placeholders in .NET, positional `?` in Classic ASP).
+- Array parameter refusals, identical in every adapter, are `400
+  bad_request`: an empty array; more elements than the adapter's existing
+  `filters.max_in_values` bound (default 100 — the same bound the `in` /
+  `notin` filters use; no separate setting); a non-scalar element; a scalar
+  sent for an array parameter; an array sent for a scalar parameter.
+  Objects are refused for every parameter, array ones included.
+- An `array_params` name that is not declared in `params` is a configuration
+  error (`500 server_error`). Server parameters stay scalar (B.4 above): an
+  array parameter name MUST NOT also be a server parameter, and a
+  hook-supplied non-scalar server value is refused with `403 forbidden` as
+  before.
 - Adapters MUST NOT rely on object key order for binding semantics; binding is
   by parameter name.
 
@@ -1094,7 +1117,7 @@ Cache-Control: no-store
 2. Route reads to `GET` + query config `kind: read`; route writes to `POST` + query config `kind: write`.
 3. Refuse method/kind mismatches with `405 wrong_method`.
 4. Resolve queries by server-side name only; return `404 unknown_query` for unknown names.
-5. Bind named params by name; refuse missing/unknown params with `400 bad_request`.
+5. Bind named params by name; refuse missing/unknown params with `400 bad_request`. For a declared array parameter, expand each `:name` occurrence into one bound placeholder per element (never concatenated) and refuse an empty/oversized/non-scalar-element array, a scalar for an array parameter, or an array for a scalar parameter with `400 bad_request`.
 6. Validate filters against the query allowlist and operator rules; bind filter values.
 7. Apply paging only when `page` is present; enforce integer `page`/`size` rules (no silent guessing), clamp `size` above max, default missing `size`, report applied `page.size`, and return `page.total`.
 8. Enforce auth hook result mapping (`allow`/`deny`/`unauthenticated`; PHP `true`/`false`/`null`; .NET/Java/ASP equivalent) and return RFC 9457 errors; no hook configured means writes/uploads `403` (logged) and reads run.

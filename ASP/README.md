@@ -80,6 +80,7 @@ cfg.Add "queries", queries3
 | `connection` | name in `cfg("connections")`; or put `connection_string` on the query |
 | `sql` | fixed SQL with `:name` placeholders only |
 | `params` | allowed client parameter names; each must be sent, unknown names are refused |
+| `array_params` | optional: the subset of `params` sent as a JSON array of scalars; each `:name` occurrence expands into one bound `?` per element (for reads and writes, and when the name appears twice); declared by wrapping the definition in `JaV3ArrayParams(def, Array("ids"))` |
 | `server_params` | optional: names whose values come only from the auth hook, never from the client; declared by wrapping the definition in `JaV3ServerParams(def, Array("userId"))` |
 | `filters` | allowed filter columns (reads); the SQL needs one `{filters}` marker after `WHERE` |
 
@@ -190,6 +191,9 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 - [ ] Client-sent server parameter name is refused with `400 bad_request`.
 - [ ] Declared server parameter the hook did not supply (or no hook configured) is refused with `403 forbidden` and the query never runs; an old-style `True` hook still works for queries without server parameters.
 - [ ] Auth hook receives request context (method/is_write/server/headers) as expected.
+- [ ] Array parameter bound per element (`JaV3ArrayParams`): an `IN (:ids)` read with 1 value and with N values returns the matching rows; the same name used twice in one statement works.
+- [ ] Array parameter refusals are `400 bad_request`: empty array, more elements than `filters.max_in_values`, a non-scalar element, a scalar sent for an array parameter, and an array sent for a scalar parameter.
+- [ ] Write with an array parameter (`deactivateUsersV3`-style `UPDATE ... WHERE id IN (:ids)`) affects the listed rows only.
 - [ ] GET cannot run a write type / write-marked query.
 - [ ] POST/PUT/DELETE cannot run a read query.
 - [ ] Unsupported method is refused (HTTP 405, JSON error body).

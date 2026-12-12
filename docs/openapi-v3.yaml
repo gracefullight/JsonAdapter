@@ -23,6 +23,14 @@ info:
       query kind and connection from server-side configuration.
     - Writes: POST application/json body {name, params}. No client filters.
     - Named params are bound by name; unknown/missing declared params are 400.
+    - A query may declare array params (array_params / ArrayParams /
+      JaV3ArrayParams per adapter): the client sends a JSON array of scalars
+      and the adapter expands each :name placeholder into one bound
+      placeholder per element (e.g. WHERE id IN (:ids)), for reads and
+      writes, every occurrence independently. An empty array, more elements
+      than filters.max_in_values (default 100), a non-scalar element, a
+      scalar for an array param, or an array for a scalar param is all 400
+      bad_request. Server params stay scalar.
     - Server params (server_params in a query definition; ServerParams /
       server_params / JaV3ServerParams per adapter) come only from the
       auth hook on allow, never from the client: a client sending one is 400
@@ -107,10 +115,10 @@ paths:
         - name: params
           in: query
           required: false
-          description: URL-encoded JSON object of named client parameter values (keys match the query's declared client params; server params are never sent by the client — sending one is 400 bad_request).
+          description: URL-encoded JSON object of named client parameter values (keys match the query's declared client params; server params are never sent by the client — sending one is 400 bad_request). A declared array param (array_params) takes a JSON array of scalars and expands into one bound placeholder per element; a scalar for an array param, an array for a scalar param, an empty/oversized/non-scalar-element array is 400 bad_request.
           schema:
             type: string
-          example: '{"id":7}'
+          example: '{"ids":[1,2]}'
         - name: filter
           in: query
           required: false
@@ -499,13 +507,20 @@ components:
           description: Write query name from the server allowlist.
         params:
           type: object
-          description: Named client parameter values bound to :name placeholders. Server params declared by the query come only from the auth hook and must not be sent here.
+          description: Named client parameter values bound to :name placeholders. Server params declared by the query come only from the auth hook and must not be sent here. A declared array param (array_params) takes an array of scalars and expands into one bound placeholder per element.
           additionalProperties:
             oneOf:
               - type: string
               - type: number
               - type: boolean
               - type: "null"
+              - type: array
+                items:
+                  oneOf:
+                    - type: string
+                    - type: number
+                    - type: boolean
+                    - type: "null"
 
     V3WriteSuccess:
       description: v3 write success.

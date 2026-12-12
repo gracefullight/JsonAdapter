@@ -4,6 +4,22 @@
 
 ### Added
 
+* Array query parameters for `IN` lists in protocol v3, in every adapter
+  (PHP, .NET, JSP and Classic ASP): a v3 query definition may declare
+  `array_params` (`ArrayParams` in .NET configuration, `JaV3ArrayParams`
+  wrapping in Classic ASP) naming the client parameters that take a JSON
+  array of scalars. The adapter expands each `:name` occurrence into one
+  bound placeholder per element (never concatenated) — for reads and
+  writes, and when the same name appears twice in one statement — so
+  `WHERE id IN (:ids)` works with `{ "ids": [1, 2, 3] }`. An empty array,
+  more elements than the existing `filters.max_in_values` bound (default
+  100), a non-scalar element, a scalar sent for an array parameter, or an
+  array sent for a scalar parameter is refused with `400 bad_request` in
+  every adapter; server-supplied parameters stay scalar. Existing v3
+  requests and configurations keep working unchanged. The client types
+  (`QueryParams` values) accept arrays of scalars (`QueryParamValue`, now
+  exported). v2 is untouched. The contract is in
+  `docs/backend-contract.md` Part B.3/B.4 and `docs/openapi-v3.yaml`.
 * Server-supplied query parameters in protocol v3, in every adapter (PHP,
   .NET, JSP and Classic ASP): a v3 query definition may declare
   `server_params` (`ServerParams` in .NET configuration, `JaV3ServerParams`

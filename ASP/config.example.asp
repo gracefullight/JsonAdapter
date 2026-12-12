@@ -116,6 +116,10 @@ Function JaConfig()
     ' JaAuthAllowWithParams; a client sending one is refused 400 and a declared
     ' one the hook did not supply is refused 403) are declared by wrapping the
     ' definition in JaV3ServerParams(def, Array("userId")) - see getOwnUserV3.
+    ' Array parameters (names from params sent as a JSON array of scalars;
+    ' each :name occurrence expands into one bound ? per element) are declared
+    ' by wrapping the definition in JaV3ArrayParams(def, Array("ids")) - see
+    ' getUsersByIdsV3.
     Set queries3 = Server.CreateObject("Scripting.Dictionary")
 
     ' Read query without filters: GET ?name=getUserV3&params={"id":7}
@@ -123,6 +127,19 @@ Function JaConfig()
         "read", "main", _
         "SELECT id, name, age FROM users WHERE id = :id", _
         Array("id"), Empty)
+
+    ' Read query with an array parameter: the client sends
+    ' params={"ids":[1,2]} and :ids expands into one bound ? per element.
+    queries3.Add "getUsersByIdsV3", JaV3ArrayParams(JaV3QueryDef( _
+        "read", "main", _
+        "SELECT id, name, age FROM users WHERE id IN (:ids)", _
+        Array("ids"), Empty), Array("ids"))
+
+    ' Write query with an array parameter: params={"ids":[1,2]}.
+    queries3.Add "deactivateUsersV3", JaV3ArrayParams(JaV3QueryDef( _
+        "write", "main", _
+        "UPDATE users SET age = 0 WHERE id IN (:ids)", _
+        Array("ids"), Empty), Array("ids"))
 
     ' Read query with filters and paging:
     ' GET ?name=listUsersV3&params={"status":"active"}&filter=[{"column":"age","op":"gte","value":18}]&page=1&size=20
@@ -211,8 +228,27 @@ Function JaV3QueryDef(kind, connection, sql, params, filterColumns)
     q.Add "sql", sql
     q.Add "params", params
     q.Add "filters", filterColumns
+    q.Add "array_params", Empty
     q.Add "server_params", Empty
     Set JaV3QueryDef = q
+End Function
+
+' Declares the array parameters of a v3 query (contract B.4): names from the
+' query's params that the client sends as a JSON array of scalars. Each :name
+' occurrence in the SQL expands into one bound ? per element, for reads and
+' writes and when the name appears twice. Chains onto a JaV3QueryDef result
+' and returns it, so existing five-argument JaV3QueryDef calls keep working
+' unchanged:
+'   queries.Add "getUsersByIdsV3", JaV3ArrayParams(JaV3QueryDef(...), Array("ids"))
+' An empty list, more than filters.max_in_values elements, a non-scalar
+' element, a scalar sent here, or an array sent for a scalar parameter is
+' refused with 400 bad_request; server parameters stay scalar.
+Function JaV3ArrayParams(queryDef, arrayParams)
+    If JaIsDict(queryDef) Then
+        If queryDef.Exists("array_params") Then queryDef.Remove "array_params"
+        queryDef.Add "array_params", arrayParams
+    End If
+    Set JaV3ArrayParams = queryDef
 End Function
 
 ' Declares the server parameters of a v3 query (contract B.4): names whose

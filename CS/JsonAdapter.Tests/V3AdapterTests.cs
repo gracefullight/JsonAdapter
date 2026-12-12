@@ -115,6 +115,93 @@ public sealed class V3AdapterTests
     }
 
     [Fact]
+    public async Task ArrayParameterWithOneValueRuns()
+    {
+        using var harness = new AdapterHarness();
+        var (status, body) = await V3Http.GetAsync(harness.Client, ("name", "v3GetUsersByIds"), ("params", """{"ids":[2]}"""));
+
+        Assert.Equal(200, status);
+        var data = (JsonArray)body["data"]!;
+        Assert.Single(data);
+        Assert.Equal("bob", (string?)((JsonObject)data[0]!)["name"]);
+    }
+
+    [Fact]
+    public async Task ArrayParameterWithManyValuesRuns()
+    {
+        using var harness = new AdapterHarness();
+        var (status, body) = await V3Http.GetAsync(harness.Client, ("name", "v3GetUsersByIds"), ("params", """{"ids":[1,3]}"""));
+
+        Assert.Equal(200, status);
+        var names = ((JsonArray)body["data"]!).Select(row => (string?)((JsonObject)row!)["name"]).ToArray();
+        Assert.Equal(new[] { "alice", "carol" }, names);
+    }
+
+    [Fact]
+    public async Task ArrayParameterNameUsedTwiceRuns()
+    {
+        using var harness = new AdapterHarness();
+        var (status, body) = await V3Http.GetAsync(harness.Client, ("name", "v3GetUsersByIdsTwice"), ("params", """{"ids":[1,3]}"""));
+
+        Assert.Equal(200, status);
+        var names = ((JsonArray)body["data"]!).Select(row => (string?)((JsonObject)row!)["name"]).ToArray();
+        Assert.Equal(new[] { "alice", "carol" }, names);
+    }
+
+    [Fact]
+    public async Task EmptyArrayParameterIsA400Problem()
+    {
+        using var harness = new AdapterHarness();
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
+            "/json_adapter?" + TestHttp.Query(("name", "v3GetUsersByIds"), ("params", """{"ids":[]}""")));
+        await V3Http.AssertProblemAsync(response, 400, "bad_request");
+    }
+
+    [Fact]
+    public async Task OversizedArrayParameterIsA400Problem()
+    {
+        // The test factory caps Filters.MaxInValues at 3.
+        using var harness = new AdapterHarness();
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
+            "/json_adapter?" + TestHttp.Query(("name", "v3GetUsersByIds"), ("params", """{"ids":[1,2,3,4]}""")));
+        await V3Http.AssertProblemAsync(response, 400, "bad_request");
+    }
+
+    [Fact]
+    public async Task NonScalarArrayElementIsA400Problem()
+    {
+        using var harness = new AdapterHarness();
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
+            "/json_adapter?" + TestHttp.Query(("name", "v3GetUsersByIds"), ("params", """{"ids":[[1]]}""")));
+        await V3Http.AssertProblemAsync(response, 400, "bad_request");
+    }
+
+    [Fact]
+    public async Task ScalarForAnArrayParameterIsA400Problem()
+    {
+        using var harness = new AdapterHarness();
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
+            "/json_adapter?" + TestHttp.Query(("name", "v3GetUsersByIds"), ("params", """{"ids":1}""")));
+        await V3Http.AssertProblemAsync(response, 400, "bad_request");
+    }
+
+    [Fact]
+    public async Task WriteWithAnArrayParameterRuns()
+    {
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
+        var (status, body) = await V3Http.PostAsync(harness.Client, new JsonObject
+        {
+            ["name"] = "v3DeactivateUsers",
+            ["params"] = new JsonObject { ["ids"] = new JsonArray(1, 2) },
+        });
+
+        Assert.Equal(200, status);
+        Assert.Equal(2, (int?)body["affected"]);
+        var (_, read) = await V3Http.GetAsync(harness.Client, ("name", "v3GetUser"), ("params", """{"id":1}"""));
+        Assert.Equal(0, (int?)((JsonObject)((JsonArray)read["data"]!)[0]!)["age"]);
+    }
+
+    [Fact]
     public async Task MalformedParamsJsonIsA400Problem()
     {
         using var harness = new AdapterHarness();

@@ -138,7 +138,12 @@ The v3 wire format is specified in
   marker SqlClient, MySqlConnector, Microsoft.Data.Sqlite and Npgsql all
   accept (a `::` cast is left untouched). Values are bound by name, never
   concatenated; a request value outside `Params`, or a declared name the
-  request omits, is `400`. `ServerParams` (optional) lists names whose values
+  request omits, is `400`. The subset listed in `ArrayParams` (optional)
+  instead takes a JSON array of scalars: each `:name` expands into one bound
+  `@name` placeholder per element — for reads and writes and when the name
+  appears twice — and an empty list, more than `Filters.MaxInValues`
+  elements, a non-scalar element, a scalar sent there, or an array sent for
+  a scalar parameter is `400`. `ServerParams` (optional) lists names whose values
   come only from the auth hook on allow — never from the client (sending one
   is `400`; a declared one the hook did not supply is `403 forbidden`).
 - A write query must not contain a `{filters}` marker: writes take no client

@@ -14,8 +14,9 @@ require_once __DIR__ . '/database.php';
  * Configuration (see config.example.php): every v3 query is declared under
  * `v3.queries.<name>` with `kind` (read|write), `connection` (a key under
  * `hosts`), `sql` (named placeholders; the optional `{filters}` marker for
- * reads), `params` (allowed parameter names) and `filters` (allowed filter
- * columns).
+ * reads), `params` (allowed parameter names), `array_params` (the subset of
+ * `params` sent as a JSON array of scalars and expanded per element) and
+ * `filters` (allowed filter columns).
  */
 
 /** Canonical filter operators, mapped to fixed SQL fragments. */
@@ -119,8 +120,8 @@ function ja_v3_read(array $config, array $query): array
     $filters = ja_v3_parse_filters($query['filter'] ?? null);
     $paging = ja_v3_paging($config, $query);
 
-    $bindings = ja_v3_bind_params($queryDef, $params, $serverParams);
-    [$sql, $filterBindings] = ja_v3_build_filters($queryDef, $filters);
+    [$sql, $bindings] = ja_v3_bind_params($config, $queryDef, $params, $serverParams);
+    [$sql, $filterBindings] = ja_v3_build_filters($queryDef, $sql, $filters);
     $bindings = array_merge($bindings, $filterBindings);
 
     $pdo = ja_open_database($host);
@@ -168,9 +169,9 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType): arr
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'params must be a JSON object');
     }
 
-    $bindings = ja_v3_bind_params($queryDef, $params, $serverParams);
+    [$sql, $bindings] = ja_v3_bind_params($config, $queryDef, $params, $serverParams);
     $pdo = ja_open_database($host);
-    $statement = $pdo->prepare($queryDef['sql']);
+    $statement = $pdo->prepare($sql);
     ja_v3_execute($statement, $bindings);
 
     $data = ['affected' => $statement->rowCount()];
@@ -220,27 +221,41 @@ function ja_v3_parse_filters(mixed $raw): array
 }
 
 /**
- * Validates params against the query's declared names and returns the named
- * bindings. Client parameters come from the request; server parameters come
- * only from the auth hook's supplied values. A client-sent server parameter
- * name is refused with 400; a declared server parameter the hook did not
- * supply (or supplied as a non-scalar) is refused with 403 and the query
- * never runs. Missing and unknown client names are refused; values must be
- * scalars.
+ * Validates params against the query's declared names and returns the
+ * expanded SQL plus the named bindings. Client parameters come from the
+ * request; server parameters come only from the auth hook's supplied values.
+ * A client-sent server parameter name is refused with 400; a declared server
+ * parameter the hook did not supply (or supplied as a non-scalar) is refused
+ * with 403 and the query never runs. Missing and unknown client names are
+ * refused.
+ *
+ * A parameter declared in `array_params` must arrive as a JSON array of
+ * scalars; every `:name` occurrence in the SQL expands into one uniquely
+ * named bound placeholder per element (never concatenated), so the same name
+ * used twice works. The element bound is the existing
+ * `filters.max_in_values` (default 100). A scalar client parameter refuses an
+ * array value, as before.
  *
  * @param array<string, mixed> $serverParams hook-supplied server values
- * @return array<string, scalar|null>
+ * @return array{0: string, 1: array<string, scalar|null>}
  */
-function ja_v3_bind_params(array $queryDef, array $params, array $serverParams = []): array
+function ja_v3_bind_params(array $config, array $queryDef, array $params, array $serverParams = []): array
 {
     $declared = is_array($queryDef['params'] ?? null) ? $queryDef['params'] : [];
     $declared = array_values(array_filter($declared, 'is_string'));
     $serverDeclared = is_array($queryDef['server_params'] ?? null) ? $queryDef['server_params'] : [];
     $serverDeclared = array_values(array_filter($serverDeclared, 'is_string'));
+    $arrayDeclared = is_array($queryDef['array_params'] ?? null) ? $queryDef['array_params'] : [];
+    $arrayDeclared = array_values(array_filter($arrayDeclared, 'is_string'));
 
     foreach ($serverDeclared as $parameter) {
         if (in_array($parameter, $declared, true)) {
             throw new JaV3Problem('Server error', 500, 'server_error', "server parameter $parameter is also declared as a client parameter");
+        }
+    }
+    foreach ($arrayDeclared as $parameter) {
+        if (!in_array($parameter, $declared, true) || in_array($parameter, $serverDeclared, true)) {
+            throw new JaV3Problem('Server error', 500, 'server_error', "array parameter $parameter is not a declared client parameter");
         }
     }
 
@@ -258,12 +273,29 @@ function ja_v3_bind_params(array $queryDef, array $params, array $serverParams =
         }
     }
 
+    $maxInValues = max(1, (int) ($config['filters']['max_in_values'] ?? 100));
     $bindings = [];
+    $arrayValues = [];
     foreach ($declared as $parameter) {
         if (!array_key_exists($parameter, $params)) {
             throw new JaV3Problem('Bad request', 400, 'bad_request', "missing declared parameter: $parameter");
         }
-        $bindings[$parameter] = ja_v3_scalar($params[$parameter], "parameter $parameter");
+        $value = $params[$parameter];
+        if (in_array($parameter, $arrayDeclared, true)) {
+            if (!is_array($value) || !array_is_list($value)) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', "parameter $parameter must be an array");
+            }
+            if ($value === [] || count($value) > $maxInValues) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', "parameter $parameter must hold 1 to $maxInValues values");
+            }
+            $elements = [];
+            foreach ($value as $item) {
+                $elements[] = ja_v3_scalar($item, "parameter $parameter element");
+            }
+            $arrayValues[$parameter] = $elements;
+            continue;
+        }
+        $bindings[$parameter] = ja_v3_scalar($value, "parameter $parameter");
     }
 
     foreach ($params as $key => $value) {
@@ -286,7 +318,31 @@ function ja_v3_bind_params(array $queryDef, array $params, array $serverParams =
         $bindings[$parameter] = $value;
     }
 
-    return $bindings;
+    // Expand each array placeholder occurrence into one unique named
+    // placeholder per element. Generated names cannot collide with declared
+    // names because PDO refuses repeated named placeholders in a statement,
+    // and ja_f/ja_limit/ja_offset are reserved by construction here.
+    $occurrence = 0;
+    $expanded = preg_replace_callback(
+        '/:([A-Za-z_][A-Za-z0-9_]*)/',
+        static function (array $match) use ($arrayValues, &$bindings, &$occurrence): string {
+            $name = $match[1];
+            if (!isset($arrayValues[$name])) {
+                return $match[0];
+            }
+            $occurrence++;
+            $generated = [];
+            foreach ($arrayValues[$name] as $position => $element) {
+                $key = "ja_a{$occurrence}_{$position}";
+                $bindings[$key] = $element;
+                $generated[] = ':' . $key;
+            }
+            return implode(', ', $generated);
+        },
+        (string) $queryDef['sql'],
+    );
+
+    return [$expanded ?? (string) $queryDef['sql'], $bindings];
 }
 
 function ja_v3_scalar(mixed $value, string $what): mixed
@@ -304,9 +360,8 @@ function ja_v3_scalar(mixed $value, string $what): mixed
  *
  * @return array{0: string, 1: array<string, mixed>}
  */
-function ja_v3_build_filters(array $queryDef, array $filters): array
+function ja_v3_build_filters(array $queryDef, string $sql, array $filters): array
 {
-    $sql = $queryDef['sql'];
     $allowed = is_array($queryDef['filters'] ?? null) ? $queryDef['filters'] : [];
     $markerCount = substr_count($sql, '{filters}');
     if ($markerCount > 1) {
