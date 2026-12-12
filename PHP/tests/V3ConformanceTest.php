@@ -202,6 +202,7 @@ final class V3ConformanceTest extends TestCase
             }
             if (!empty($query['keyset'])) {
                 $def['keyset'] = $query['keyset'];
+            }
             if (isset($query['timeout'])) {
                 $def['timeout'] = $query['timeout'];
             }

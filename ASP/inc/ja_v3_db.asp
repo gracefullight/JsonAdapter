@@ -3169,6 +3169,8 @@ Function JaV3KeysetColumnsOrError(queryDef)
     Next
     res.Add "columns", declared
     Set JaV3KeysetColumnsOrError = res
+End Function
+
 ' True when an ADO execution failure reports a command stopped by its
 ' CommandTimeout (contract B.3.1) — and only these signals, nothing more:
 ' ADO error -2 (SQL Server timeout expired, what CommandTimeout surfaces

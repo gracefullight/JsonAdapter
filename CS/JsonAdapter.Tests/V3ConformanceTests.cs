@@ -415,6 +415,7 @@ public sealed class V3ConformanceTests
                     config[$"{prefix}:Keyset:{i}:Column"] = (string?)entry["column"];
                     config[$"{prefix}:Keyset:{i}:Order"] = (string?)entry["order"];
                 }
+            }
             if (q["timeout"] is not null)
             {
                 config[$"{prefix}:Timeout"] = q["timeout"]!.ToString();

@@ -175,7 +175,6 @@ export async function query<T = Record<string, unknown>>(
   if (paged) {
     return { data: body.data, page: body.page as Paged<T>['page'], requestId };
   }
-  }
   return withRequestId(body.data, requestId);
 }
 
