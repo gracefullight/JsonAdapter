@@ -70,6 +70,11 @@ public class V3ConformanceTest {
             for (Path file : stream.filter(p -> p.getFileName().toString().endsWith(".json")).sorted().toList()) {
                 JsonNode kase = MAPPER.readTree(Files.readString(file));
                 String name = file.getFileName().toString();
+                // Hold the sweep-gate lock across the reset and the whole
+                // case: the gate is a production static, and another
+                // gate-touching test resetting or stamping it mid-case
+                // would suppress this case's sweep (see UploadSweepGateLock).
+                synchronized (UploadSweepGateLock.LOCK) {
                 resetSweepGate();
                 reseed(fixture);
                 // Uploads land in a per-case scratch directory, removed when
@@ -119,6 +124,7 @@ public class V3ConformanceTest {
                     }
                 } finally {
                     deleteTree(scratch);
+                }
                 }
             }
         }
@@ -404,7 +410,10 @@ public class V3ConformanceTest {
     /**
      * Resets the upload sweep's once-per-interval gate (a static in
      * production) by reflection, so each case's sweep can run in this test
-     * process without a production test seam (contract B.9.3).
+     * process without a production test seam (contract B.9.3). Callers hold
+     * {@link UploadSweepGateLock#LOCK} across the reset and the case's
+     * requests, so no other gate-touching test can reset or stamp the gate
+     * mid-case if the suite ever runs in parallel.
      */
     private static void resetSweepGate() throws Exception {
         java.lang.reflect.Field field = UploadHandler.class.getDeclaredField("lastSweepMillis");

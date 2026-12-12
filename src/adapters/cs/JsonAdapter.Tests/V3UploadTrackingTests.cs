@@ -14,6 +14,7 @@ namespace JsonAdapter.Tests;
 /// conformance/cases/89-97.json; these tests pin the .NET-specific edges (a
 /// failed recording deletes the file, path resolution).
 /// </summary>
+[Collection(UploadSweepCollection.Name)]
 public sealed class V3UploadTrackingTests
 {
     private static Dictionary<string, string?> TrackingConfig() => new()
