@@ -232,7 +232,7 @@ public final class UploadHandler {
             List<String> paths = new ArrayList<>();
             try (Connection conn = ConnectionSources.open(host);
                  PreparedStatement stmt = conn.prepareStatement(
-                         "SELECT path FROM " + table + " WHERE claimed = 0 AND created_at < ? ORDER BY created_at ASC LIMIT 100")) {
+                         "SELECT path FROM " + table + " WHERE claimed = FALSE AND created_at < ? ORDER BY created_at ASC LIMIT 100")) {
                 stmt.setTimestamp(1, new Timestamp(cutoff));
                 try (ResultSet rs = stmt.executeQuery()) {
                     while (rs.next()) {
@@ -254,7 +254,7 @@ public final class UploadHandler {
                 }
                 try (Connection conn = ConnectionSources.open(host);
                      PreparedStatement stmt = conn.prepareStatement(
-                             "DELETE FROM " + table + " WHERE path = ? AND claimed = 0")) {
+                             "DELETE FROM " + table + " WHERE path = ? AND claimed = FALSE")) {
                     stmt.setString(1, trackedPath);
                     stmt.executeUpdate();
                 }

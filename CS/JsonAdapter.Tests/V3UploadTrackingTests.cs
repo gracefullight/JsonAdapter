@@ -1,4 +1,3 @@
-using System.Data.Common;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -13,8 +12,7 @@ namespace JsonAdapter.Tests;
 /// claim inside the write transaction, the unclaimed sweep and the
 /// configuration check rules. The shared cases live in
 /// conformance/cases/89-97.json; these tests pin the .NET-specific edges (a
-/// failed recording deletes the file, the sweep's static gate keeps it
-/// once-per-interval, path resolution).
+/// failed recording deletes the file, path resolution).
 /// </summary>
 public sealed class V3UploadTrackingTests
 {
@@ -59,10 +57,9 @@ public sealed class V3UploadTrackingTests
     public async Task TrackedUploadInsertsRowAndAnswersPath()
     {
         using var harness = new UploadHarness(extraConfig: TrackingConfig());
-        using var response = await harness.UploadV3Async("note.txt", Encoding.UTF8.GetBytes("hello"), ("folder", "doc"), ("type", "document"));
+        var (status, body) = await harness.UploadV3Async("note.txt", Encoding.UTF8.GetBytes("hello"), ("folder", "doc"), ("type", "document"));
 
-        Assert.Equal(201, (int)response.StatusCode);
-        var body = Assert.IsType<JsonObject>(JsonNode.Parse(await response.Content.ReadAsStringAsync()));
+        Assert.Equal(201, status);
         var name = body["file"]!.GetValue<string>();
         Assert.Equal("doc/" + name, body["path"]!.GetValue<string>());
         Assert.True(File.Exists(Path.Combine(harness.UploadDir, name)));
@@ -73,10 +70,9 @@ public sealed class V3UploadTrackingTests
     public async Task UntrackedUploadHasNoPathField()
     {
         using var harness = new UploadHarness();
-        using var response = await harness.UploadV3Async("note.txt", Encoding.UTF8.GetBytes("hello"), ("folder", "doc"), ("type", "document"));
+        var (status, body) = await harness.UploadV3Async("note.txt", Encoding.UTF8.GetBytes("hello"), ("folder", "doc"), ("type", "document"));
 
-        Assert.Equal(201, (int)response.StatusCode);
-        var body = Assert.IsType<JsonObject>(JsonNode.Parse(await response.Content.ReadAsStringAsync()));
+        Assert.Equal(201, status);
         Assert.False(body.ContainsKey("path"));
     }
 
@@ -93,8 +89,9 @@ public sealed class V3UploadTrackingTests
             command.ExecuteNonQuery();
         }
 
-        using var response = await harness.UploadV3Async("note.txt", Encoding.UTF8.GetBytes("hello"), ("folder", "doc"), ("type", "document"));
-        await V3Http.AssertProblemAsync(response, 500, "server_error");
+        var (status, body) = await harness.UploadV3Async("note.txt", Encoding.UTF8.GetBytes("hello"), ("folder", "doc"), ("type", "document"));
+        Assert.Equal(500, status);
+        Assert.Equal("server_error", (string?)body["code"]);
         Assert.Empty(Directory.GetFiles(harness.UploadDir));
     }
 
@@ -103,7 +100,6 @@ public sealed class V3UploadTrackingTests
     {
         using var harness = new UploadHarness(extraConfig: TrackingConfig());
         SeedUploadRow(harness.Factory.DbFile, "doc/seeded.txt");
-        using var client = harness.Client;
         var body = new JsonObject
         {
             ["name"] = "v3InsertUser",
@@ -111,7 +107,7 @@ public sealed class V3UploadTrackingTests
             ["uploads"] = new JsonArray("doc/seeded.txt"),
         };
 
-        var (status, _) = await V3Http.PostAsync(client, body);
+        var (status, _) = await V3Http.PostAsync(harness.Client, body);
         Assert.Equal(200, status);
         Assert.Equal(1, QueryScalar(harness.Factory.DbFile, "SELECT claimed FROM ja_uploads WHERE path = 'doc/seeded.txt'"));
     }
@@ -120,29 +116,29 @@ public sealed class V3UploadTrackingTests
     public async Task UnknownUploadPathRollsBackTheWrite()
     {
         using var harness = new UploadHarness(extraConfig: TrackingConfig());
-        using var client = harness.Client;
+        SeedUploadRow(harness.Factory.DbFile, "doc/real.txt");
         var body = new JsonObject
         {
             ["name"] = "v3InsertUser",
             ["params"] = new JsonObject { ["name"] = "eve", ["age"] = 22 },
-            ["uploads"] = new JsonArray("doc/ghost.txt"),
+            ["uploads"] = new JsonArray("doc/real.txt", "doc/ghost.txt"),
         };
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "/json_adapter")
         {
             Content = System.Net.Http.Json.JsonContent.Create(body),
         };
-        using var response = await client.SendAsync(request);
+        using var response = await harness.Client.SendAsync(request);
         var problem = await V3Http.AssertProblemAsync(response, 409, "upload_unclaimed");
         Assert.Equal("Upload not claimable", (string?)problem["title"]);
         Assert.Equal(4, QueryScalar(harness.Factory.DbFile, "SELECT COUNT(*) FROM users"));
+        Assert.Equal(0, QueryScalar(harness.Factory.DbFile, "SELECT claimed FROM ja_uploads WHERE path = 'doc/real.txt'"));
     }
 
     [Fact]
     public async Task UploadsWithoutTrackingIs400()
     {
         using var harness = new UploadHarness();
-        using var client = harness.Client;
         var body = new JsonObject
         {
             ["name"] = "v3InsertUser",
@@ -154,7 +150,7 @@ public sealed class V3UploadTrackingTests
         {
             Content = System.Net.Http.Json.JsonContent.Create(body),
         };
-        using var response = await client.SendAsync(request);
+        using var response = await harness.Client.SendAsync(request);
         await V3Http.AssertProblemAsync(response, 400, "bad_request");
     }
 
@@ -170,9 +166,9 @@ public sealed class V3UploadTrackingTests
             File.WriteAllText(Path.Combine(harness.UploadDir, name), "x");
         }
 
-        using var response = await harness.UploadV3Async("trigger.txt", Encoding.UTF8.GetBytes("hello"), ("folder", "doc"), ("type", "document"));
+        var (status, _) = await harness.UploadV3Async("trigger.txt", Encoding.UTF8.GetBytes("hello"), ("folder", "doc"), ("type", "document"));
 
-        Assert.Equal(201, (int)response.StatusCode);
+        Assert.Equal(201, status);
         Assert.False(File.Exists(Path.Combine(harness.UploadDir, "old-unclaimed.txt")));
         Assert.True(File.Exists(Path.Combine(harness.UploadDir, "old-claimed.txt")));
         Assert.True(File.Exists(Path.Combine(harness.UploadDir, "fresh.txt")));
@@ -187,10 +183,12 @@ public sealed class V3UploadTrackingTests
         SeedUploadRow(harness.Factory.DbFile, "../outside.txt", 0, "2020-01-01 00:00:00");
         SeedUploadRow(harness.Factory.DbFile, "doc/../escape.txt", 0, "2020-01-01 00:00:00");
 
-        using var response = await harness.UploadV3Async("trigger.txt", Encoding.UTF8.GetBytes("hello"), ("folder", "doc"), ("type", "document"));
+        var (status, _) = await harness.UploadV3Async("trigger.txt", Encoding.UTF8.GetBytes("hello"), ("folder", "doc"), ("type", "document"));
 
-        Assert.Equal(201, (int)response.StatusCode);
-        Assert.Equal(2, QueryScalar(harness.Factory.DbFile, "SELECT COUNT(*) FROM ja_uploads WHERE claimed = 0"));
+        Assert.Equal(201, status);
+        // Both seeded rows stay skipped; the trigger upload's own fresh row
+        // is the third unclaimed row.
+        Assert.Equal(3, QueryScalar(harness.Factory.DbFile, "SELECT COUNT(*) FROM ja_uploads WHERE claimed = 0"));
     }
 
     [Fact]

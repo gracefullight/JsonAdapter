@@ -70,7 +70,7 @@ public sealed class V3ConformanceTests
         // by "<folder>|<extension>", so a later exact expectation can name
         // the file an earlier upload stored (contract B.9).
         var generatedPaths = new Dictionary<string, string>(StringComparer.Ordinal);
-        string SubstituteGenerated(JsonNode? node)
+        JsonNode? SubstituteGenerated(JsonNode? node)
         {
             if (node is JsonObject obj)
             {
@@ -98,7 +98,7 @@ public sealed class V3ConformanceTests
                     return JsonValue.Create(captured);
                 }
             }
-            return node!;
+            return node;
         }
 
         var uploadScratch = Path.Combine(Path.GetTempPath(), "ja_conf_uploads_" + Guid.NewGuid().ToString("N"));
@@ -118,13 +118,16 @@ public sealed class V3ConformanceTests
             using var httpRequest = BuildRequest(request);
             using var response = await client.SendAsync(httpRequest);
             var body = JsonNode.Parse(await response.Content.ReadAsStringAsync());
-            if (body is JsonObject bodyObject
-                && (string?)bodyObject["path"] is { Length: > 0 } generatedPath
-                && (string?)bodyObject["folder"] is { Length: > 0 } folderName
-                && (string?)bodyObject["file"] is { Length: > 0 } fileName)
+            if (body is JsonObject bodyObject)
             {
-                var extension = Path.GetExtension(fileName).TrimStart('.');
-                generatedPaths[folderName.ToLowerInvariant() + "|" + extension.ToLowerInvariant()] = generatedPath;
+                var generatedPath = (string?)bodyObject["path"];
+                var folderName = (string?)bodyObject["folder"];
+                var storedFile = (string?)bodyObject["file"];
+                if (!string.IsNullOrEmpty(generatedPath) && !string.IsNullOrEmpty(folderName) && !string.IsNullOrEmpty(storedFile))
+                {
+                    var extension = Path.GetExtension(storedFile).TrimStart('.');
+                    generatedPaths[folderName.ToLowerInvariant() + "|" + extension.ToLowerInvariant()] = generatedPath;
+                }
             }
             if ((int)response.StatusCode != (int?)expect["status"])
             {

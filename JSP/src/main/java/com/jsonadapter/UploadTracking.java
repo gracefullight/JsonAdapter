@@ -94,7 +94,7 @@ final class UploadTracking {
      */
     static void claimUploads(Connection conn, String table, List<String> paths) throws SQLException {
         StringBuilder sql = new StringBuilder("UPDATE " + table
-                + " SET claimed = 1 WHERE claimed = 0 AND path IN (");
+                + " SET claimed = TRUE WHERE claimed = FALSE AND path IN (");
         for (int i = 0; i < paths.size(); i++) {
             if (i > 0) {
                 sql.append(", ");

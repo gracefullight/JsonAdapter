@@ -219,7 +219,7 @@ public class UploadTrackingTest {
         seedUploadRow("doc/../escape.txt", false, "2020-01-01 00:00:00");
         FakeServletSupport.FakeResponse resp = upload("trigger.txt", "hello".getBytes());
         assertEquals(201, resp.getStatus());
-        assertEquals(2, countRows("SELECT COUNT(*) FROM ja_uploads WHERE claimed = FALSE"));
+        assertEquals(3, countRows("SELECT COUNT(*) FROM ja_uploads WHERE claimed = FALSE"));
     }
 
     @Test

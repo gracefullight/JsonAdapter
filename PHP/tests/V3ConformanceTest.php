@@ -73,6 +73,7 @@ final class V3ConformanceTest extends TestCase
     #[DataProvider('caseProvider')]
     public function testConformanceCase(string $file): void
     {
+        $this->generatedPaths = [];
         $this->reseed();
         $case = json_decode((string) file_get_contents($file), true, 512, JSON_THROW_ON_ERROR);
         $this->seedCaseUploads($case);
