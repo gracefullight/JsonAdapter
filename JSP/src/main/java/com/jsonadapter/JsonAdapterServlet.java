@@ -58,12 +58,41 @@ public class JsonAdapterServlet extends HttpServlet {
         throw new IllegalArgumentException("auth.hook must implement JsonAdapterAuth or JsonAdapterAuthorizer: " + config.authHookClass);
     }
 
-    /** Adapts a boolean hook to the three-value form: true is ALLOW, false is DENY. */
+    /**
+     * Adapts a boolean hook to the three-value form: true is ALLOW, false is
+     * DENY. A hook that also implements {@link JsonAdapterServerParams} keeps
+     * supplying server parameter values alongside its allow decision; a plain
+     * boolean hook supplies nothing, unchanged.
+     */
     static JsonAdapterAuthorizer asAuthorizer(JsonAdapterAuth auth) {
         if (auth == null) {
             return null;
         }
+        if (auth instanceof JsonAdapterServerParams supplier) {
+            return new BooleanWithServerParams(auth, supplier);
+        }
         return (context, request) -> auth.allow(context, request) ? AuthResult.ALLOW : AuthResult.DENY;
+    }
+
+    /** Boolean hook (plus its server-param supplier) as a three-value authorizer. */
+    private static final class BooleanWithServerParams implements JsonAdapterAuthorizer, JsonAdapterServerParams {
+        private final JsonAdapterAuth auth;
+        private final JsonAdapterServerParams supplier;
+
+        BooleanWithServerParams(JsonAdapterAuth auth, JsonAdapterServerParams supplier) {
+            this.auth = auth;
+            this.supplier = supplier;
+        }
+
+        @Override
+        public AuthResult authorize(Map<String, Object> context, HttpServletRequest request) {
+            return auth.allow(context, request) ? AuthResult.ALLOW : AuthResult.DENY;
+        }
+
+        @Override
+        public Map<String, Object> serverParams(Map<String, Object> context, HttpServletRequest request) {
+            return supplier.serverParams(context, request);
+        }
     }
 
     /**

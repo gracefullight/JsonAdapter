@@ -100,7 +100,12 @@ v3 queries live under `v3.queries.<name>`; `connection` names a key under
 
 The auth hook gains a three-value result (`true` allow, `false` deny -> 403,
 `null` unauthenticated -> 401) and the context fields `operation` and
-`name`. A hook written for v2 (returns a boolean) keeps working.
+`name`. A hook written for v2 (returns a boolean) keeps working. On allow it
+may also supply server parameter values for a query declaring
+`server_params` by returning `['allow' => true, 'params' => ['userId' => 7]]`;
+the bare boolean supplies nothing, so such a query is refused with `403
+forbidden` until the hook supplies the values (the client never sends them;
+sending one is `400 bad_request`).
 
 ### .NET (`CS/JsonAdapter/appsettings.json`)
 
@@ -126,7 +131,10 @@ The auth hook gains a three-value result (`true` allow, `false` deny -> 403,
 `OFFSET ... FETCH NEXT` for the paged reads. `IJsonAdapterAuth` gains
 `AuthorizeV3Async`, whose `JsonAdapterAuthResult` (`Allow`, `Deny`,
 `Unauthenticated`) maps to the three outcomes; the default implementation
-maps the v2 boolean.
+maps the v2 boolean. A query may declare `ServerParams` whose values come
+only from the hook: override `AuthorizeV3OutcomeAsync` and return a
+`JsonAdapterAuthOutcome` with `ServerParams` alongside `Allow`. The bare
+enum and the v2 boolean supply nothing, unchanged.
 
 ### JSP (`JSP/src/main/resources/jsonadapter.example.jsonc`)
 
@@ -145,6 +153,9 @@ A v3 query is a normal entry under `hosts.<name>.queries` that declares
 
 The hook class may implement the boolean `JsonAdapterAuth` (unchanged) or
 the three-value `JsonAdapterAuthorizer` (`ALLOW`, `DENY`, `UNAUTHENTICATED`).
+A query may declare `server_params` whose values come only from the hook:
+implement `JsonAdapterServerParams` as well and return the values after an
+`ALLOW`. Hooks without it supply nothing, unchanged.
 
 ### Classic ASP (`ASP/config.example.asp`)
 
@@ -162,7 +173,10 @@ cfg.Add "queries", queries3
 
 The hook (`JaAuthAllow`) returns `True` (allow), `False` (deny -> 403) or
 `Null` (unauthenticated -> 401) for v3; v2 keeps comparing the result to
-`True`.
+`True`. A query may declare server parameters by wrapping its definition in
+`JaV3ServerParams(def, names)`; the hook supplies their values on allow by
+returning `JaAuthAllowWithParams(values)` instead of `True`. A plain `True`
+supplies nothing, unchanged.
 
 ## Behaviour the adapters agree on in 3.0
 

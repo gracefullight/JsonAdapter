@@ -26,7 +26,13 @@ return [
     // and allows the request on true. v3 receives the same context plus
     // operation ('read'|'write'|'upload') and name, and returns one of
     // three values: true (allow), false (deny -> 403) or null
-    // (unauthenticated -> 401). While this is null the adapter refuses every
+    // (unauthenticated -> 401). On allow the hook may also supply server
+    // parameter values (contract B.4/B.8): return
+    // ['allow' => true, 'params' => ['userId' => 7]] and the adapter binds
+    // them to the query's server_params. A hook returning the bare
+    // true/false/null supplies nothing, so a query declaring server
+    // parameters is refused with 403 forbidden until the hook supplies them.
+    // While this is null the adapter refuses every
     // write and every upload (v2 and v3); reads still run, unauthenticated
     // — configure the hook when a query must not be exposed to anonymous
     // users. When set, the hook also guards reads.
@@ -137,6 +143,18 @@ return [
                 'connection' => 'main',
                 'sql' => 'SELECT id, name, age FROM users WHERE id = :id',
                 'params' => ['id'],
+            ],
+            // server_params: values come only from the auth hook, never from
+            // the client (a client sending one is refused with 400). The
+            // hook supplies them on allow (see 'auth' above); a declared
+            // server parameter the hook did not supply is 403 forbidden and
+            // the query never runs.
+            'getOwnUser' => [
+                'kind' => 'read',
+                'connection' => 'main',
+                'sql' => 'SELECT id, name, age FROM users WHERE id = :userId',
+                'params' => [],
+                'server_params' => ['userId'],
             ],
             'listUsers' => [
                 'kind' => 'read',

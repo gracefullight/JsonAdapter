@@ -138,7 +138,9 @@ The v3 wire format is specified in
   marker SqlClient, MySqlConnector, Microsoft.Data.Sqlite and Npgsql all
   accept (a `::` cast is left untouched). Values are bound by name, never
   concatenated; a request value outside `Params`, or a declared name the
-  request omits, is `400`.
+  request omits, is `400`. `ServerParams` (optional) lists names whose values
+  come only from the auth hook on allow — never from the client (sending one
+  is `400`; a declared one the hook did not supply is `403 forbidden`).
 - A write query must not contain a `{filters}` marker: writes take no client
   filters, so it is refused with `500 server_error` (a configuration error)
   instead of reaching the database as literal text.
@@ -204,6 +206,17 @@ either way, and the hook context gains the v3 fields `Operation`
 (`read`/`write`/`upload`) and `Name` (the query name; null for uploads).
 While no hook is registered, v3 behaves like v2: reads run and every write
 and upload is refused with 403.
+
+On Allow, a hook may also supply server parameter values (contract B.4) by
+overriding `AuthorizeV3OutcomeAsync` and returning a
+`JsonAdapterAuthOutcome` whose `ServerParams` holds scalars keyed by name;
+the adapter binds them to the query's declared `ServerParams` through the
+same named path as client values, for reads and writes. Returning the bare
+enum (or the v2 boolean via the default) supplies nothing and keeps working
+unchanged; a declared server parameter with no supplied scalar is refused
+with `403 forbidden` and the query never runs. A client that sends a server
+parameter name is refused with `400 bad_request`; server values never appear
+in responses or problem details when `Debug` is off.
 
 ## Hosting under IIS so the client URL lines up
 

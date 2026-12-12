@@ -104,6 +104,20 @@ final class V3Test extends TestCase
                         'sql' => 'UPDATE users SET name = :name WHERE id = :id',
                         'params' => ['name', 'id'],
                     ],
+                    'getOwnUser' => [
+                        'kind' => 'read',
+                        'connection' => 'main',
+                        'sql' => 'SELECT id, name, age, status FROM users WHERE id = :userId',
+                        'params' => [],
+                        'server_params' => ['userId'],
+                    ],
+                    'renameOwnUser' => [
+                        'kind' => 'write',
+                        'connection' => 'main',
+                        'sql' => 'UPDATE users SET name = :name WHERE id = :userId',
+                        'params' => ['name'],
+                        'server_params' => ['userId'],
+                    ],
                 ],
             ],
             'uploads' => [
@@ -576,6 +590,68 @@ final class V3Test extends TestCase
     {
         self::assertTrue(ja_call_auth_hook(['auth' => ['hook' => static fn (): bool => true]], 'GET', false));
         self::assertFalse(ja_call_auth_hook(['auth' => ['hook' => static fn (): bool => false]], 'GET', false));
+    }
+
+    // -- server parameters (contract B.4/B.8) ------------------------------
+
+    public function testServerParameterIsBoundFromTheHookForARead(): void
+    {
+        $hook = static fn (): array => ['allow' => true, 'params' => ['userId' => 2]];
+        [$status, $body] = $this->read($this->config(['auth' => ['hook' => $hook]]), ['name' => 'getOwnUser']);
+        self::assertSame(200, $status);
+        self::assertSame([['id' => 2, 'name' => 'bob', 'age' => 40, 'status' => 'active']], $body['data']);
+    }
+
+    public function testServerParameterIsBoundFromTheHookForAWrite(): void
+    {
+        $hook = static fn (): array => ['allow' => true, 'params' => ['userId' => 2]];
+        $config = $this->config(['auth' => ['hook' => $hook]]);
+        [$status, $body] = $this->write($config, '{"name":"renameOwnUser","params":{"name":"robert"}}');
+        self::assertSame(200, $status);
+        self::assertSame(1, $body['affected']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":2}']);
+        self::assertSame('robert', $read['data'][0]['name']);
+    }
+
+    public function testClientSentServerParameterIs400(): void
+    {
+        $hook = static fn (): array => ['allow' => true, 'params' => ['userId' => 2]];
+        [$status, $body] = $this->read($this->config(['auth' => ['hook' => $hook]]), ['name' => 'getOwnUser', 'params' => '{"userId":1}']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+        self::assertArrayNotHasKey('detail', $body);
+    }
+
+    public function testMissingServerParameterIs403AndNeverRuns(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getOwnUser']);
+        self::assertSame(403, $status);
+        self::assertSame('forbidden', $body['code']);
+        self::assertArrayNotHasKey('data', $body);
+    }
+
+    public function testOldStyleHookStillWorksAndSuppliesNothing(): void
+    {
+        // The bare boolean still allows a query without server parameters...
+        $hook = static fn (): bool => true;
+        [$status] = $this->read($this->config(['auth' => ['hook' => $hook]]), ['name' => 'getUser', 'params' => '{"id":1}']);
+        self::assertSame(200, $status);
+
+        // ...and supplies nothing, so a server-parameter query is refused.
+        [$status, $body] = $this->read($this->config(['auth' => ['hook' => $hook]]), ['name' => 'getOwnUser']);
+        self::assertSame(403, $status);
+        self::assertSame('forbidden', $body['code']);
+    }
+
+    public function testHookSuppliedServerParameterForAClientNameIsNotBound(): void
+    {
+        // A hook value for a name the query declares only as a client
+        // parameter never substitutes for the client's value.
+        $hook = static fn (): array => ['allow' => true, 'params' => ['id' => 2]];
+        [$status, $body] = $this->read($this->config(['auth' => ['hook' => $hook]]), ['name' => 'getUser', 'params' => '{}']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
     }
 
     // -- uploads -----------------------------------------------------------

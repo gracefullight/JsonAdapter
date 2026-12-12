@@ -203,9 +203,24 @@ function ja_auth_configured(array $config): bool
  */
 function ja_auth_decision(array $config, string $method, bool $isWrite, string $operation = '', ?string $name = null): string
 {
+    return ja_auth_outcome($config, $method, $isWrite, $operation, $name)['decision'];
+}
+
+/**
+ * Calls the site's auth hook once and returns its outcome plus any server
+ * parameters it supplied: array{decision: string, params: array<string, mixed>}.
+ * The hook may return the bare three-value form (true / false / null, the
+ * pre-existing contract, which supplies nothing) or, to supply server
+ * parameter values on allow, ['allow' => true|false|null, 'params' => [...]]
+ * (contract B.8). Exceptions are treated as deny (logged).
+ *
+ * @return array{decision: string, params: array<string, mixed>}
+ */
+function ja_auth_outcome(array $config, string $method, bool $isWrite, string $operation = '', ?string $name = null): array
+{
     $hook = $config['auth']['hook'] ?? null;
     if (!is_callable($hook)) {
-        return 'missing';
+        return ['decision' => 'missing', 'params' => []];
     }
 
     $context = [
@@ -222,16 +237,22 @@ function ja_auth_decision(array $config, string $method, bool $isWrite, string $
         $result = $hook($context);
     } catch (Throwable $e) {
         ja_log($config, 'auth hook failed', $e->getMessage());
-        return 'deny';
+        return ['decision' => 'deny', 'params' => []];
+    }
+
+    $params = [];
+    if (is_array($result) && array_key_exists('allow', $result)) {
+        $params = is_array($result['params'] ?? null) ? $result['params'] : [];
+        $result = $result['allow'];
     }
 
     if ($result === true) {
-        return 'allow';
+        return ['decision' => 'allow', 'params' => $params];
     }
     if ($result === null) {
-        return 'unauthenticated';
+        return ['decision' => 'unauthenticated', 'params' => []];
     }
-    return 'deny';
+    return ['decision' => 'deny', 'params' => []];
 }
 
 /**
@@ -252,7 +273,13 @@ function ja_call_auth_hook(array $config, string $method, bool $isWrite): bool
     ];
 
     try {
-        return (bool) $hook($context);
+        $result = $hook($context);
+        // The v3 array form carries its decision in `allow`; v2 honours the
+        // decision and ignores any supplied parameters.
+        if (is_array($result) && array_key_exists('allow', $result)) {
+            $result = $result['allow'];
+        }
+        return (bool) $result;
     } catch (Throwable $e) {
         ja_log($config, 'auth hook failed', $e->getMessage());
         return false;
@@ -264,19 +291,20 @@ function ja_call_auth_hook(array $config, string $method, bool $isWrite): bool
  * uploads are refused (403, logged) when no hook is configured. The hook's
  * three-value result maps to allow / 403 forbidden / 401 unauthenticated.
  */
-function ja_v3_authorize(array $config, string $operation, ?string $name): void
+function ja_v3_authorize(array $config, string $operation, ?string $name): array
 {
     $method = $operation === 'read' ? 'GET' : 'POST';
-    $decision = ja_auth_decision($config, $method, $operation !== 'read', $operation, $name);
+    $outcome = ja_auth_outcome($config, $method, $operation !== 'read', $operation, $name);
+    $decision = $outcome['decision'];
     if ($decision === 'allow') {
-        return;
+        return $outcome['params'];
     }
     if ($decision === 'unauthenticated') {
         throw new JaV3Problem('Unauthenticated', 401, 'unauthenticated');
     }
     if ($decision === 'missing') {
         if ($operation === 'read') {
-            return;
+            return [];
         }
         ja_log($config, 'auth hook is not configured; v3 ' . $operation . ' is refused');
         throw new JaV3Problem('Forbidden', 403, 'forbidden', 'auth hook is not configured');

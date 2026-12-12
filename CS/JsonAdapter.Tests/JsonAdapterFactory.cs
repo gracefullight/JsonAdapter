@@ -127,6 +127,15 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
             ["JsonAdapter:V3:Queries:v3UpdateUser:Sql"] = "UPDATE users SET age = :age WHERE id = :id",
             ["JsonAdapter:V3:Queries:v3UpdateUser:Params:0"] = "age",
             ["JsonAdapter:V3:Queries:v3UpdateUser:Params:1"] = "id",
+            ["JsonAdapter:V3:Queries:v3GetOwnUser:Kind"] = "read",
+            ["JsonAdapter:V3:Queries:v3GetOwnUser:Connection"] = "main",
+            ["JsonAdapter:V3:Queries:v3GetOwnUser:Sql"] = "SELECT id, name, age FROM users WHERE id = :userId",
+            ["JsonAdapter:V3:Queries:v3GetOwnUser:ServerParams:0"] = "userId",
+            ["JsonAdapter:V3:Queries:v3RenameOwnUser:Kind"] = "write",
+            ["JsonAdapter:V3:Queries:v3RenameOwnUser:Connection"] = "main",
+            ["JsonAdapter:V3:Queries:v3RenameOwnUser:Sql"] = "UPDATE users SET name = :name WHERE id = :userId",
+            ["JsonAdapter:V3:Queries:v3RenameOwnUser:Params:0"] = "name",
+            ["JsonAdapter:V3:Queries:v3RenameOwnUser:ServerParams:0"] = "userId",
         };
         if (uploadDir is not null)
         {

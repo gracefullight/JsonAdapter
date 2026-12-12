@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+* Server-supplied query parameters in protocol v3, in every adapter (PHP,
+  .NET, JSP and Classic ASP): a v3 query definition may declare
+  `server_params` (`ServerParams` in .NET configuration, `JaV3ServerParams`
+  wrapping in Classic ASP) whose values come only from the auth hook on allow,
+  never from the client. The hook gains a value-carrying form beside its
+  existing allow/deny/unauthenticated result (PHP
+  `['allow' => true, 'params' => [...]]`, .NET `JsonAdapterAuthOutcome` via
+  `AuthorizeV3Async`'s outcome override, JSP `JsonAdapterServerParams` after
+  `ALLOW`, Classic ASP `JaAuthAllowWithParams`), and the adapter binds the
+  values through the same named-binding path as client parameters, for reads
+  and writes. Hooks that return only the decision keep working unchanged.
+  A client that sends a declared server parameter name is refused with
+  `400 bad_request`; a declared server parameter the hook did not supply (or
+  supplied as a non-scalar) is refused with `403 forbidden` and the query
+  never runs. Server values never appear in responses or problem details
+  when debug is off. v2 is untouched. The contract is in
+  `docs/backend-contract.md` Part B (B.3 query configuration, B.4 named
+  parameters, B.8 authentication) and `docs/openapi-v3.yaml`.
+
 ### Fixed
 
 * Classic ASP (v2 and v3): on SQL Server the insert id now comes from

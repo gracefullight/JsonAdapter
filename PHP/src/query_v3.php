@@ -113,13 +113,13 @@ function ja_v3_read(array $config, array $query): array
         throw new JaV3Problem('Wrong method', 405, 'wrong_method', "query $name is a write");
     }
 
-    ja_v3_authorize($config, 'read', $name);
+    $serverParams = ja_v3_authorize($config, 'read', $name);
 
     $params = ja_v3_parse_params($query['params'] ?? null);
     $filters = ja_v3_parse_filters($query['filter'] ?? null);
     $paging = ja_v3_paging($config, $query);
 
-    $bindings = ja_v3_bind_params($queryDef, $params);
+    $bindings = ja_v3_bind_params($queryDef, $params, $serverParams);
     [$sql, $filterBindings] = ja_v3_build_filters($queryDef, $filters);
     $bindings = array_merge($bindings, $filterBindings);
 
@@ -161,14 +161,14 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType): arr
         throw new JaV3Problem('Server error', 500, 'server_error', "write query $name must not contain a {filters} marker");
     }
 
-    ja_v3_authorize($config, 'write', $name);
+    $serverParams = ja_v3_authorize($config, 'write', $name);
 
     $params = $body['params'] ?? [];
     if (!is_array($params) || (array_is_list($params) && $params !== [])) {
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'params must be a JSON object');
     }
 
-    $bindings = ja_v3_bind_params($queryDef, $params);
+    $bindings = ja_v3_bind_params($queryDef, $params, $serverParams);
     $pdo = ja_open_database($host);
     $statement = $pdo->prepare($queryDef['sql']);
     ja_v3_execute($statement, $bindings);
@@ -221,24 +221,38 @@ function ja_v3_parse_filters(mixed $raw): array
 
 /**
  * Validates params against the query's declared names and returns the named
- * bindings. Missing and unknown names are refused; values must be scalars.
+ * bindings. Client parameters come from the request; server parameters come
+ * only from the auth hook's supplied values. A client-sent server parameter
+ * name is refused with 400; a declared server parameter the hook did not
+ * supply (or supplied as a non-scalar) is refused with 403 and the query
+ * never runs. Missing and unknown client names are refused; values must be
+ * scalars.
  *
+ * @param array<string, mixed> $serverParams hook-supplied server values
  * @return array<string, scalar|null>
  */
-function ja_v3_bind_params(array $queryDef, array $params): array
+function ja_v3_bind_params(array $queryDef, array $params, array $serverParams = []): array
 {
     $declared = is_array($queryDef['params'] ?? null) ? $queryDef['params'] : [];
     $declared = array_values(array_filter($declared, 'is_string'));
+    $serverDeclared = is_array($queryDef['server_params'] ?? null) ? $queryDef['server_params'] : [];
+    $serverDeclared = array_values(array_filter($serverDeclared, 'is_string'));
+
+    foreach ($serverDeclared as $parameter) {
+        if (in_array($parameter, $declared, true)) {
+            throw new JaV3Problem('Server error', 500, 'server_error', "server parameter $parameter is also declared as a client parameter");
+        }
+    }
 
     // The declaration and the SQL must agree; a mismatch is a config error.
     preg_match_all('/:([A-Za-z_][A-Za-z0-9_]*)/', (string) $queryDef['sql'], $matches);
     $placeholders = array_values(array_unique($matches[1]));
     foreach ($placeholders as $placeholder) {
-        if (!in_array($placeholder, $declared, true)) {
+        if (!in_array($placeholder, $declared, true) && !in_array($placeholder, $serverDeclared, true)) {
             throw new JaV3Problem('Server error', 500, 'server_error', "placeholder :$placeholder is not declared");
         }
     }
-    foreach ($declared as $parameter) {
+    foreach (array_merge($declared, $serverDeclared) as $parameter) {
         if (!in_array($parameter, $placeholders, true)) {
             throw new JaV3Problem('Server error', 500, 'server_error', "declared parameter $parameter is not in the sql");
         }
@@ -253,9 +267,23 @@ function ja_v3_bind_params(array $queryDef, array $params): array
     }
 
     foreach ($params as $key => $value) {
+        if (in_array($key, $serverDeclared, true)) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', "server-supplied parameter must not be sent: $key");
+        }
         if (!in_array($key, $declared, true)) {
             throw new JaV3Problem('Bad request', 400, 'bad_request', "unknown parameter: $key");
         }
+    }
+
+    foreach ($serverDeclared as $parameter) {
+        if (!array_key_exists($parameter, $serverParams)) {
+            throw new JaV3Problem('Forbidden', 403, 'forbidden', "missing server parameter: $parameter");
+        }
+        $value = $serverParams[$parameter];
+        if (!is_scalar($value) && $value !== null) {
+            throw new JaV3Problem('Forbidden', 403, 'forbidden', "server parameter $parameter must be a scalar");
+        }
+        $bindings[$parameter] = $value;
     }
 
     return $bindings;

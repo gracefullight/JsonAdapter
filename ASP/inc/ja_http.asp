@@ -291,7 +291,7 @@ End Function
 ' Auth gate. Returns True to allow, False to refuse.
 ' When no hook is configured: reads are allowed, writes/uploads are refused.
 Function JaAuthAllowed(config, method, isWrite)
-    Dim auth, enabled, ctx
+    Dim auth, enabled, ctx, v2Result
     JaAuthAllowed = False
 
     If config Is Nothing Then Exit Function
@@ -322,7 +322,13 @@ Function JaAuthAllowed(config, method, isWrite)
     ctx.Add "headers", JaRequestHeaders()
 
     On Error Resume Next
-    JaAuthAllowed = (JaAuthAllow(ctx) = True)
+    ' v2 honours the decision of an allow-with-params result and ignores any
+    ' supplied server values, exactly like the bare True form.
+    JaAssign v2Result, JaAuthAllow(ctx)
+    If Err.Number = 0 And JaIsDict(v2Result) And v2Result.Exists("allow") Then
+        JaAssign v2Result, v2Result("allow")
+    End If
+    JaAuthAllowed = (v2Result = True)
     If Err.Number <> 0 Then
         JaLog config, "auth hook failed", Err.Description
         Err.Clear
@@ -331,9 +337,26 @@ Function JaAuthAllowed(config, method, isWrite)
     On Error GoTo 0
 End Function
 
-' v3 auth gate. Returns a Dictionary: { "ok": bool, "status": int, "code": str, "title": str, "detail": str }
+' Builds the allow-with-server-params hook result (contract B.4/B.8): a
+' Dictionary { "allow": True, "params": <values Dictionary> } that JaAuthCheckV3
+' unwraps on allow. A plain True/False/Null hook supplies nothing and keeps
+' working unchanged; JaAuthAllowed (v2) honours only "allow" when present.
+Function JaAuthAllowWithParams(paramsDict)
+    Dim res
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    res.Add "allow", True
+    If JaIsDict(paramsDict) Then
+        res.Add "params", paramsDict
+    Else
+        res.Add "params", Server.CreateObject("Scripting.Dictionary")
+    End If
+    Set JaAuthAllowWithParams = res
+End Function
+
+' v3 auth gate. Returns a Dictionary: { "ok": bool, "status": int, "code": str, "title": str, "detail": str, "params": Dictionary }
 ' Hook result convention (documented): True = allow, False = deny, Null = unauthenticated.
-' A hook that throws/raises is treated as 403 forbidden (logged).
+' A hook may instead return JaAuthAllowWithParams(values) to allow and supply
+' server parameter values. A hook that throws/raises is treated as 403 forbidden (logged).
 Function JaAuthCheckV3(config, method, operation, queryName)
     Dim res, auth, enabled, ctx, hookResult, errDetail
     Set res = Server.CreateObject("Scripting.Dictionary")
@@ -342,6 +365,7 @@ Function JaAuthCheckV3(config, method, operation, queryName)
     res.Add "code", "forbidden"
     res.Add "title", "Forbidden"
     res.Add "detail", ""
+    res.Add "params", Server.CreateObject("Scripting.Dictionary")
 
     Set auth = Nothing
     enabled = False
@@ -382,6 +406,19 @@ Function JaAuthCheckV3(config, method, operation, queryName)
 
     On Error Resume Next
     JaAssign hookResult, JaAuthAllow(ctx)
+    If Err.Number = 0 And JaIsDict(hookResult) Then
+        ' Unwrap JaAuthAllowWithParams: the decision rides in "allow" and the
+        ' server values in "params". A dictionary without that shape is never
+        ' an allow (it falls through to deny below).
+        If hookResult.Exists("allow") Then
+            If hookResult.Exists("params") Then
+                If JaIsDict(hookResult("params")) Then
+                    Set res("params") = hookResult("params")
+                End If
+            End If
+            JaAssign hookResult, hookResult("allow")
+        End If
+    End If
     If Err.Number <> 0 Then
         errDetail = Err.Description
         Err.Clear

@@ -136,8 +136,11 @@ public sealed class JsonAdapterV3QueryOptions
     /// <summary>Fixed SQL with named :name placeholders; values are bound, never concatenated.</summary>
     public string Sql { get; set; } = "";
 
-    /// <summary>The parameter names the query accepts. A request value outside this list, or a declared name the request omits, is refused with 400.</summary>
+    /// <summary>The client parameter names the query accepts. A request value outside this list (a server parameter included), or a declared name the request omits, is refused with 400.</summary>
     public List<string>? Params { get; set; }
+
+    /// <summary>Server parameter names whose values come only from the auth hook (contract B.4); a declared name overlapping Params is a 500 configuration error, and one the hook did not supply is refused with 403.</summary>
+    public List<string>? ServerParams { get; set; }
 
     /// <summary>Columns read filters may use; null or empty refuses every filter.</summary>
     public List<string>? Filters { get; set; }

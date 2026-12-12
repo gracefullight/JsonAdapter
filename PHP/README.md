@@ -112,6 +112,17 @@ also receives `operation` (`read`, `write` or `upload`) and `name` (the query
 name; `null` for uploads) in its context. A hook that throws is treated as
 `403` and logged. The v2 boolean contract is unchanged.
 
+On allow, the hook may also supply server parameter values (contract B.4)
+for a query that declares `server_params`: return
+`['allow' => true, 'params' => ['userId' => $id]]` and the adapter binds them
+through the same named-parameter path as client values, for reads and writes.
+A hook returning the bare `true`/`false`/`null` supplies nothing and keeps
+working unchanged; a declared server parameter it did not supply is refused
+with `403 forbidden` and the query never runs. A client that sends a server
+parameter name is refused with `400 bad_request`; the value is never taken
+from the client. Server values never appear in responses or problem details
+when debug is off.
+
 ## Protocol v3
 
 `X-JA-Version: 2` selects the legacy v2; no header (or `X-JA-Version: 3`) is v3,
@@ -150,8 +161,12 @@ v3 queries are declared under `v3.queries.<name>` (see
 - `sql` uses only named `:name` placeholders. A `{filters}` marker (once,
   after `WHERE`) is required for a read that accepts filters; filters sent
   to a query without it are refused.
-- `params` lists the allowed parameter names. A missing declared parameter
-  or an unknown one is `400 bad_request`; values are scalars bound by name.
+- `params` lists the allowed client parameter names. A missing declared
+  parameter or an unknown one is `400 bad_request`; values are scalars bound
+  by name. `server_params` (optional) lists names whose values come only from
+  the auth hook on allow — never from the client (sending one is `400`; a
+  declared one the hook did not supply is `403 forbidden` and the query never
+  runs).
 - `filters` lists the allowed filter columns. Each filter is
   `{column, op, value}` with `op` one of `eq`, `ne`, `lt`, `lte`, `gt`,
   `gte`, `in`, `notin`, `between`, `like`.

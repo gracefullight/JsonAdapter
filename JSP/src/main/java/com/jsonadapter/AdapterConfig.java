@@ -47,6 +47,9 @@ public final class AdapterConfig {
         public String kind;
         public String connection;
         public final List<String> params = new ArrayList<>();
+        // v3 server parameters (docs/backend-contract.md B.4): values come
+        // only from the auth hook, never from the client.
+        public final List<String> serverParams = new ArrayList<>();
 
         public boolean isV3() {
             return kind != null && !kind.isBlank();
@@ -147,6 +150,7 @@ public final class AdapterConfig {
                         qc.kind = textOrNull(q.get("kind"));
                         qc.connection = textOrNull(q.get("connection"));
                         addStrings(qc.params, q.get("params"));
+                        addStrings(qc.serverParams, q.get("server_params"));
                         host.queries.put(qName, qc);
                     });
                 }
@@ -217,6 +221,7 @@ public final class AdapterConfig {
             qc.kind = blankToNull(props.getProperty("query." + name + ".kind"));
             qc.connection = blankToNull(props.getProperty("query." + name + ".connection"));
             addCsv(qc.params, props.getProperty("query." + name + ".params", ""));
+            addCsv(qc.serverParams, props.getProperty("query." + name + ".server_params", ""));
             host.queries.put(name, qc);
         }
         cfg.hosts.put(hostName, host);

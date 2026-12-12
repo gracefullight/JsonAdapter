@@ -543,7 +543,8 @@ A v3 query definition MUST declare:
 | `kind` | `read` or `write` |
 | `connection` / host binding | the server-side database connection to use |
 | `sql` | fixed SQL text containing only named placeholders such as `:id` |
-| `params` | the allowed parameter names for this query |
+| `params` | the allowed client parameter names for this query |
+| `server_params` | optional: the server parameter names for this query — values come only from the auth hook (B.8), never from the client |
 | `filters` | for read queries that accept filters: the allowlisted column names |
 
 Rules:
@@ -576,6 +577,32 @@ Rules:
   refused with `400 bad_request`.
 - An unknown parameter key not declared by the query is refused with
   `400 bad_request`.
+- A query MAY also declare server parameters (`server_params`, spelled in each
+  adapter's config idiom — e.g. `ServerParams` in .NET configuration,
+  `server_params` in JSP configuration, `JaV3ServerParams(def, names)`
+  wrapping a `JaV3QueryDef` in Classic ASP). A server parameter's value comes only from the auth hook's
+  result (B.8); the client MUST NOT send it. A client that sends a parameter
+  whose name is a declared server parameter of that query is refused with
+  `400 bad_request`, and the value is never taken from the client. The adapter
+  binds each declared server parameter through the same named-binding path as
+  client parameters, for reads and writes. A server parameter name MUST NOT
+  also be declared as a client parameter; that overlap is a configuration
+  error (`500 server_error`). Every `:placeholder` in the SQL MUST be declared
+  as a client parameter or a server parameter; an undeclared placeholder is
+  `500 server_error`.
+- A declared server parameter that the hook did not supply — no hook is
+  configured, or the hook supplied nothing for it — is refused with
+  `403 forbidden`, the same status and code in every adapter, and the query
+  MUST NOT run. A server-parameter value supplied by the hook MUST be a scalar
+  (`string`, `number`, `boolean`, `null`); a non-scalar server value is
+  refused the same way (`403 forbidden`), never run. An undeclared server
+  parameter name supplied by the hook is ignored (the hook may supply values
+  for whatever queries it serves); a hook-supplied value for a name the query
+  declares only as a client parameter is likewise never bound — client
+  parameters keep coming from the client.
+- Server parameter values MUST NOT appear in any response, and MUST NOT
+  appear in problem details when debug is off (the `detail` field, when
+  present under debug, names the parameter but never its value).
 - Parameter values MUST be bound by name through the platform's
   parameter-binding API. Values are never concatenated into SQL.
 - Parameter values are scalars (`string`, `number`, `boolean`, `null`). Arrays
@@ -744,7 +771,7 @@ Error mapping:
 | --- | --- | --- |
 | 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values (non-integer `page`/`size`, `page` below 1, `size` below 1), or a present `X-JA-Version` value other than `3` or `2` |
 | 401 | `unauthenticated` | no authenticated identity when the auth hook requires one |
-| 403 | `forbidden` | auth hook refused the request (including a hook that throws) or no hook is configured for a write/upload |
+| 403 | `forbidden` | auth hook refused the request (including a hook that throws), no hook is configured for a write/upload, or a declared server parameter has no hook-supplied value (B.4) |
 | 404 | `unknown_query` | query name is not in the server allowlist |
 | 405 | `wrong_method` | read query called with POST, or write query called with GET; also unsupported HTTP methods for the endpoint |
 | 413 | `too_large` | upload exceeds configured size limit |
@@ -872,25 +899,66 @@ MAY be used by the integrating site to enforce authentication/authorization.
 Auth hook result (so 401 and 403 are decidable):
 
 - The hook returns one of three outcomes: `allow`, `deny`, or
-  `unauthenticated`.
+  `unauthenticated`. On `allow` it MAY also supply server parameter values
+  (B.4) alongside the decision. Existing hooks that return only the decision
+  keep working unchanged in every adapter.
 - Per language mapping: PHP returns `true` (allow), `false` (deny), or `null`
-  (unauthenticated). .NET, Java, and ASP MUST use the equivalent three-value
-  result (for example an enum) or a nullable boolean with the same meaning
-  (`true` = allow, `false` = deny, `null` = unauthenticated) and MUST document
-  which form they use.
-- `allow`: the request proceeds.
+  (unauthenticated); to supply server parameters it returns
+  `['allow' => true, 'params' => ['userId' => 7]]` — an array with an
+  `allow` element (`true` = allow, `false` = deny, `null` = unauthenticated)
+  and a `params` element holding the server parameter values (scalars keyed
+  by parameter name). A PHP hook that returns the bare `true`/`false`/`null`
+  (the pre-existing form, including every v2 hook) supplies no values.
+  .NET, Java, and ASP MUST use the equivalent three-value result (for example
+  an enum) or a nullable boolean with the same meaning (`true` = allow,
+  `false` = deny, `null` = unauthenticated) and MUST document which form they
+  use; on allow they supply values through the matching result shape
+  documented below. Supplying parameters never changes the decision mapping.
+- `allow`: the request proceeds, binding any declared server parameters from
+  the supplied values.
 - `deny`: the adapter refuses the request with `403 forbidden`.
 - `unauthenticated`: the adapter refuses the request with `401 unauthenticated`.
 - A hook that throws/raises an exception is treated as `403 forbidden` (the
   exception is logged server-side; no detail is leaked to the client unless
   debug is on).
 
+How each adapter's hook supplies server parameters on allow:
+
+- **PHP**: return `['allow' => true, 'params' => ['userId' => 7]]` (see above).
+  v2 calls ignore any `params` element, exactly like the bare boolean form.
+- **.NET**: overriding `AuthorizeV3OutcomeAsync` returns a
+  `JsonAdapterAuthOutcome` carrying `Result`
+  (`Allow`/`Deny`/`Unauthenticated`) and `ServerParams`, a
+  `Dictionary<string, object?>` of scalar values keyed by parameter name
+  (empty by default). Returning the bare `JsonAdapterAuthResult` enum from
+  `AuthorizeV3Async` keeps working unchanged and supplies nothing;
+  `AuthorizeAsync` (v2) is untouched.
+- **JSP/Java**: `JsonAdapterAuthorizer` keeps returning the three-value
+  `AuthResult`; a hook that also supplies values additionally implements
+  `JsonAdapterServerParams` (`Map<String, Object> serverParams(context,
+  request)`), which the adapter calls only after an `ALLOW` result. The
+  boolean `JsonAdapterAuth` hook is unchanged and supplies nothing.
+- **Classic ASP**: `JaAuthAllow` returns `True`/`False`/`Null` exactly as
+  before; to supply values it returns a `Scripting.Dictionary` created by
+  `JaAuthAllowWithParams(params)` — the helper sets the dictionary's `allow`
+  element to `True` and its `params` element to the values dictionary
+  (name -> scalar). A dictionary without that shape is never an allow.
+
+For reads, the hook runs before parameter validation (so a client-sent server
+parameter is refused only after the allow decision), and writes follow the
+same order. The supplied values are consulted only for the query's declared
+`server_params`; any other supplied name is ignored (B.4).
+
 When no hook is configured:
 
 - v3 writes and uploads are refused with `403 forbidden` (and the adapter MUST
   log that the hook is missing). This preserves the v2 "unconfigured write is
   refused" safety rule.
-- v3 reads run without the hook, as in v2.
+- v3 reads run without the hook, as in v2 — except that a query declaring
+  server parameters cannot run: every declared server parameter is missing,
+  so the request is refused with `403 forbidden` per B.4 and the query MUST
+  NOT run. Configuring the hook to supply the values is the only way such a
+  query runs.
 
 The hook receives request context including:
 
