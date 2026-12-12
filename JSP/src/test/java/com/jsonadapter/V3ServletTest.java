@@ -611,8 +611,8 @@ public class V3ServletTest {
 
     @Test
     void batchUpdateAfterInsertReportsNoStaleInsertId() throws Exception {
-        // JDBC generated keys are per statement, so the UPDATE after the
-        // INSERT reports no insertId of its own (contract B.2.3).
+        // H2 returns generated keys for UPDATEs too, but a batch step may
+        // report an insertId only when it itself inserted (contract B.2.3).
         JsonNode body = invoke("POST", null,
                 "{\"batch\":["
                         + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"

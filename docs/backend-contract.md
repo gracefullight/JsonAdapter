@@ -597,13 +597,14 @@ Rules:
   whose insert id is connection-scoped (PDO `lastInsertId()`, ADO.NET
   `LastInsertRowId` / `last_insert_rowid()`, Classic ASP `@@IDENTITY`), the
   value survives earlier steps on the shared connection, so an `UPDATE` after
-  an `INSERT` would otherwise report the earlier step's id as its own. In a
-  batch, such drivers report an insert id only when the step's statement is an
+  an `INSERT` would otherwise report the earlier step's id as its own; some
+  JDBC drivers likewise return generated keys for `UPDATE`s. In a batch, an
+  insert id is therefore reported only when the step's statement is an
   `INSERT` or `REPLACE` — judged by the first SQL keyword after leading
-  whitespace and comments. Per-statement drivers (JDBC generated keys, SQL
-  Server's same-batch `SCOPE_IDENTITY()`) already return no id for a
-  non-insert and keep that behaviour. Single writes are unaffected: they keep
-  reporting whatever the driver reports today.
+  whitespace and comments — in every adapter except SQL Server's same-batch
+  `SCOPE_IDENTITY()`, which already returns `NULL` for a non-insert. Single
+  writes are unaffected: they keep reporting whatever the driver reports
+  today.
 - Every batch failure — validation, authorization, database error, failed
   expectation, missing insert id — carries the zero-based failing step index in
   the problem body's `step` field (B.7). Failures that are not tied to one step

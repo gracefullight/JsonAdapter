@@ -745,6 +745,56 @@ public final class V3Engine {
         return headers;
     }
 
+    /**
+     * The first SQL keyword of a statement, lowercased, after leading
+     * whitespace and comments ({@code --} line comments, {@code #} line
+     * comments and C-style block comments). Empty when no keyword is found.
+     * Used by the batch insert-id rule (contract B.2.3): only INSERT/REPLACE
+     * steps may report an insert id.
+     */
+    private static String sqlFirstKeyword(String sql) {
+        if (sql == null) {
+            return "";
+        }
+        int length = sql.length();
+        int i = 0;
+        while (i < length) {
+            char ch = sql.charAt(i);
+            if (Character.isWhitespace(ch)) {
+                i++;
+                continue;
+            }
+            if (ch == '#') {
+                i++;
+                while (i < length && sql.charAt(i) != '\n') {
+                    i++;
+                }
+                continue;
+            }
+            if (ch == '-' && i + 1 < length && sql.charAt(i + 1) == '-') {
+                i += 2;
+                while (i < length && sql.charAt(i) != '\n') {
+                    i++;
+                }
+                continue;
+            }
+            if (ch == '/' && i + 1 < length && sql.charAt(i + 1) == '*') {
+                int end = sql.indexOf("*/", i + 2);
+                if (end < 0) {
+                    return "";
+                }
+                i = end + 2;
+                continue;
+            }
+            break;
+        }
+        int start = i;
+        while (i < length && (Character.isLetter(sql.charAt(i)) || sql.charAt(i) == '_')) {
+            i++;
+        }
+        return sql.substring(start, i).toLowerCase(Locale.ROOT);
+    }
+
     private static String placeholders(int count) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < count; i++) {
@@ -904,6 +954,15 @@ public final class V3Engine {
                         result = runWrite(conn, built.sql, built.bindings);
                     } catch (SQLException e) {
                         throw problem(500, "server_error", "Server error", "database error at step " + index + ": " + e.getMessage(), index);
+                    }
+                    // Some drivers return generated keys for UPDATEs too, which
+                    // inside a batch would report an id the step did not insert.
+                    // A batch step reports insertId only for INSERT/REPLACE
+                    // (contract B.2.3); single writes keep reporting whatever
+                    // the driver returns, exactly as before.
+                    String firstKeyword = sqlFirstKeyword(step.query().sql);
+                    if (!"insert".equals(firstKeyword) && !"replace".equals(firstKeyword)) {
+                        result.remove("insertId");
                     }
                     if (step.expect() != null) {
                         Object affected = result.get("affected");
