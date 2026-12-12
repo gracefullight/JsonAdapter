@@ -7,6 +7,7 @@ import {
   where as whereImpl,
   type BatchExpect,
   type QueryAllEntry,
+  type QueryParams,
   type QueryAllResult,
 } from './query';
 import type {
@@ -174,34 +175,34 @@ export function createTypedClient<Q extends JsonAdapterQueryTable>(): TypedJsonA
   const client = {
     query: ((
       name: string,
-      params?: Record<string, unknown>,
+      params?: QueryParams,
       options?: QueryOptions,
-    ) => queryImpl(name, params, options)) as TypedJsonAdapter<JsonAdapterQueryTable>['query'],
+    ) => queryImpl(name, params, options)) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['query'],
     mutate: ((
       name: string,
-      params?: Record<string, unknown>,
+      params?: QueryParams,
       options?: MutateOptions,
-    ) => mutateImpl(name, params, options)) as TypedJsonAdapter<JsonAdapterQueryTable>['mutate'],
+    ) => mutateImpl(name, params, options)) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['mutate'],
     batch: ((steps: unknown, options?: MutateOptions) =>
-      batchImpl(steps as never, options)) as TypedJsonAdapter<JsonAdapterQueryTable>['batch'],
+      batchImpl(steps as never, options)) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['batch'],
     queryAll: ((entries: unknown, options?: RequestOptions) =>
-      queryAllImpl(entries as QueryAllEntry[], options)) as TypedJsonAdapter<JsonAdapterQueryTable>['queryAll'],
+      queryAllImpl(entries as QueryAllEntry[], options)) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['queryAll'],
     queryKeysetPages: ((
       name: string,
-      params?: Record<string, unknown>,
+      params?: QueryParams,
       options?: QueryOptions,
     ) =>
       queryKeysetPagesImpl(
         name,
         params,
         options,
-      )) as TypedJsonAdapter<JsonAdapterQueryTable>['queryKeysetPages'],
+      )) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['queryKeysetPages'],
     where: ((
       _name: string,
       column: string,
       op: FilterOp,
       value: unknown,
-    ) => whereImpl(column, op, value)) as TypedJsonAdapter<JsonAdapterQueryTable>['where'],
+    ) => whereImpl(column, op, value)) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['where'],
   };
   return client as unknown as TypedJsonAdapter<Q>;
 }

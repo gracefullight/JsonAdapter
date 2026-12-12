@@ -30,6 +30,7 @@ public final class AdapterConfig {
     // configured value is reported by the configuration check and treated
     // as unset at request time.
     public Integer queryTimeout;
+    public int filtersMaxInValues = 100;
     // Shared query manifest (contract B.3.2): path to one neutral JSON file
     // whose "queries" object holds the v3 definitions (kind/connection/sql/
     // params/array_params/server_params/filters/keyset/timeout) every

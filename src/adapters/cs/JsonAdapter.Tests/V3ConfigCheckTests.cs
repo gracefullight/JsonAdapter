@@ -348,7 +348,9 @@ public sealed class V3ConfigCheckTests
             """);
         try
         {
-            using var harness = new AdapterHarness(extraConfig: new Dictionary<string, string?>
+            using var harness = new AdapterHarness(
+                services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>(),
+                extraConfig: new Dictionary<string, string?>
             {
                 ["JsonAdapter:V3:Manifest"] = path,
             });
