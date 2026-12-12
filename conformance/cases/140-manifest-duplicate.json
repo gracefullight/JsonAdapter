@@ -1,0 +1,23 @@
+{
+  "name": "140-manifest-duplicate",
+  "description": "A query declared both inline (fixture inline_queries, built into each adapter's own config) and in the shared manifest answers 500 server_error and is reported by the configuration check (contract B.3.2). This is the duplicate rule through the manifest-loading path every harness and the generated Classic ASP config use; on the ASP adapter it proves the duplicate set (computed per request on the config, never cached as an object in Application state) refuses instead of silently winning.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "duplicateProbe", "params": { "id": 2 } }
+  },
+  "expect": {
+    "status": 500,
+    "headers": {
+      "content-type": "application/problem+json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "type": "about:blank",
+      "title": "Server error",
+      "status": 500,
+      "code": "server_error"
+    }
+  }
+}

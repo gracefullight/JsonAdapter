@@ -44,6 +44,14 @@
       "idempotency_table": null
     }
   },
+  "inline_queries": {
+    "duplicateProbe": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, age, status FROM users WHERE id = :id",
+      "params": ["id"]
+    }
+  },
   "manifest": "conformance/manifest.json",
   "auth": {
     "header": "X-Conformance-Auth",

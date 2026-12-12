@@ -1051,13 +1051,106 @@ if re.search(r"nativeNum\s*=\s*105|errNumber\s*=\s*105|NativeError\).*105", v3_d
 if "JaV3IsTimeoutError" not in v3_db_text or "timeout expired" not in v3_db_text:
     BAD.append(v3_path + ": JaV3IsTimeoutError must recognise ADO error -2 and the timeout wording")
 
+# Application state holds plain values only (strings, numbers, booleans,
+# dates, arrays of those) — never objects: IIS refuses apartment-threaded
+# objects such as Scripting.Dictionary (ASP 0197), and a plain assignment
+# without Set evaluates the object's default property. Every write to an
+# Application("...") item in the adapter must therefore be provably plain:
+# a literal, a CStr/CLng/CBool/CDate conversion, Now(), Empty, or a plain
+# variable whose assignment in the same function is itself plain. A Set
+# into Application is refused outright, as is any bare variable that is a
+# known Dictionary name (loaded/dups/merged/root/queriesObj/...) or that
+# no plain assignment in its function explains. The existing plain uses
+# pass: ja_v3_config_checked (True, Boolean), ja_uploads_last_sweep
+# (nowValue, assigned from Now()).
+PLAIN_CONVERSIONS = ("CStr(", "CLng(", "CInt(", "CBool(", "CDate(", "CSng(", "CDbl(")
+DICT_VAR_NAMES = {
+    "loaded", "dups", "manifestdups", "merged", "root", "queriesobj",
+    "manifestqueries", "inlinequeries", "queries", "qdef", "entry",
+    "q", "col", "problems", "cfg", "config",
+}
+
+
+def _plain_rhs(rhs):
+    rhs = rhs.strip()
+    if rhs.startswith('"') or rhs.startswith("'"):
+        return True
+    low = rhs.lower()
+    if low in ("true", "false", "empty", "null", "nothing"):
+        return True
+    if low.startswith("now()"):
+        return True
+    if re.fullmatch(r"-?\d+(\.\d+)?", rhs):
+        return True
+    for conv in PLAIN_CONVERSIONS:
+        if low.startswith(conv.lower()):
+            return True
+    if low.startswith("array("):
+        return True
+    return False
+
+
+def _plain_vars_in_function(body):
+    plain = set()
+    for line in body.splitlines():
+        code = re.sub(r'"(?:[^"]|"")*"', '""', line)
+        code = code.split("'", 1)[0]
+        m = re.search(r"^\s*(?:Dim\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$", code)
+        if m and _plain_rhs(m.group(2)):
+            plain.add(m.group(1).lower())
+    return plain
+
+
+for base, _, names in os.walk(ROOT):
+    for name in sorted(names):
+        if not name.endswith(".asp"):
+            continue
+        apath = os.path.join(base, name)
+        atext = read_text(apath)
+        # Split into functions/subs (with line ranges) so a plain
+        # assignment only explains writes in the same function.
+        spans = []
+        for fm in re.finditer(r"(?:Function|Sub)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*?)(?=\n(?:Function|Sub)\s|\Z)", atext, re.S):
+            start_line = atext.count("\n", 0, fm.start()) + 1
+            spans.append((start_line, start_line + fm.group(2).count("\n"), fm.group(2)))
+        for lineno, line in enumerate(atext.splitlines(), 1):
+            code = re.sub(r'"(?:[^"]|"")*"', '""', line)
+            code = code.split("'", 1)[0]
+            if not re.search(r"Application\s*\(", code):
+                continue
+            if re.search(r"\bSet\s+Application\s*\(", code, re.I):
+                BAD.append(apath + ":" + str(lineno) + ": Set into Application is refused — Application state holds plain values only, never objects")
+                continue
+            wm = re.search(r"Application\s*\([^)]*\)\s*=\s*(.+)$", code, re.I)
+            if not wm:
+                continue
+            rhs = wm.group(1).strip()
+            # The plain-variable evidence: assignments in this function.
+            plain_vars = set()
+            for fstart, fend, fbody in spans:
+                if fstart <= lineno <= fend:
+                    plain_vars.update(_plain_vars_in_function(fbody))
+                    break
+            var_match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)", rhs)
+            if _plain_rhs(rhs):
+                continue
+            if var_match and var_match.group(1).lower() in DICT_VAR_NAMES:
+                BAD.append(apath + ":" + str(lineno) + ": Application write of Dictionary variable '" + rhs + "' — Application state holds plain values only")
+                continue
+            if var_match and var_match.group(1).lower() in plain_vars:
+                continue
+            BAD.append(apath + ":" + str(lineno) + ": Application write is not provably a plain value: " + rhs)
+
 # The shared query manifest (contract B.3.2): the loader (JaV3LoadManifest)
-# reads config("query_manifest") once per application (Application-cached,
-# locked first load), merges manifest queries into config("queries") in the
-# JaV3QueryDef shape (JaV3ManifestQueryDef), keeps inline definitions in
-# their slot and records duplicates (JaV3ManifestDuplicate -> 500 at the
-# three lookup points, step-indexed in the batch), and a broken manifest
-# only sets the broken flag (404 for its names, inline queries serving).
+# caches only plain values in Application (the raw text, resolved path and
+# DateLastModified), stats the file per request and re-reads only when it
+# changed (Application.Lock only to replace the cache), parses the cached
+# text into this request's own Dictionaries, merges manifest queries into
+# config("queries") in the JaV3QueryDef shape (JaV3ManifestQueryDef),
+# keeps inline definitions in their slot and records duplicates on the
+# request's config (JaV3ManifestDuplicate -> 500 at the three lookup
+# points, step-indexed in the batch); a broken manifest only sets the
+# broken flag on the config (404 for its names, inline queries serving).
 # The configuration check reports a broken manifest and each duplicate with
 # the same sentences as the other adapters and skips duplicates in its loop.
 for needle, why in (
@@ -1066,16 +1159,28 @@ for needle, why in (
     ("Function JaV3ManifestBroken", "the broken-manifest predicate must exist"),
     ("Function JaV3ManifestQueryDef", "a manifest query must become a JaV3QueryDef-shaped Dictionary"),
     ("Function JaV3ReadManifestText", "the manifest file reader must exist"),
-    ("ja_v3_manifest_cache", "the merged manifest must cache in Application state"),
-    ("ja_v3_manifest_duplicates", "duplicate names must cache in Application state"),
-    ("ja_v3_manifest_broken", "the broken flag must cache in Application state"),
-    ('config("query_manifest")', "the loader must read the query_manifest config entry"),
-    ("Application.Lock", "the first load must take the Application lock"),
-    ("JaJsonParse(textValue)", "the manifest must parse through the adapter JSON reader"),
+    ("Function JaV3ManifestFileMtime", "the manifest stat (DateLastModified) must exist"),
+    ("ja_v3_manifest_text", "the raw manifest text must cache in Application state"),
+    ("ja_v3_manifest_path", "the resolved manifest path must cache in Application state"),
+    ("ja_v3_manifest_mtime", "the manifest mtime must cache in Application state"),
+    ("DateLastModified", "the loader must compare the file's DateLastModified"),
+    ("__manifest_duplicates", "duplicate names must live on the request config"),
+    ("__manifest_broken", "the broken flag must live on the request config"),
+    ('JaDictGet(config, "query_manifest"', "the loader must read the query_manifest config entry"),
+    ("Application.Lock", "replacing the cached text must take the Application lock"),
+    ("JaJsonParse(CStr(textValue))", "the manifest must parse through the adapter JSON reader"),
     ("connection_string is never read from the manifest", "the manifest must never carry a connection string"),
 ):
     if needle not in v3_db_text:
         BAD.append(v3_path + ": " + why + ": " + needle)
+for banned, why in (
+    ("ja_v3_manifest_cache", "the parsed merge must never cache in Application state (objects cannot be stored there)"),
+    ('Application("ja_v3_manifest_duplicates")', "duplicate names must never cache in Application state"),
+    ('Application("ja_v3_manifest_broken")', "the broken flag must never cache in Application state"),
+    ("JaV3ReplayManifest", "the cached-merge replay must be gone (no object is cached any more)"),
+):
+    if banned in v3_db_text:
+        BAD.append(v3_path + ": " + why + ": " + banned)
 if 'JaV3ManifestDuplicate(config, name)' not in v3_db_text or 'JaV3ManifestDuplicate(config, nameValue)' not in v3_db_text:
     BAD.append(v3_path + ": read, write and batch must all refuse a duplicate name with 500")
 if "declared both inline and in the query manifest" not in v3_db_text:
@@ -1090,8 +1195,12 @@ else:
     loader_body = loader_match.group(0)
     if "JaAssign merged(" in loader_body or "JaAssign queries(" in loader_body:
         BAD.append(v3_path + ": JaV3LoadManifest must not JaAssign into a Dictionary item (ByRef); use JaDictSet")
-    if "JaV3ReplayManifest config, loaded" not in loader_body:
-        BAD.append(v3_path + ": JaV3LoadManifest must replay the cached merge into each request config")
+    if "JaV3ManifestFileMtime(fullPath, fileMtime)" not in loader_body:
+        BAD.append(v3_path + ": JaV3LoadManifest must stat the manifest file per request (DateLastModified)")
+    if "JaV3ReadManifestText(fullPath)" not in loader_body:
+        BAD.append(v3_path + ": JaV3LoadManifest must re-read the manifest file when its mtime changed")
+    if "JaV3SetManifestDuplicates config, dups" not in loader_body:
+        BAD.append(v3_path + ": JaV3LoadManifest must keep the duplicate set on the request config")
     if "CLng(" not in loader_body:
         BAD.append(v3_path + ": JaV3LoadManifest must read counts with CLng")
 # The example documents the setting and the generator can emit a
@@ -1101,6 +1210,7 @@ generator_text_manifest = read_text(os.path.join(REPO_ROOT, "conformance", "gene
 for needle, why in (
     ("query_manifest", "the generated config must carry the query_manifest entry in manifest-only mode"),
     ("manifest-only", "the generator must support the manifest-only deployment"),
+    ("manifest-duplicate", "the generator must support the manifest-duplicate deployment (case 140 on IIS)"),
     ("manifestFixture", "the generator must read the shared manifest file"),
 ):
     if needle not in generator_text_manifest:
@@ -1109,4 +1219,4 @@ for needle, why in (
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; body reads run through the shared read core with method POST and JSON-typed paging (page/size integers, total boolean), batch reads hold 1 to 20 independent entries with no transaction across them, and read shapes classify before the Idempotency-Key gate; tracking statements in every adapter stay portable (integer 0/1 claimed, no SQL LIMIT); keyset paging selects by after-presence, refuses page/total beside it and a missing declaration, validates the cursor (base64url, v=1, arity, scalars) and mints next from the last row (missing/NULL is 500), wraps the filtered SQL with the portable condition and ORDER BY and a size+1 limit with no COUNT, and the configuration check validates the declaration; query time limits apply per statement as CommandTimeout with a 504 timeout where ADO reports it, and the request id resolves once per v3 request and rides responses, logs and the hook context; upload cases: the ASP config generator carries the fixture upload policy and an unknown upload type is 415 unsupported_type; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops; the shared query manifest loads once per application (Application-cached, locked first load, JaJsonParse) and merges into config queries with JaDictSet, duplicates answer 500 and report in the check, a broken manifest only sets the broken flag, and the generator can emit a manifest-only config")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; body reads run through the shared read core with method POST and JSON-typed paging (page/size integers, total boolean), batch reads hold 1 to 20 independent entries with no transaction across them, and read shapes classify before the Idempotency-Key gate; tracking statements in every adapter stay portable (integer 0/1 claimed, no SQL LIMIT); keyset paging selects by after-presence, refuses page/total beside it and a missing declaration, validates the cursor (base64url, v=1, arity, scalars) and mints next from the last row (missing/NULL is 500), wraps the filtered SQL with the portable condition and ORDER BY and a size+1 limit with no COUNT, and the configuration check validates the declaration; query time limits apply per statement as CommandTimeout with a 504 timeout where ADO reports it, and the request id resolves once per v3 request and rides responses, logs and the hook context; upload cases: the ASP config generator carries the fixture upload policy and an unknown upload type is 415 unsupported_type; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops; the shared query manifest caches only plain values in Application (raw text, path, DateLastModified), stats the file per request and re-reads only on change (lock only to replace the cache), parses the cached text per request and merges into the request config with JaDictSet, duplicates answer 500 and report in the check from the request config, a broken manifest only sets the broken flag there, every Application write in the adapter is provably a plain value, and the generator can emit a manifest-only config")

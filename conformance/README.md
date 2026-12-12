@@ -196,7 +196,13 @@ fixture's auth header. Per adapter:
   shared manifest beside `config.asp` — copy `conformance/manifest.json`
   there as shown, so the deployed ASP adapter reads the same file the
   in-process harnesses load. Without `manifest-only` the generator emits
-  the inline declarations exactly as before.
+  the inline declarations exactly as before. The `manifest-duplicate` mode
+  additionally declares the fixture's `inline_queries` (case 140's
+  duplicate probe) inline beside the manifest pointer, so an IIS run
+  exercises the duplicate rule through the ASP manifest-loading path: the
+  probe answers `500 server_error` and the configuration check reports it.
+  Use `manifest-duplicate` for the IIS conformance deployment so case 140
+  runs there too.
 
   Copy the adapter under src/adapters/asp/ to an IIS site, put the generated `config.asp`
   beside `json_adapter.asp` (it is the private, uncommitted deployment

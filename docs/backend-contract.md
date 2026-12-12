@@ -1003,10 +1003,14 @@ Rules, identical in every adapter:
   queries and never silently runs a different query than the file declares.
 - The manifest is read in the adapter's own idiom and cadence: PHP reads it
   per request (its configuration is re-read per request), .NET and JSP read
-  it when the adapter configuration loads, and Classic ASP reads it on the
-  first v3 request of the application (then caches it in Application state,
-  re-read when the application recycles). Editing the file takes effect on
-  the adapter's next configuration load.
+  it when the adapter configuration loads, and Classic ASP stats the file
+  on every v3 request and re-reads it only when its path or
+  last-modified time changed (caching only the raw text — plain values —
+  in Application state, never objects, which IIS refuses there; the
+  parsed merge and the duplicate/broken state are computed per request
+  on the request's own config). Editing the file takes effect on the
+  adapter's next configuration load — for Classic ASP, on the next
+  request after the edit.
 
 #### B.3.3. Generated TypeScript types
 

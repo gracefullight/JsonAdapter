@@ -96,8 +96,10 @@ carry its own `idempotency_table` entry. `cfg("paging")`
 file whose `queries` object holds the same v3 definitions (contract
 B.3.2; the format is
 [../../../docs/query-manifest.schema.json](../../../docs/query-manifest.schema.json)),
-and this adapter loads them on the first v3 request (cached in Application
-state, re-read when the application recycles). The file holds no secrets —
+and this adapter loads them from it (only the raw text, path and
+last-modified time are cached in Application state — plain values;
+the parsed merge is computed per request, so an edited manifest takes
+effect on the next request, no recycle needed). The file holds no secrets —
 connections are named there and the connection strings stay in this config
 — so a site running Classic ASP and another adapter writes the queries
 once. Inline `JaV3QueryDef` entries keep working alongside it; a name

@@ -24,34 +24,43 @@ Function JaV3FindQuery(config, name)
     End If
 End Function
 
+' The per-request manifest state lives on the request's own config
+' Dictionary under these keys (never in Application state, which cannot
+' hold objects at all — see JaV3LoadManifest):
+'   "__manifest_broken": True/False, set by the loader every request.
+'   "__manifest_duplicates": a Dictionary name -> True (plus "__count"),
+'     set by the loader every request.
+' JaV3FindQuery runs the loader before a lookup, and the engines ask
+' JaV3ManifestDuplicate right after it, so both keys are present by the
+' time either is read; the Exists tests below keep a config that never
+' ran the loader (a direct check call) safe.
+'
 ' True when the shared manifest (contract B.3.2) could not be read or
 ' parsed: the configuration check reports it, manifest queries stay
-' unavailable, and inline ones keep serving. Reads the flag the loader
-' stashed in Application state (JaV3LoadManifest); with no manifest
-' configured it is False.
+' unavailable, and inline ones keep serving.
 Function JaV3ManifestBroken(config)
     Dim flagValue
     JaV3ManifestBroken = False
-    On Error Resume Next
-    flagValue = Application("ja_v3_manifest_broken")
-    If Err.Number <> 0 Then Err.Clear
-    On Error GoTo 0
+    If config Is Nothing Then Exit Function
+    If Not IsObject(config) Then Exit Function
+    If Not config.Exists("__manifest_broken") Then Exit Function
+    flagValue = config("__manifest_broken")
     If flagValue = True Then JaV3ManifestBroken = True
 End Function
 
 ' True when name is declared both inline and in the manifest (contract
 ' B.3.2): the configuration check reports it and a request for it answers
-' 500. The loader stashes the duplicate names in Application state
-' ("ja_v3_manifest_duplicates", a Dictionary name -> True plus "__count");
-' reading a missing key would create it, so the Exists test comes first
-' and the membership test is nested (VBScript And does not short-circuit).
+' 500. The duplicates set lives on this request's config (see above);
+' reading a missing part of it must never create a key, so Exists comes
+' first and the membership test is nested (VBScript And does not
+' short-circuit).
 Function JaV3ManifestDuplicate(config, name)
     Dim dups
     JaV3ManifestDuplicate = False
-    On Error Resume Next
-    JaAssign dups, Application("ja_v3_manifest_duplicates")
-    If Err.Number <> 0 Then Err.Clear
-    On Error GoTo 0
+    If config Is Nothing Then Exit Function
+    If Not IsObject(config) Then Exit Function
+    If Not config.Exists("__manifest_duplicates") Then Exit Function
+    JaAssign dups, config("__manifest_duplicates")
     If JaIsDict(dups) Then
         If dups.Exists(CStr(name)) Then
             JaV3ManifestDuplicate = True
@@ -59,120 +68,177 @@ Function JaV3ManifestDuplicate(config, name)
     End If
 End Function
 
-' Reads the shared query manifest once per application (contract B.3.2)
-' and merges its queries into config("queries"): a manifest-only name is
-' added (as a Dictionary in exactly the shape JaV3QueryDef builds); a
-' name also declared inline keeps the inline definition and is recorded
-' as a duplicate. A missing or unparsable manifest sets the broken flag
-' and merges nothing — inline queries keep serving. The parsed merge is
-' cached in Application state, so the file is read on the first v3
-' request after a recycle, like the configuration check; editing it
-' takes effect when the application recycles. config("query_manifest")
-' names the file (a filesystem path; a relative path resolves under the
-' web root through Server.MapPath). This is the single reading of the
-' file: JaJsonParse does the JSON, and every field of the wrong shape
-' reads as its absent default (a non-array list as Empty, a fractional
-' timeout through JaV3TimeoutValue's whole-seconds rule), so the ordinary
-' per-query rules report it and a request answers its existing 500. The
-' optional param_types/row type hints are generator-only and ignored.
+' Loads the shared query manifest (contract B.3.2) into this request's
+' config. Application state cannot hold objects on IIS (ASP 0197:
+' apartment-threaded objects such as Scripting.Dictionary are refused,
+' and a plain assignment without Set would evaluate the default
+' property), so only plain values are cached there:
+'   "ja_v3_manifest_text": the manifest's raw JSON text (String)
+'   "ja_v3_manifest_path": the resolved file path it was read from
+'   "ja_v3_manifest_mtime": its DateLastModified when read (Date)
+' Each request stats the configured file (one FileSystemObject
+' DateLastModified call): only when the path or mtime differs from the
+' cache is the file re-read, and Application.Lock is taken only to
+' replace the cached text. The text is parsed fresh into this request's
+' own Dictionaries every request, the merge is computed per request,
+' and the duplicate/broken state is kept on this request's config
+' ("__manifest_duplicates" / "__manifest_broken"). Editing the
+' manifest therefore takes effect on the next request, with no
+' application recycle. A manifest-only name joins config("queries") as
+' a Dictionary in exactly the shape JaV3QueryDef builds; a name also
+' declared inline keeps the inline definition and is recorded as a
+' duplicate. A missing or unparsable manifest sets the broken flag
+' and merges nothing — inline queries keep serving. config(
+' "query_manifest") names the file (a filesystem path; a relative path
+' resolves under the web root through Server.MapPath). This is the
+' single reading of the file: JaJsonParse does the JSON, and every
+' field of the wrong shape reads as its absent default (a non-array
+' list as Empty, a fractional timeout through JaV3TimeoutValue's
+' whole-seconds rule), so the ordinary per-query rules report it and a
+' request answers its existing 500. The optional param_types/row type
+' hints are generator-only and ignored.
 Sub JaV3LoadManifest(config)
-    Dim pathValue, root, queriesObj, manifestQueries, inlineQueries
-    Dim loaded, broken, qname, qdef, merged, dups, entry
-    On Error Resume Next
-    ' Fast path: once loaded (or found broken) for this application, the
-    ' merge is already in config("queries") — but config is per-request
-    ' (JaConfig runs per request), so the Application-cached merge must
-    ' be replayed into config("queries") each time. The cached merge is
-    ' a Dictionary { "__loaded": True, "queries": <Dictionary>,
-    ' "duplicates": <Dictionary>, "broken": <True/False> }.
-    JaAssign loaded, Application("ja_v3_manifest_cache")
-    If Err.Number <> 0 Then Err.Clear
-    On Error GoTo 0
-    If JaIsDict(loaded) Then
-        If loaded.Exists("__loaded") Then
-            ' Replay the cached merge into this request's config.
-            JaV3ReplayManifest config, loaded
-            Exit Sub
-        End If
-    End If
-    ' Not loaded yet for this application: take the lock only now, so
-    ' two first requests racing after a recycle do not both read the file.
-    On Error Resume Next
-    Application.Lock
-    If Err.Number <> 0 Then
-        Err.Clear
-        Application.Unlock
-        If Err.Number <> 0 Then Err.Clear
-        On Error GoTo 0
-        Exit Sub
-    End If
-    JaAssign loaded, Application("ja_v3_manifest_cache")
-    If Err.Number <> 0 Then Err.Clear
-    Application.Unlock
-    If Err.Number <> 0 Then Err.Clear
-    On Error GoTo 0
-    If JaIsDict(loaded) Then
-        If loaded.Exists("__loaded") Then
-            JaV3ReplayManifest config, loaded
-            Exit Sub
-        End If
-    End If
+    Dim pathValue, fullPath, textValue, cachedPath, cachedMtime
+    Dim freshText, root, queriesObj, manifestQueries, inlineQueries
+    Dim broken, merged, dups, entry, inlineName, manifestName
+    Dim fileMtime, haveMtime, pathChanged, mtimeChanged, statOk
+    If config Is Nothing Then Exit Sub
+    If Not IsObject(config) Then Exit Sub
 
-    ' First load: read the configured path, if any.
     pathValue = ""
     If config.Exists("query_manifest") Then
         pathValue = Trim(CStr(JaDictGet(config, "query_manifest", "")))
     End If
-    broken = False
-    Set manifestQueries = Server.CreateObject("Scripting.Dictionary")
-    Set root = Nothing
-    If pathValue <> "" Then
-        Dim textValue
-        textValue = JaV3ReadManifestText(pathValue)
-        If textValue = "" Then
-            broken = True
-        Else
-            On Error Resume Next
-            JaAssign root, JaJsonParse(textValue)
-            If Err.Number <> 0 Then
-                Err.Clear
-                broken = True
-            End If
-            On Error GoTo 0
-            If Not broken Then
-                If Not JaIsDict(root) Then
-                    broken = True
-                Else
-                    If Not root.Exists("queries") Then
-                        broken = True
-                    End If
-                End If
-            End If
-            If Not broken Then
-                JaAssign queriesObj, JaDictGet(root, "queries", Nothing)
-                If JaIsDict(queriesObj) Then
-                    Set manifestQueries = queriesObj
-                Else
-                    broken = True
-                End If
+
+    ' Nothing configured: clear this request's manifest state (config
+    ' may be a cached Application config in some hosts) and serve
+    ' inline queries exactly as before.
+    If pathValue = "" Then
+        JaV3SetManifestState config, False, False
+        Exit Sub
+    End If
+    fullPath = JaV3ManifestResolvedPath(pathValue)
+
+    ' Stat the file (cheap, per request): its DateLastModified decides
+    ' whether the cached text is still current. A file that cannot be
+    ' statted counts as changed, so the read below reports it broken.
+    haveMtime = False
+    fileMtime = Empty
+    statOk = JaV3ManifestFileMtime(fullPath, fileMtime)
+    If statOk Then haveMtime = True
+
+    ' Read the cached plain values (never objects). A missing key
+    ' reads as Empty through the guarded reads below.
+    On Error Resume Next
+    JaAssign cachedPath, Application("ja_v3_manifest_path")
+    If Err.Number <> 0 Then Err.Clear
+    JaAssign cachedMtime, Application("ja_v3_manifest_mtime")
+    If Err.Number <> 0 Then Err.Clear
+    On Error GoTo 0
+
+    pathChanged = True
+    If Not IsEmpty(cachedPath) Then
+        If CStr(cachedPath) = fullPath Then pathChanged = False
+    End If
+    mtimeChanged = True
+    If haveMtime Then
+        If Not IsEmpty(cachedMtime) Then
+            If Not IsNull(cachedMtime) Then
+                On Error Resume Next
+                If CDate(fileMtime) = CDate(cachedMtime) Then mtimeChanged = False
+                If Err.Number <> 0 Then Err.Clear
+                On Error GoTo 0
             End If
         End If
     End If
 
-    ' Build the merge: inline definitions keep their slot; a manifest
-    ' name that is not inline joins; a name in both is a duplicate.
+    ' Fresh text: the cached text when path and mtime are unchanged,
+    ' else a re-read. The lock is taken only to replace the cache.
+    textValue = ""
+    freshText = False
+    If pathChanged Or mtimeChanged Then
+        textValue = JaV3ReadManifestText(fullPath)
+        freshText = True
+    Else
+        On Error Resume Next
+        JaAssign textValue, Application("ja_v3_manifest_text")
+        If Err.Number <> 0 Then Err.Clear
+        On Error GoTo 0
+        If IsEmpty(textValue) Then
+            ' The cache vanished between the stat and the read (another
+            ' recycle): fall back to reading the file now.
+            textValue = JaV3ReadManifestText(fullPath)
+            freshText = True
+        End If
+    End If
+    If freshText Then
+        On Error Resume Next
+        Application.Lock
+        If Err.Number <> 0 Then
+            Err.Clear
+        Else
+            Application("ja_v3_manifest_text") = CStr(textValue)
+            If Err.Number <> 0 Then Err.Clear
+            Application("ja_v3_manifest_path") = CStr(fullPath)
+            If Err.Number <> 0 Then Err.Clear
+            If haveMtime Then
+                Application("ja_v3_manifest_mtime") = CDate(fileMtime)
+            Else
+                Application("ja_v3_manifest_mtime") = ""
+            End If
+            If Err.Number <> 0 Then Err.Clear
+            Application.Unlock
+            If Err.Number <> 0 Then Err.Clear
+        End If
+        On Error GoTo 0
+    End If
+
+    ' Parse this request's own Dictionaries from the (cached) text.
+    broken = False
+    Set manifestQueries = Server.CreateObject("Scripting.Dictionary")
+    Set root = Nothing
+    If textValue = "" Or IsEmpty(textValue) Then
+        broken = True
+    Else
+        On Error Resume Next
+        JaAssign root, JaJsonParse(CStr(textValue))
+        If Err.Number <> 0 Then
+            Err.Clear
+            broken = True
+        End If
+        On Error GoTo 0
+        If Not broken Then
+            If Not JaIsDict(root) Then
+                broken = True
+            Else
+                If Not root.Exists("queries") Then
+                    broken = True
+                End If
+            End If
+        End If
+        If Not broken Then
+            JaAssign queriesObj, JaDictGet(root, "queries", Nothing)
+            If JaIsDict(queriesObj) Then
+                Set manifestQueries = queriesObj
+            Else
+                broken = True
+            End If
+        End If
+    End If
+    If broken Then manifestQueries.RemoveAll
+
+    ' Build this request's merge: inline definitions keep their slot;
+    ' a manifest-only name joins; a name in both is a duplicate.
     Set inlineQueries = Server.CreateObject("Scripting.Dictionary")
     If config.Exists("queries") Then
         Set inlineQueries = config("queries")
     End If
     Set merged = Server.CreateObject("Scripting.Dictionary")
-    Dim inlineName
     For Each inlineName In inlineQueries.Keys
         JaDictSet merged, CStr(inlineName), inlineQueries(inlineName)
     Next
     Set dups = Server.CreateObject("Scripting.Dictionary")
     dups.Add "__count", 0
-    Dim manifestName
     For Each manifestName In manifestQueries.Keys
         If merged.Exists(CStr(manifestName)) Then
             dups.Add CStr(manifestName), True
@@ -183,56 +249,107 @@ Sub JaV3LoadManifest(config)
         End If
     Next
 
-    ' Cache the merge and replay it into this request's config.
-    Set loaded = Server.CreateObject("Scripting.Dictionary")
-    loaded.Add "__loaded", True
-    JaDictSet loaded, "queries", merged
-    JaDictSet loaded, "duplicates", dups
-    loaded.Add "broken", broken
-    On Error Resume Next
-    Application.Lock
-    Application("ja_v3_manifest_cache") = loaded
-    Application("ja_v3_manifest_duplicates") = dups
-    Application("ja_v3_manifest_broken") = broken
-    Application.Unlock
-    If Err.Number <> 0 Then Err.Clear
-    On Error GoTo 0
-    JaV3ReplayManifest config, loaded
-End Sub
-
-' Replays a cached manifest merge (JaV3LoadManifest) into one request's
-' config: manifest-only queries join config("queries") (created when the
-' site declared none inline), inline definitions keep their slot, and
-' the duplicate/broken flags are restated for the check. Idempotent: a
-' name already present is never overwritten.
-Sub JaV3ReplayManifest(config, loaded)
-    Dim merged, queries, qname, qdef, dups
-    If Not JaIsDict(loaded) Then Exit Sub
-    JaAssign merged, JaDictGet(loaded, "queries", Nothing)
+    ' Replay the merge into this request's config and restate the
+    ' per-request manifest state on the config itself.
     If Not config.Exists("queries") Then
         config.Add "queries", Server.CreateObject("Scripting.Dictionary")
     End If
+    Dim queries
     Set queries = config("queries")
-    If JaIsDict(merged) Then
-        For Each qname In merged.Keys
-            If Not queries.Exists(CStr(qname)) Then
-                JaAssign qdef, merged(qname)
-                JaDictSet queries, CStr(qname), qdef
-            End If
-        Next
-    End If
-    JaAssign dups, JaDictGet(loaded, "duplicates", Nothing)
-    On Error Resume Next
-    Application("ja_v3_manifest_duplicates") = dups
-    Application("ja_v3_manifest_broken") = JaDictGet(loaded, "broken", False)
-    If Err.Number <> 0 Then Err.Clear
-    On Error GoTo 0
+    For Each inlineName In merged.Keys
+        If Not queries.Exists(CStr(inlineName)) Then
+            JaAssign entry, merged(inlineName)
+            JaDictSet queries, CStr(inlineName), entry
+        End If
+    Next
+    JaV3SetManifestDuplicates config, dups
+    JaV3SetManifestState config, broken, True
 End Sub
 
-' Reads a manifest file's text (UTF-8 through ADODB.Stream, the same
-' reading JaReadRequestBodyUtf8 uses for a request body). "" when the
-' file cannot be read: a missing file and an empty file are both
-' unparsable, so the loader reports either the same way.
+' Resolves a manifest path to the file it names: a rooted (drive or
+' UNC) path reads as written; any other path resolves under the web
+' root through Server.MapPath (the same place config.asp lives).
+Function JaV3ManifestResolvedPath(pathValue)
+    Dim fullPath
+    fullPath = CStr(pathValue)
+    On Error Resume Next
+    If InStr(2, pathValue, ":") = 0 Then
+        If Left(pathValue, 1) <> "\" Then
+            If Left(pathValue, 1) <> "/" Then
+                fullPath = Server.MapPath(pathValue)
+            End If
+        End If
+    End If
+    If Err.Number <> 0 Then Err.Clear
+    On Error GoTo 0
+    JaV3ManifestResolvedPath = CStr(fullPath)
+End Function
+
+' The manifest file's DateLastModified through one FileSystemObject
+' call, into mtimeOut (a Date). False when the file cannot be statted
+' (missing, unreadable): the caller treats that as changed and reports
+' the manifest broken when the read below also fails.
+Function JaV3ManifestFileMtime(fullPath, ByRef mtimeOut)
+    Dim fso, folder, file
+    JaV3ManifestFileMtime = False
+    mtimeOut = Empty
+    On Error Resume Next
+    Set fso = Server.CreateObject("Scripting.FileSystemObject")
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    Set file = fso.GetFile(CStr(fullPath))
+    If Err.Number <> 0 Then
+        Err.Clear
+        Set fso = Nothing
+        On Error GoTo 0
+        Exit Function
+    End If
+    mtimeOut = file.DateLastModified
+    If Err.Number <> 0 Then
+        Err.Clear
+        Set file = Nothing
+        Set fso = Nothing
+        On Error GoTo 0
+        Exit Function
+    End If
+    Set file = Nothing
+    Set fso = Nothing
+    On Error GoTo 0
+    JaV3ManifestFileMtime = True
+End Function
+
+' Records this request's broken flag on its config (config state, never
+' Application state). When hasValue is False the flag is cleared (no
+' manifest configured); otherwise present is stored as a plain Boolean.
+Sub JaV3SetManifestState(config, present, hasValue)
+    If config Is Nothing Then Exit Sub
+    If Not IsObject(config) Then Exit Sub
+    If config.Exists("__manifest_broken") Then config.Remove "__manifest_broken"
+    If hasValue Then
+        If present Then
+            config.Add "__manifest_broken", True
+        Else
+            config.Add "__manifest_broken", False
+        End If
+    End If
+End Sub
+
+' Records this request's duplicate-name set on its config. The set is a
+' Dictionary (name -> True, plus "__count"), held on the request's own
+' config only — Application state never carries it.
+Sub JaV3SetManifestDuplicates(config, dups)
+    If config Is Nothing Then Exit Sub
+    If Not IsObject(config) Then Exit Sub
+    If config.Exists("__manifest_duplicates") Then config.Remove "__manifest_duplicates"
+    JaDictSet config, "__manifest_duplicates", dups
+End Sub
+
+' Reads a manifest file's text (the caller passes the resolved path;
+' a relative path still resolves here so a direct call behaves the
+' same). "" when the file cannot be read.
 Function JaV3ReadManifestText(pathValue)
     Dim fullPath, stm, textValue
     JaV3ReadManifestText = ""
@@ -4026,8 +4143,10 @@ Function JaV3CheckConfig(config)
     ' there as the inline one, so it is not double-reported). Manifest
     ' queries are merged into config("queries") by JaV3LoadManifest, so the
     ' loop below checks them with the same rules. The loader runs first
-    ' here (it is idempotent and cached), so the check sees the merged set
-    ' even when it is the first v3 touch of the application.
+    ' here (cheap after the first request: it stats the file and parses
+    ' the cached text), so the check sees the merged set even when it is
+    ' the first v3 touch of the application, and reads the duplicate set
+    ' and broken flag from this request's own config.
     JaV3LoadManifest config
     If JaV3ManifestBroken(config) Then
         Dim manifestPathValue
@@ -4038,10 +4157,10 @@ Function JaV3CheckConfig(config)
         JaV3AddProblem problems, "the configured query manifest (" & manifestPathValue & ") could not be read or parsed."
     End If
     Dim manifestDups, manifestDupCount
-    On Error Resume Next
-    JaAssign manifestDups, Application("ja_v3_manifest_duplicates")
-    If Err.Number <> 0 Then Err.Clear
-    On Error GoTo 0
+    Set manifestDups = Nothing
+    If config.Exists("__manifest_duplicates") Then
+        JaAssign manifestDups, config("__manifest_duplicates")
+    End If
     If JaIsDict(manifestDups) Then
         manifestDupCount = CLng(manifestDups("__count"))
         Dim manifestDupName

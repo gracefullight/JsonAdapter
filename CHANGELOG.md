@@ -34,6 +34,20 @@
 
 ### Added
 
+* Classic ASP manifest cache fix (review of this change): the ASP loader
+  no longer stores Scripting.Dictionary objects in Application state
+  (IIS refuses apartment-threaded objects there, ASP 0197, so nothing was
+  ever cached and inline definitions silently won over duplicates). It
+  now caches only plain values (the manifest's raw text, resolved path
+  and `DateLastModified`), stats the file per request, re-reads only on
+  change (the lock is taken only to replace the cache), and computes the
+  merged queries, duplicate set and broken flag per request on the
+  request's own config — so an edited manifest takes effect on the next
+  request and a duplicate answers `500 server_error` as contracted. New
+  conformance case 140 (the duplicate probe, declared inline via the
+  fixture beside the manifest) runs in every harness and, in the
+  generator's `manifest-duplicate` mode, on IIS. `scripts/check-asp.py`
+  now refuses any Application write that is not provably a plain value.
 * A runnable `examples/quickstart-php/` example (PHP built-in server +
   SQLite, two commands) using the real PHP adapter referenced in place
   from `src/adapters/php`, with a seed script, a v3 config

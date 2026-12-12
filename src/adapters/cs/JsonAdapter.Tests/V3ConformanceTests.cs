@@ -399,11 +399,40 @@ public sealed class V3ConformanceTests
         // The shared manifest (contract B.3.2): the fixture's queries live
         // in conformance/manifest.json and load through the adapter's own
         // V3.Manifest support at startup, so the suite proves every
-        // adapter reads the same file the same way. No inline v3 queries
-        // are declared here (the factory's base config is replaced by
-        // isolateConfig, so nothing inline leaks in).
+        // adapter reads the same file the same way. The fixture's
+        // `inline_queries` are the one declared-inline set (case 140's
+        // duplicate probe); the factory's base config is replaced by
+        // isolateConfig, so nothing else inline leaks in.
         var manifest = (string?)Fixture["manifest"] ?? "conformance/manifest.json";
         config["JsonAdapter:V3:Manifest"] = Path.Combine(Root, manifest);
+        if (Fixture["inline_queries"] is JsonObject inlineQueries)
+        {
+            foreach (var (name, node) in inlineQueries)
+            {
+                var q = node!.AsObject();
+                var prefix = $"JsonAdapter:V3:Queries:{name}";
+                config[$"{prefix}:Kind"] = (string?)q["kind"];
+                config[$"{prefix}:Connection"] = (string?)q["connection"];
+                config[$"{prefix}:Sql"] = (string?)q["sql"];
+                IndexList(config, $"{prefix}:Params", q["params"]);
+                IndexList(config, $"{prefix}:ArrayParams", q["array_params"]);
+                IndexList(config, $"{prefix}:ServerParams", q["server_params"]);
+                IndexList(config, $"{prefix}:Filters", q["filters"]);
+                if (q["keyset"] is JsonArray keyset)
+                {
+                    for (var i = 0; i < keyset.Count; i++)
+                    {
+                        var entry = keyset[i]!.AsObject();
+                        config[$"{prefix}:Keyset:{i}:Column"] = (string?)entry["column"];
+                        config[$"{prefix}:Keyset:{i}:Order"] = (string?)entry["order"];
+                    }
+                }
+                if (q["timeout"] is not null)
+                {
+                    config[$"{prefix}:Timeout"] = q["timeout"]!.ToString();
+                }
+            }
+        }
 
         // Upload policy from the fixture: folders point at the per-case
         // scratch directory; the adapter refuses an upload into a folder

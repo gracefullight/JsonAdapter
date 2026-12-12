@@ -73,8 +73,12 @@ Function JaConfig()
     ' declared in both places is a configuration problem (the check reports
     ' it, that query answers 500), and a missing or unparsable manifest is
     ' reported by the check and makes only the manifest queries
-    ' unavailable. A relative path resolves under the web root. The JSON
-    ' Schema lives at ../../../docs/query-manifest.schema.json.
+    ' unavailable. A relative path resolves under the web root. The adapter
+    ' stats the file per request and re-reads it only when it changed
+    ' (only the raw text is cached in Application state -- plain values,
+    ' never objects, which IIS refuses there), so an edited manifest takes
+    ' effect on the next request. The JSON Schema lives at
+    ' ../../../docs/query-manifest.schema.json.
     ' cfg.Add "query_manifest", "C:\inetpub\app\queries.manifest.json"
 
     ' Read paging bounds.

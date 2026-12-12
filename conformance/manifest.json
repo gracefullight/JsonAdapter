@@ -143,6 +143,12 @@
       "connection": "main",
       "sql": "SELECT id, name, photo FROM users_with_photo ORDER BY id",
       "params": []
+    },
+    "duplicateProbe": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, age, status FROM users WHERE id = :id",
+      "params": ["id"]
     }
   }
 }

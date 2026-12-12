@@ -457,7 +457,9 @@ public class V3ConformanceTest {
         // in conformance/manifest.json; the harness points the config at it
         // and loads it through the adapter's own queryManifest support, so
         // the suite proves every adapter reads the same file the same way.
-        // No inline v3 queries are built below.
+        // The fixture's `inline_queries` are the one declared-inline set
+        // (case 140's duplicate probe), built below before the manifest
+        // loads, exactly as a JSONC config would declare them.
         cfg.queryManifest = ROOT.resolve(fixture.path("manifest").asText("conformance/manifest.json")).toString();
 
         Iterator<Map.Entry<String, JsonNode>> connections = fixture.path("connections").fields();
@@ -476,6 +478,46 @@ public class V3ConformanceTest {
             v2User.filters.addAll(List.of("id", "name", "age", "status"));
             host.queries.put("v2GetUser", v2User);
             cfg.hosts.put(connection.getKey(), host);
+        }
+
+        // The fixture's declared-inline queries (case 140's duplicate
+        // probe), attached to their connection's host before the manifest
+        // loads, exactly as a JSONC config declares them.
+        JsonNode inlineQueries = fixture.path("inline_queries");
+        if (inlineQueries.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> inline = inlineQueries.fields();
+            while (inline.hasNext()) {
+                Map.Entry<String, JsonNode> entry = inline.next();
+                JsonNode q = entry.getValue();
+                String connection = q.path("connection").asText("main");
+                AdapterConfig.HostConfig host = cfg.hosts.get(connection);
+                if (host == null) {
+                    host = new AdapterConfig.HostConfig();
+                    cfg.hosts.put(connection, host);
+                }
+                AdapterConfig.QueryConfig qc = new AdapterConfig.QueryConfig();
+                qc.kind = q.path("kind").asText();
+                qc.connection = connection;
+                qc.sql = q.path("sql").asText();
+                addStrings(qc.params, q.get("params"));
+                addStrings(qc.arrayParams, q.get("array_params"));
+                addStrings(qc.serverParams, q.get("server_params"));
+                addStrings(qc.filters, q.get("filters"));
+                JsonNode keyset = q.get("keyset");
+                if (keyset != null) {
+                    qc.hasKeyset = true;
+                    if (keyset.isArray()) {
+                        for (JsonNode keysetEntry : keyset) {
+                            AdapterConfig.KeysetColumn column = new AdapterConfig.KeysetColumn();
+                            column.column = keysetEntry.path("column").asText(null);
+                            column.order = keysetEntry.path("order").asText(null);
+                            qc.keyset.add(column);
+                        }
+                    }
+                }
+                qc.timeout = q.hasNonNull("timeout") ? q.get("timeout").intValue() : null;
+                host.queries.put(entry.getKey(), qc);
+            }
         }
 
         // Load the shared manifest through the adapter's own support (the

@@ -186,9 +186,14 @@ final class V3ConformanceTest extends TestCase
         // The shared manifest (contract B.3.2): the fixture's queries live
         // in conformance/manifest.json and load through the adapter's own
         // `v3.manifest` support, so the suite proves every adapter reads
-        // the same file the same way. No inline v3 queries are declared.
+        // the same file the same way. The fixture's `inline_queries` are
+        // the one declared-inline set (case 140's duplicate probe): every
+        // other query comes only from the manifest.
         $manifestPath = dirname(__DIR__, 4) . '/' . ($this->fixture['manifest'] ?? 'conformance/manifest.json');
         $queries = [];
+        foreach (($this->fixture['inline_queries'] ?? []) as $name => $query) {
+            $queries[$name] = $query;
+        }
 
         $hook = null;
         if ($authMode !== null && $authMode !== 'none') {
