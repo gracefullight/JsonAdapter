@@ -17,9 +17,7 @@
         "age": 22,
         "status": "active"
       },
-      "uploads": [
-        "images/seeded-photo.png"
-      ]
+      "uploads": ["images/seeded-photo.png"]
     }
   },
   "expect": {

@@ -17,9 +17,7 @@
         "age": 22,
         "status": "active"
       },
-      "uploads": [
-        "images/taken-photo.png"
-      ]
+      "uploads": ["images/taken-photo.png"]
     }
   },
   "expect": {

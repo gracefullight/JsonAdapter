@@ -153,6 +153,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
 
         string name;
+        List<string>? uploadsClaim = null;
         Dictionary<string, object?> requestParams = [];
         List<object?>? rawFilters = null;
         string? pageText = null;
@@ -205,7 +206,6 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             // auth, like the rest of the body; anything but null/absent means
             // the caller asked to claim files. Table resolution happens once
             // the write's connection is known, below and in the batch path.
-            List<string>? uploadsClaim = null;
             if (body.TryGetValue("uploads", out var uploadsValue))
             {
                 uploadsClaim = ParseUploadsClaim(uploadsValue);

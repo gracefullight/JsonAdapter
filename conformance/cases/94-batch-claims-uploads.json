@@ -33,10 +33,7 @@
           }
         }
       ],
-      "uploads": [
-        "doc/first.txt",
-        "doc/second.txt"
-      ]
+      "uploads": ["doc/first.txt", "doc/second.txt"]
     }
   },
   "expect": {

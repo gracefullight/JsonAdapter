@@ -289,7 +289,7 @@ final class V3ConformanceTest extends TestCase
                 self::assertSame($value, $actual, $label . ': header ' . $name);
             }
         }
-        self::assertMatches($expect['body'], $body, $label);
+        self::assertMatches($this->substituteGenerated($expect['body']), $body, $label);
         return [$status, $body];
     }
 
@@ -529,6 +529,31 @@ final class V3ConformanceTest extends TestCase
             $out[strtolower((string) $name)] = (string) $value;
         }
         return $out;
+    }
+
+    /**
+     * Replaces "$GENERATED_<FOLDER>_<EXTENSION>" strings with the upload
+     * path captured from an earlier step of this case (contract B.9).
+     */
+    private function substituteGenerated(mixed $value): mixed
+    {
+        if (is_array($value)) {
+            $out = [];
+            foreach ($value as $key => $item) {
+                $out[$key] = $this->substituteGenerated($item);
+            }
+            return $out;
+        }
+        if (is_string($value) && str_starts_with($value, '$GENERATED_')) {
+            $parts = explode('_', $value);
+            if (count($parts) === 3) {
+                $captured = $this->generatedPaths[strtolower($parts[1]) . '|' . strtolower($parts[2])] ?? null;
+                if (is_string($captured)) {
+                    return $captured;
+                }
+            }
+        }
+        return $value;
     }
 
     private function assertMatches(mixed $expected, mixed $actual, string $path): void

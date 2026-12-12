@@ -292,9 +292,10 @@ final class V3UploadTrackingTest extends TestCase
         );
 
         self::assertSame(201, $status);
-        // Both rows stay (skipped, never followed); no file was touched.
+        // Both seeded rows stay (skipped, never followed); the triggering
+        // upload's own fresh row is the third unclaimed row.
         $pdo = new PDO('sqlite:' . $this->dbFile);
-        self::assertSame(2, (int) $pdo->query('SELECT COUNT(*) FROM ja_uploads WHERE claimed = 0')->fetchColumn());
+        self::assertSame(3, (int) $pdo->query('SELECT COUNT(*) FROM ja_uploads WHERE claimed = 0')->fetchColumn());
     }
 
     public function testConfigCheckReportsTrackingProblems(): void

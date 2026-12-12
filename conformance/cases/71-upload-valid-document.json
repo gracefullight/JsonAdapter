@@ -32,6 +32,11 @@
       "url": {
         "$matcher": "generatedUrl",
         "prefix": "/storage/doc/"
+      },
+      "path": {
+        "$matcher": "generatedUploadPath",
+        "folder": "doc",
+        "extension": "txt"
       }
     }
   }

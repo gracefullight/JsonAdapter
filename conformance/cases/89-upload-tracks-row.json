@@ -20,15 +20,30 @@
       "folder": "images",
       "size": 67,
       "url": { "$matcher": "generatedUrl", "prefix": "/storage/images/" },
-      "path": { "$matcher": "generatedUploadPath", "folder": "images", "extension": "png" }
+      "path": {
+        "$matcher": "generatedUploadPath",
+        "folder": "images",
+        "extension": "png"
+      }
     }
   },
-  "after": { "method": "GET", "query": { "name": "listUploads", "params": {} } },
+  "after": {
+    "method": "GET",
+    "query": { "name": "listUploads", "params": {} }
+  },
   "expect_after": {
     "status": 200,
     "body": {
       "data": [
-        { "path": { "$matcher": "generatedUploadPath", "folder": "images", "extension": "png" }, "claimed": 0, "created_at": { "$matcher": "anyTimestamp" } }
+        {
+          "path": {
+            "$matcher": "generatedUploadPath",
+            "folder": "images",
+            "extension": "png"
+          },
+          "claimed": 0,
+          "created_at": { "$matcher": "anyTimestamp" }
+        }
       ]
     }
   }

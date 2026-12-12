@@ -20,9 +20,7 @@
         "age": 22,
         "status": "active"
       },
-      "uploads": [
-        "doc/photo-note.txt"
-      ]
+      "uploads": ["doc/photo-note.txt"]
     }
   },
   "repeat": {
@@ -37,9 +35,7 @@
         "age": 22,
         "status": "active"
       },
-      "uploads": [
-        "doc/photo-note.txt"
-      ]
+      "uploads": ["doc/photo-note.txt"]
     }
   },
   "after": {

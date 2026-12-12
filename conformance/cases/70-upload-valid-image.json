@@ -33,6 +33,11 @@
       "url": {
         "$matcher": "generatedUrl",
         "prefix": "/storage/images/"
+      },
+      "path": {
+        "$matcher": "generatedUploadPath",
+        "folder": "images",
+        "extension": "png"
       }
     }
   }

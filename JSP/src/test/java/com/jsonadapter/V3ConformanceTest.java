@@ -149,11 +149,11 @@ public class V3ConformanceTest {
         if (actualBody != null && actualBody.hasNonNull("path") && actualBody.hasNonNull("folder")
                 && actualBody.hasNonNull("file")) {
             String folderName = actualBody.get("folder").asText();
-            String fileName = actualBody.get("file").asText();
-            int dot = fileName.lastIndexOf('.');
+            String storedFile = actualBody.get("file").asText();
+            int dot = storedFile.lastIndexOf('.');
             if (dot > 0) {
                 generatedPaths.put(folderName.toLowerCase(Locale.ROOT) + "|"
-                        + fileName.substring(dot + 1).toLowerCase(Locale.ROOT),
+                        + storedFile.substring(dot + 1).toLowerCase(Locale.ROOT),
                         actualBody.get("path").asText());
             }
         }
