@@ -44,7 +44,14 @@ export type {
   QueryAllResult,
   QueryParams,
 } from './v3/query';
-export { batch, createIdempotencyKey, mutate, query, queryAll, where } from './v3/query';
+export {
+  batch,
+  createIdempotencyKey,
+  mutate,
+  query,
+  queryAll,
+  where,
+} from './v3/query';
 export { configure } from './v3/settings';
 export type {
   Filter,
