@@ -68,7 +68,9 @@
       "data": [
         {
           "path": "doc/photo-note.txt",
-          "claimed": 1,
+          "claimed": {
+            "$matcher": "truthy"
+          },
           "created_at": {
             "$matcher": "anyTimestamp"
           }

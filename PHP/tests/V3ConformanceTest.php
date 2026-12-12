@@ -271,6 +271,7 @@ final class V3ConformanceTest extends TestCase
         if (is_array($body) && isset($body['path']) && is_string($body['path'])) {
             $folder = is_string($body['folder'] ?? null) ? $body['folder'] : '';
             $extension = is_string($body['file'] ?? null) ? substr(strrchr($body['file'], '.'), 1) : '';
+            $extension = ltrim($extension, '.');
             $this->generatedPaths[$folder . '|' . $extension] = $body['path'];
             $this->generatedPaths['file|' . $body['file']] = $body['file'];
         }
@@ -592,6 +593,14 @@ final class V3ConformanceTest extends TestCase
                     return;
                 }
                 self::fail($path . ': expected the generated upload path for folder ' . $folder . ', got ' . json_encode($actual));
+            }
+            if ($kind === 'truthy') {
+                // claimed reads back as 1 on SQLite/.NET and true on H2
+                // BOOLEAN; only truthiness is checked (contract B.9).
+                if ($actual === 1 || $actual === true || $actual === '1' || $actual === 1.0) {
+                    return;
+                }
+                self::fail($path . ': expected a truthy claimed value, got ' . json_encode($actual));
             }
             if ($kind === 'anyTimestamp') {
                 // created_at is adapter-written "now" text (or a driver

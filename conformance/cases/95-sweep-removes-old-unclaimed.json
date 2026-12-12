@@ -93,7 +93,9 @@
         },
         {
           "path": "images/old-claimed.png",
-          "claimed": 1,
+          "claimed": {
+            "$matcher": "truthy"
+          },
           "created_at": {
             "$matcher": "anyTimestamp"
           }

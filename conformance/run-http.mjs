@@ -187,6 +187,11 @@ function matches(expected, actual) {
         tail.slice(dot + 1) === extension
       );
     }
+    if (expected.$matcher === 'truthy') {
+      // claimed reads back as 1 on SQLite/.NET and true on H2 BOOLEAN;
+      // only truthiness is checked (contract B.9).
+      return actual === 1 || actual === true || actual === '1';
+    }
     if (expected.$matcher === 'anyTimestamp') {
       // created_at is adapter-written "now" text (or a driver timestamp);
       // only its presence is checked.

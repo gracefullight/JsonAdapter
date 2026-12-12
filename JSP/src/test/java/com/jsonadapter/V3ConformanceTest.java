@@ -68,6 +68,7 @@ public class V3ConformanceTest {
             for (Path file : stream.filter(p -> p.getFileName().toString().endsWith(".json")).sorted().toList()) {
                 JsonNode kase = MAPPER.readTree(Files.readString(file));
                 String name = file.getFileName().toString();
+                UploadHandler.resetSweepGateForTest();
                 reseed(fixture);
                 // Uploads land in a per-case scratch directory, removed when
                 // the case (and its repeat/after observations) is done.
@@ -563,6 +564,15 @@ public class V3ConformanceTest {
                 return dot > 0
                         && tail.substring(0, dot).matches("[0-9a-f]{8,}")
                         && tail.substring(dot + 1).equals(extension);
+            }
+            if ("truthy".equals(matcher)) {
+                // claimed reads back as 1 on SQLite/.NET and true on H2
+                // BOOLEAN; only truthiness is checked (contract B.9).
+                if (actual == null) return false;
+                if (actual.isBoolean()) return actual.asBoolean();
+                if (actual.isNumber()) return actual.longValue() == 1;
+                if (actual.isTextual()) return "1".equals(actual.asText());
+                return false;
             }
             if ("anyTimestamp".equals(matcher)) {
                 if (actual == null) return false;

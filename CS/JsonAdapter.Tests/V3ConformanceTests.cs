@@ -59,6 +59,7 @@ public sealed class V3ConformanceTests
         // request headers itself, so repeat/after steps can run against the
         // same adapter and observe the state the first request left behind.
         // Reseed once, before the first step only.
+        UploadHandler.ResetSweepGateForTest();
         var probe = new JsonAdapterFactory(configureServices: _ => { });
         var dbFile = probe.DbFile;
         var otherFile = dbFile + ".other";
@@ -548,6 +549,15 @@ public sealed class V3ConformanceTests
                     && tail[..dot].Length >= 8
                     && tail[..dot].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
                     && tail[(dot + 1)..] == extension;
+            }
+            if (matcher == "truthy")
+            {
+                // claimed reads back as 1 on SQLite/.NET and true on H2
+                // BOOLEAN; only truthiness is checked (contract B.9).
+                return actual is JsonValue truthyValue
+                    && (truthyValue.TryGetValue(out bool flag) && flag
+                        || truthyValue.TryGetValue(out long number) && number == 1
+                        || truthyValue.TryGetValue(out string? text) && text == "1");
             }
             if (matcher == "anyTimestamp")
             {

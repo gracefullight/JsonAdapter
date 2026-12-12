@@ -64,14 +64,18 @@
       "data": [
         {
           "path": "doc/first.txt",
-          "claimed": 1,
+          "claimed": {
+            "$matcher": "truthy"
+          },
           "created_at": {
             "$matcher": "anyTimestamp"
           }
         },
         {
           "path": "doc/second.txt",
-          "claimed": 1,
+          "claimed": {
+            "$matcher": "truthy"
+          },
           "created_at": {
             "$matcher": "anyTimestamp"
           }
