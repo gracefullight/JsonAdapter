@@ -5,7 +5,7 @@
 하나의 JavaScript 파일으로 프론트엔드에서 데이터베이스까지 조회합니다. 클라이언트와
 요청 규격은 하나이고, 백엔드 어댑터는 PHP·Classic ASP·JSP·.NET을 대상으로 합니다.
 
-- **데모 사이트:** <https://gracefullight.github.io/json-adapter/> — 모든 클라이언트 호출을
+- **데모 사이트:** <https://gracefullight.dev/json-adapter/> — 모든 클라이언트 호출을
   편집하고 실행해 볼 수 있는 예시로 보여 줍니다. 뒤에는 실제 데이터베이스가 없는
   시뮬레이션 백엔드가 명확히 표시되어 있습니다. 소스는 [`site/`](site/)에 있습니다.
 - **빠른 시작:** [`examples/quickstart-php/`](examples/quickstart-php/) — 두 명령으로

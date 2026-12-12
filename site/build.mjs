@@ -16,11 +16,11 @@ const root = join(here, '..');
 const outDir = join(root, 'site-dist');
 const basePath = process.env.SITE_BASE_PATH || '/json-adapter/';
 
-// The library build emits the IIFE bundle as dist/index.js (tsup names
-// output by entry). Ship it in the site under the published name.
-const clientBundle = join(root, 'dist', 'index.js');
+// The library build emits the IIFE bundle as dist/json-adapter.js (the
+// name package.json declares). Ship it in the site under the same name.
+const clientBundle = join(root, 'dist', 'json-adapter.js');
 if (!existsSync(clientBundle)) {
-  throw new Error('Missing dist/index.js — run `npm run build` first.');
+  throw new Error('Missing dist/json-adapter.js — run `npm run build` first.');
 }
 
 // content.ts -> content.json for the renderer (both locales, one file).

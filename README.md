@@ -5,7 +5,7 @@
 Query your database from the frontend with a single JavaScript file. One client,
 one wire format, and backend adapters for PHP, Classic ASP, JSP and .NET.
 
-- **Demo site:** <https://gracefullight.github.io/json-adapter/> — every
+- **Demo site:** <https://gracefullight.dev/json-adapter/> — every
   client call on runnable, editable examples against a clearly labelled
   simulated backend (no real database behind it). Source in [`site/`](site/).
 - **Quickstart:** [`examples/quickstart-php/`](examples/quickstart-php/) —

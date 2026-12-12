@@ -8,7 +8,10 @@ const pkg = JSON.parse(readFileSync('./package.json', 'utf8')) as {
 const banner = `/*! JsonAdapter ${pkg.version} | (c) Eunkwang Shin (GracefulLight) | Apache-2.0 */`;
 
 export default defineConfig({
-  entry: ['src/index.ts'],
+  // Named entry so output files are dist/json-adapter.* — the names
+  // package.json declares in main/module/browser/exports. An unnamed
+  // entry would emit dist/index.* instead.
+  entry: { 'json-adapter': 'src/index.ts' },
   format: ['esm', 'cjs', 'iife'],
   globalName: 'db',
   outDir: 'dist',
