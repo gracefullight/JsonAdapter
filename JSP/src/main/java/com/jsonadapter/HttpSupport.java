@@ -103,6 +103,17 @@ public final class HttpSupport {
     }
 
     /**
+     * Logs one v3 configuration problem (the configuration check,
+     * docs/backend-contract.md Part B) at WARNING level: the problem is a
+     * deployment mistake the site must see in the server log at startup,
+     * alongside the other configuration diagnostics this adapter emits
+     * through {@link #log}.
+     */
+    public static void logConfigProblem(AdapterConfig config, String problem) {
+        log(config, "v3 configuration problem", problem);
+    }
+
+    /**
      * Reads the request body with a hard size cap. An oversized body raises
      * the v2 refusal shape ("bad request" at the handled-refusal status); the
      * v3 engine translates it onto the problem table.

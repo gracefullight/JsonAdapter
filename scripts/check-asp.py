@@ -441,6 +441,85 @@ dispatch_text = read_text(v3_dispatch_path)
 if 'CStr(Request.QueryString("total"))' not in dispatch_text:
     BAD.append(v3_dispatch_path + ": the v3 dispatcher must pass the total query-string field to JaV3RunRead")
 
+# The v3 configuration check (contract Part B, "configuration check"): the
+# routine exists, reuses the request path's placeholder/column/table helpers,
+# runs once per application start from the v3 dispatcher (Application flag,
+# JaLog per problem, no diagnostic page), never short-circuits through
+# And/Or, never passes a Dictionary item as a ByRef target, and keeps each
+# Err check directly after its call.
+for fn in ("JaV3CheckConfig", "JaV3CheckConfigOnce", "JaV3ParamNameReserved"):
+    if ("Function " + fn) not in v3_text and ("Sub " + fn) not in v3_text:
+        BAD.append(v3_path + ": " + fn + " not found (the v3 configuration check)")
+check_match = re.search(r"Function JaV3CheckConfig\(config\).*?End Function", v3_text, re.S)
+if not check_match:
+    BAD.append(v3_path + ": JaV3CheckConfig not found")
+else:
+    check_body = check_match.group(0)
+    for needle, why in (
+        ("JaV3SqlPlaceholders", "the check must reuse the request path's placeholder scanner (JaV3SqlPlaceholders, :: casts ignored)"),
+        ("JaColumnNameValid", "the check must reuse the engine's filter column identifier (JaColumnNameValid)"),
+        ("JaV3IdempotencyTableValid", "the check must reuse the idempotency table identifier rule"),
+        ("JaV3ParamNameReserved", "the check must report collisions with the engine-generated ja_* names"),
+        ("JaCountSubstring", "the check must count {filters} markers with JaCountSubstring"),
+        ('JaDictGet(queryDef, "kind"', "the check must validate kind"),
+        ('JaV3NameInList', "the check must reuse the declaration membership helper"),
+        ("CLng(", "problem counts must be read with CLng, never CInt"),
+    ):
+        if needle not in check_body:
+            BAD.append(v3_path + ": JaV3CheckConfig: " + why + ": " + needle)
+    if "CInt(" in check_body:
+        BAD.append(v3_path + ": JaV3CheckConfig must not read counts with CInt; use CLng")
+    if "JaAssign " in check_body and "JaAssign problems" not in check_body:
+        # JaAssign into a Dictionary item passes a snapshot, not a reference.
+        for line in check_body.splitlines():
+            if re.search(r"JaAssign\s+\w+\s*\(", re.sub(r'"(?:[^"]|"")*"', '""', line)):
+                BAD.append(v3_path + ": JaV3CheckConfig must not JaAssign into a Dictionary item; use JaDictSet: " + line.strip())
+once_match = re.search(r"Sub JaV3CheckConfigOnce\(config\).*?End Sub", v3_text, re.S)
+if not once_match:
+    BAD.append(v3_path + ": JaV3CheckConfigOnce not found")
+else:
+    once_body = once_match.group(0)
+    for needle, why in (
+        ('Application("ja_v3_config_checked")', "the check must run once per application start under an Application-scoped flag"),
+        ("Application.Lock", "the flag read/set must hold Application.Lock so racing first requests do not duplicate the log"),
+        ("JaLog config,", "each problem must be written with JaLog"),
+        ("v3 configuration problem", "problems must be logged as v3 configuration problems"),
+        ("JaV3CheckConfig(config)", "the once-wrapper must run JaV3CheckConfig"),
+    ):
+        if needle not in once_body:
+            BAD.append(v3_path + ": JaV3CheckConfigOnce: " + why + ": " + needle)
+    # Each error-prone Application call keeps its Err check directly after
+    # it (nothing may sit between the call and its check).
+    once_lines = [line.split("'", 1)[0].strip() for line in once_body.splitlines()]
+    for i, line in enumerate(once_lines):
+        if "Application.Lock" in line or 'Application("ja_v3_config_checked")' in line or "Application.Unlock" in line:
+            following = [l for l in once_lines[i + 1:] if l][:2]
+            # The established paged-read pattern counts a one-line
+            # "If Err.Number <> 0 Then Err.Clear" directly below the call.
+            if not following or ("Err.Number" not in following[0] and not (len(following) > 1 and "Err.Number" in following[1])):
+                BAD.append(v3_path + ": JaV3CheckConfigOnce must check Err immediately after: " + line)
+    # The check itself likewise: Set problems = JaV3CheckConfig(config) is
+    # followed immediately by capturing Err.Number/Err.Description.
+    for i, line in enumerate(once_lines):
+        if "Set problems = JaV3CheckConfig(config)" in line:
+            following = [l for l in once_lines[i + 1:] if l][:2]
+            if not following or "Err.Number" not in following[0]:
+                BAD.append(v3_path + ": JaV3CheckConfigOnce must capture Err immediately after JaV3CheckConfig")
+reserved_match = re.search(r"Function JaV3ParamNameReserved\(nameValue\).*?End Function", v3_text, re.S)
+if not reserved_match:
+    BAD.append(v3_path + ": JaV3ParamNameReserved not found")
+else:
+    reserved_body = reserved_match.group(0)
+    for needle in ("ja_limit", "ja_offset", "ja_f", "ja_a"):
+        if needle not in reserved_body:
+            BAD.append(v3_path + ": JaV3ParamNameReserved must name the " + needle + " family")
+
+if "JaV3CheckConfigOnce config" not in dispatch_text:
+    BAD.append(v3_dispatch_path + ": JaHandleQueryV3 must run the configuration check once (JaV3CheckConfigOnce config)")
+# No diagnostic page: the check logs through JaLog only.
+if 'Response.Write' in (check_match.group(0) if check_match else ""):
+    BAD.append(v3_path + ": the configuration check must not write a diagnostic page (JaLog only)")
+
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)

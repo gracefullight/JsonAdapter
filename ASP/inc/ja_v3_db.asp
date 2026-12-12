@@ -1939,6 +1939,393 @@ Function JaV3ExecuteRead(conn, sql, fragment, paramBindings, filterValues)
     Set JaV3ExecuteRead = res
 End Function
 
+' ----------------------------------------------------------------------
+' The v3 configuration check (docs/backend-contract.md Part B,
+' "configuration check"): validates every v3 query definition ahead of
+' requests and returns the complete list of problems — one plain sentence
+' per problem, prefixed with the query name — instead of reporting the
+' first failure at request time. The request path is unchanged:
+' JaV3BindParams / JaV3BuildFilters keep refusing the same broken query
+' with the same 500; this routine only reports the same problems earlier,
+' once per application start on the first v3 request (JaV3CheckConfigOnce
+' below, logged with JaLog).
+'
+' The helpers here are the single reading of the placeholder tokens
+' (JaV3SqlPlaceholders, which already ignores :: casts), the filter column
+' identifier (JaColumnNameValid) and the idempotency table identifier
+' (JaV3IdempotencyTableValid); the request path calls them too, so the two
+' cannot drift.
+' ----------------------------------------------------------------------
+
+' True when a declared parameter name collides with a name the engines
+' generate: the filter bindings (ja_f0, ja_f1, …, plus their BETWEEN/IN
+' splits ja_f0a/ja_f0b/ja_f0_0), the paging bindings (ja_limit, ja_offset)
+' and the array-expansion bindings (ja_a1_0, …). ASP numbers its bindings
+' positionally (?), so the generated names never overwrite a binding here
+' the way they could in the named-binding adapters; the collision rule is
+' still reported, because the contract applies it in every adapter.
+Function JaV3ParamNameReserved(nameValue)
+    Dim s, rest, ch, hasDigit, tail, i
+    JaV3ParamNameReserved = False
+    s = CStr(nameValue)
+    If s = "ja_limit" Then
+        JaV3ParamNameReserved = True
+        Exit Function
+    End If
+    If s = "ja_offset" Then
+        JaV3ParamNameReserved = True
+        Exit Function
+    End If
+    ' ja_f<digits>[a|b|_<digits>]
+    If Left(s, 4) = "ja_f" Then
+        rest = Mid(s, 5)
+        hasDigit = False
+        i = 1
+        Do While i <= Len(rest)
+            ch = Mid(rest, i, 1)
+            If ch >= "0" And ch <= "9" Then
+                hasDigit = True
+                i = i + 1
+            Else
+                Exit Do
+            End If
+        Loop
+        If hasDigit Then
+            tail = Mid(rest, i)
+            If tail = "" Then
+                JaV3ParamNameReserved = True
+                Exit Function
+            End If
+            If tail = "a" Or tail = "b" Then
+                JaV3ParamNameReserved = True
+                Exit Function
+            End If
+            If Left(tail, 1) = "_" Then
+                If Len(tail) > 1 Then
+                    Dim tailRest, j
+                    tailRest = Mid(tail, 2)
+                    Dim tailDigits
+                    tailDigits = True
+                    For j = 1 To Len(tailRest)
+                        ch = Mid(tailRest, j, 1)
+                        If Not (ch >= "0" And ch <= "9") Then tailDigits = False
+                    Next
+                    If tailDigits Then
+                        JaV3ParamNameReserved = True
+                        Exit Function
+                    End If
+                End If
+            End If
+        End If
+    End If
+    ' ja_a<digits>_<digits>
+    If Left(s, 4) = "ja_a" Then
+        rest = Mid(s, 5)
+        hasDigit = False
+        i = 1
+        Do While i <= Len(rest)
+            ch = Mid(rest, i, 1)
+            If ch >= "0" And ch <= "9" Then
+                hasDigit = True
+                i = i + 1
+            Else
+                Exit Do
+            End If
+        Loop
+        If hasDigit Then
+            If Mid(rest, i, 1) = "_" Then
+                If Len(rest) > i Then
+                    Dim aTail, k
+                    aTail = Mid(rest, i + 1)
+                    Dim aDigits
+                    aDigits = True
+                    For k = 1 To Len(aTail)
+                        ch = Mid(aTail, k, 1)
+                        If Not (ch >= "0" And ch <= "9") Then aDigits = False
+                    Next
+                    If aDigits Then
+                        JaV3ParamNameReserved = True
+                        Exit Function
+                    End If
+                End If
+            End If
+        End If
+    End If
+End Function
+
+' Appends one problem sentence to the problems Dictionary (kept as
+' "__count" + "0".."n-1", the shape the other helpers in this file use).
+Sub JaV3AddProblem(problems, sentence)
+    Dim idx
+    idx = CLng(problems("__count"))
+    problems.Add CStr(idx), sentence
+    problems("__count") = idx + 1
+End Sub
+
+' True when the connection a query names exists: a direct
+' "connection_string" on the query, or a "connection" name present in
+' config("connections") (the same resolution JaV3ConnectionString uses;
+' JaV3ConnectionString uses; JaV3OpenConnection raises otherwise).
+Function JaV3ConnectionExists(config, queryDef)
+    Dim connections, key
+    JaV3ConnectionExists = False
+    If CStr(JaDictGet(queryDef, "connection_string", "")) <> "" Then
+        JaV3ConnectionExists = True
+        Exit Function
+    End If
+    key = CStr(JaDictGet(queryDef, "connection", ""))
+    If key = "" Then Exit Function
+    If config.Exists("connections") Then
+        Set connections = config("connections")
+        JaV3ConnectionExists = connections.Exists(key)
+    End If
+End Function
+
+' The idempotency table name configured for a connection entry (a plain
+' connection string carries none; a JaV3ConnectionDef Dictionary may).
+Function JaV3ConnectionTable(entry)
+    JaV3ConnectionTable = ""
+    If JaIsDict(entry) Then
+        JaV3ConnectionTable = CStr(JaDictGet(entry, "idempotency_table", ""))
+    End If
+End Function
+
+' Validates every v3 query definition in config and returns a Dictionary
+' { "__count": n, "0": sentence, … } — one plain sentence per problem,
+' prefixed with the query name ("<name>: <sentence>"); connection problems
+' name the connection instead ("connection <name>: …"); the paging dialect
+' problem carries no prefix. An empty count means the configuration is
+' valid. Never raises: a malformed definition is reported, not thrown.
+Function JaV3CheckConfig(config)
+    Dim problems, connections, dialect, queries, qname, queryDef
+    Dim kind, sql, hasSql, declared, serverDeclared, arrayDeclared, filters
+    Dim markerCount, placeholders, i, j, paramName
+    Set problems = Server.CreateObject("Scripting.Dictionary")
+    problems.Add "__count", 0
+
+    ' A configured idempotency table name must be a plain or
+    ' schema-qualified identifier (the rule JaV3IdempotencyTableOrProblem
+    ' applies at request time); an unset one is fine (keyed writes then
+    ' refuse 400).
+    If config.Exists("connections") Then
+        Set connections = config("connections")
+        Dim connName, connEntry, connTable
+        For Each connName In connections.Keys
+            JaAssign connEntry, connections(connName)
+            connTable = JaV3ConnectionTable(connEntry)
+            ' Empty means no table configured (fine); anything else must be
+            ' a valid identifier (nested Ifs: VBScript has no short-circuit).
+            If connTable <> "" Then
+                If Not JaV3IdempotencyTableValid(connTable) Then
+                    JaV3AddProblem problems, "connection " & CStr(connName) & ": the configured idempotency table name is not a valid identifier."
+                End If
+            End If
+        Next
+    End If
+
+    ' The paging dialect (paging.dialect here and in .NET; the other
+    ' adapters page with LIMIT/OFFSET only) must name a known dialect. An
+    ' unknown value falls back to LIMIT at request time in .NET, so this
+    ' only reports it.
+    dialect = ""
+    If config.Exists("paging") Then
+        If JaIsDict(config("paging")) Then
+            dialect = LCase(JaToString(JaDictGet(config("paging"), "dialect", "")))
+        End If
+    End If
+    If dialect <> "" Then
+        If dialect <> "limit" Then
+            If dialect <> "offset_fetch" Then
+                JaV3AddProblem problems, "the configured paging dialect """ & dialect & """ is not valid; use ""limit"" or ""offset_fetch""."
+            End If
+        End If
+    End If
+
+    If config.Exists("queries") Then
+        Set queries = config("queries")
+        For Each qname In queries.Keys
+            JaAssign queryDef, queries(qname)
+            ' Nested Ifs throughout: VBScript evaluates both sides of And/Or,
+            ' so a member call must never ride on the same line (the static
+            ' check in scripts/check-asp.py guards this for the whole tree).
+            If Not JaIsDict(queryDef) Then
+                JaV3AddProblem problems, CStr(qname) & ": the query definition is not an object."
+            Else
+                kind = CStr(JaDictGet(queryDef, "kind", ""))
+                If kind <> "read" Then
+                    If kind <> "write" Then
+                        JaV3AddProblem problems, CStr(qname) & ": kind must be read or write."
+                    End If
+                End If
+                sql = CStr(JaDictGet(queryDef, "sql", ""))
+                hasSql = (Trim(sql) <> "")
+                If Not hasSql Then
+                    JaV3AddProblem problems, CStr(qname) & ": sql is missing or empty."
+                End If
+                If Not JaV3ConnectionExists(config, queryDef) Then
+                    JaV3AddProblem problems, CStr(qname) & ": the connection it names does not exist."
+                End If
+
+                declared = JaDictGet(queryDef, "params", Empty)
+                If Not IsArray(declared) Then declared = Array()
+                serverDeclared = JaDictGet(queryDef, "server_params", Empty)
+                If Not IsArray(serverDeclared) Then serverDeclared = Array()
+                arrayDeclared = JaDictGet(queryDef, "array_params", Empty)
+                If Not IsArray(arrayDeclared) Then arrayDeclared = Array()
+                filters = JaDictGet(queryDef, "filters", Empty)
+                If Not IsArray(filters) Then filters = Array()
+
+                For i = 0 To UBound(serverDeclared)
+                    If JaV3NameInList(CStr(serverDeclared(i)), declared) Then
+                        JaV3AddProblem problems, CStr(qname) & ": server parameter " & CStr(serverDeclared(i)) & " is also declared as a client parameter."
+                    End If
+                Next
+                For i = 0 To UBound(arrayDeclared)
+                    If Not JaV3NameInList(CStr(arrayDeclared(i)), declared) Then
+                        JaV3AddProblem problems, CStr(qname) & ": array parameter " & CStr(arrayDeclared(i)) & " is not a declared client parameter."
+                    Else
+                        If JaV3NameInList(CStr(arrayDeclared(i)), serverDeclared) Then
+                            JaV3AddProblem problems, CStr(qname) & ": array parameter " & CStr(arrayDeclared(i)) & " is also declared as a server parameter."
+                        End If
+                    End If
+                Next
+                For i = 0 To UBound(declared)
+                    paramName = CStr(declared(i))
+                    If JaV3ParamNameReserved(paramName) Then
+                        JaV3AddProblem problems, CStr(qname) & ": parameter " & paramName & " collides with a name the engine generates."
+                    End If
+                Next
+                For i = 0 To UBound(serverDeclared)
+                    paramName = CStr(serverDeclared(i))
+                    If JaV3ParamNameReserved(paramName) Then
+                        JaV3AddProblem problems, CStr(qname) & ": parameter " & paramName & " collides with a name the engine generates."
+                    End If
+                Next
+
+                markerCount = 0
+                If hasSql Then
+                    markerCount = CLng(JaCountSubstring(sql, "{filters}"))
+                End If
+                If kind = "write" Then
+                    If markerCount > 0 Then
+                        JaV3AddProblem problems, CStr(qname) & ": a write query must not contain a {filters} marker."
+                    End If
+                End If
+                If kind = "read" Then
+                    If UBound(filters) >= LBound(filters) Then
+                        If markerCount <> 1 Then
+                            JaV3AddProblem problems, CStr(qname) & ": a read that lists filter columns must contain exactly one {filters} marker."
+                        End If
+                    End If
+                    If markerCount > 0 Then
+                        If UBound(filters) < LBound(filters) Then
+                            JaV3AddProblem problems, CStr(qname) & ": a read with a {filters} marker must list at least one filter column."
+                        End If
+                    End If
+                End If
+                For i = LBound(filters) To UBound(filters)
+                    If Not JaColumnNameValid(CStr(filters(i))) Then
+                        JaV3AddProblem problems, CStr(qname) & ": filter column " & CStr(filters(i)) & " is not a valid identifier."
+                    End If
+                Next
+
+                If hasSql Then
+                    Set placeholders = JaV3SqlPlaceholders(sql)
+                    For i = 0 To CLng(placeholders("__count")) - 1
+                        paramName = CStr(placeholders(CStr(i)))
+                        If Not JaV3NameInList(paramName, declared) Then
+                            If Not JaV3NameInList(paramName, serverDeclared) Then
+                                JaV3AddProblem problems, CStr(qname) & ": placeholder :" & paramName & " is not declared."
+                            End If
+                        End If
+                    Next
+                    For i = LBound(declared) To UBound(declared)
+                        paramName = CStr(declared(i))
+                        If Not placeholders.Exists(paramName) Then
+                            JaV3AddProblem problems, CStr(qname) & ": declared parameter " & paramName & " is not used in the sql."
+                        End If
+                    Next
+                    For i = LBound(serverDeclared) To UBound(serverDeclared)
+                        paramName = CStr(serverDeclared(i))
+                        If Not placeholders.Exists(paramName) Then
+                            JaV3AddProblem problems, CStr(qname) & ": declared parameter " & paramName & " is not used in the sql."
+                        End If
+                    Next
+                End If
+            End If
+        Next
+    End If
+
+    Set JaV3CheckConfig = problems
+End Function
+
+' Runs the configuration check once per application start and logs each
+' problem with JaLog. Called on the first v3 request (JaHandleQueryV3);
+' the Application-scoped flag keeps every later request free of the cost.
+' A recycle of the application pool clears the flag and the check runs
+' again on the next first request. Never raises: a failed check itself is
+' logged and the request proceeds exactly as before.
+Sub JaV3CheckConfigOnce(config)
+    Dim flagValue, checked, problems, i, checkErr
+    On Error Resume Next
+    ' Application reads/writes need Lock/Unlock so two first requests racing
+    ' after a recycle do not both run the check.
+    Application.Lock
+    If Err.Number <> 0 Then
+        Err.Clear
+        Application.Unlock
+        If Err.Number <> 0 Then Err.Clear
+        On Error GoTo 0
+        Exit Sub
+    End If
+    flagValue = Application("ja_v3_config_checked")
+    If Err.Number <> 0 Then
+        Err.Clear
+        Application.Unlock
+        If Err.Number <> 0 Then Err.Clear
+        On Error GoTo 0
+        Exit Sub
+    End If
+    If flagValue = True Then
+        Application.Unlock
+        If Err.Number <> 0 Then Err.Clear
+        On Error GoTo 0
+        Exit Sub
+    End If
+    Application("ja_v3_config_checked") = True
+    If Err.Number <> 0 Then
+        Err.Clear
+        Application.Unlock
+        If Err.Number <> 0 Then Err.Clear
+        On Error GoTo 0
+        Exit Sub
+    End If
+    checked = True
+    Application.Unlock
+    If Err.Number <> 0 Then Err.Clear
+    On Error GoTo 0
+    ' Only the request that found the flag unset (checked under the lock
+    ' above) continues here; every later request returned already.
+    If Not checked Then Exit Sub
+
+    On Error Resume Next
+    Set problems = JaV3CheckConfig(config)
+    checkErr = Err.Number
+    If checkErr <> 0 Then
+        Dim checkDetail
+        checkDetail = Err.Description
+        Err.Clear
+        On Error GoTo 0
+        JaLog config, "v3 configuration check failed", checkDetail
+        Exit Sub
+    End If
+    On Error GoTo 0
+    If problems Is Nothing Then Exit Sub
+    For i = 0 To CLng(problems("__count")) - 1
+        JaLog config, "v3 configuration problem", CStr(problems(CStr(i)))
+    Next
+End Sub
+
 ' True when the connection's DBMS Name property (the signal the existing
 ' SQL Server detector reads) names one of the databases that give a
 ' consistent snapshot without read locks -- MySQL/MariaDB, PostgreSQL or

@@ -13,6 +13,20 @@ builder.Services.AddSingleton<JaLogger>();
 
 var app = builder.Build();
 
+// The v3 configuration check (docs/backend-contract.md, Part B): every v3
+// query definition is validated at application start and each problem is
+// logged at error level, so a broken config is visible in the log before the
+// first request. The application keeps running either way: a valid query
+// keeps serving, and a broken one still answers its existing 500.
+{
+    var startupOptions = app.Services.GetRequiredService<IOptionsMonitor<JsonAdapterOptions>>().CurrentValue;
+    var startupLog = app.Services.GetRequiredService<JaLogger>();
+    foreach (var problem in V3ConfigCheck.Check(startupOptions))
+    {
+        startupLog.ConfigProblem(startupOptions, problem);
+    }
+}
+
 app.Map("/json_adapter", async (
     HttpContext http,
     IOptionsMonitor<JsonAdapterOptions> options,

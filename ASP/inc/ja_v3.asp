@@ -34,6 +34,19 @@ Function JaHandleQueryV3(config, method)
     Dim result, body, paramsObj, filterObj, payload, rawBody, m
     On Error Resume Next
 
+    ' The v3 configuration check (contract Part B, "configuration check"):
+    ' once per application start, on the first v3 request, every v3 query
+    ' definition is validated and each problem is logged with JaLog. The
+    ' flag is Application-scoped, so a recycle re-runs it; the request itself
+    ' proceeds exactly as before either way. JaV3CheckConfigOnce never
+    ' raises, and its own Err check follows it immediately.
+    JaV3CheckConfigOnce config
+    If Err.Number <> 0 Then
+        Err.Clear
+    End If
+    On Error GoTo 0
+    On Error Resume Next
+
     Set result = Server.CreateObject("Scripting.Dictionary")
     m = UCase(CStr(method))
 

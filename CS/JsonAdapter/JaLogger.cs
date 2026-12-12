@@ -11,6 +11,35 @@ public sealed class JaLogger(ILogger<JaLogger> logger)
 {
     private static readonly object Gate = new();
 
+    /// <summary>
+    /// Logs one v3 configuration problem at error level (the configuration
+    /// check, docs/backend-contract.md Part B): the problem is a deployment
+    /// mistake the site must see, so it reaches the application log at error
+    /// level and the configured log file, without stopping the application.
+    /// </summary>
+    public void ConfigProblem(JsonAdapterOptions config, string problem)
+    {
+        var line = $"[{DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture)}] json_adapter: v3 configuration problem: {problem.Replace('\r', ' ').Replace('\n', ' ')}";
+        logger.LogError("{Line}", line);
+
+        var file = config.Log;
+        if (string.IsNullOrEmpty(file))
+        {
+            return;
+        }
+        try
+        {
+            lock (Gate)
+            {
+                File.AppendAllText(file, line + Environment.NewLine);
+            }
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "json_adapter could not write the log file");
+        }
+    }
+
     public void Event(JsonAdapterOptions config, string? ip, string evt, string detail = "")
     {
         var line = $"[{DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture)}] json_adapter: {evt}";

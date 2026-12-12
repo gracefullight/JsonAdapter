@@ -22,6 +22,8 @@ against them.
 | `src/http.php` | request parsing, JSON responses, logging, auth hook, version selection |
 | `src/database.php` | v2 allowlist, filters, paging, PDO execution |
 | `src/query_v3.php` | v3 query engine: named queries/params, filters, strict paging |
+| `src/check_v3.php` | v3 configuration check: validates every v3 query definition ahead of requests |
+| `bin/check-config.php` | command-line check script (deploy step): prints problems, exits non-zero when any exist |
 | `src/upload_handler.php` | upload policy (shared by v2 and v3) |
 | `tests/` | PHPUnit suite |
 
@@ -42,6 +44,21 @@ against them.
    `pdo_sqlite` for the tests, `fileinfo` enabled, and
    `upload_max_filesize`/`post_max_size` at or above the largest `max_size`
    you configure.
+6. Check the v3 configuration as a deploy step, before requests arrive:
+
+   ```bash
+   php PHP/bin/check-config.php path/to/config.php
+   ```
+
+   It validates every v3 query definition (kinds, connections, SQL,
+   placeholders, declared parameters, `{filters}` markers, filter columns,
+   engine-generated parameter names, idempotency table names and the paging
+   dialect) and prints one plain sentence per problem, prefixed with the
+   query name. It exits non-zero while any problem exists, so a deploy
+   script can refuse a broken configuration; it never opens a database
+   connection. A broken query still answers its usual 500 when a request
+   for it arrives — the check only reports it earlier (contract Part B,
+   "configuration check").
 
 ## Config
 

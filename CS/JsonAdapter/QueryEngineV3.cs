@@ -34,13 +34,15 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         ["between"] = "BETWEEN",
     };
 
-    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_.]*$")]
-    private static partial Regex ColumnPattern();
+    // The column identifier pattern lives in V3ConfigCheck (the configuration
+    // check shares it, so the request path and the check cannot drift).
+    private static bool ColumnValid(string column) => V3ConfigCheck.ColumnValid(column);
 
     /// <summary>
     /// The :name tokens of the configured SQL. A double colon is a cast, not
     /// a parameter; the allowlisted SQL is server-authored, so colons inside
-    /// string literals stay out of scope.
+    /// string literals stay out of scope. V3ConfigCheck.SqlPlaceholders is
+    /// the same scan for the configuration check.
     /// </summary>
     [GeneratedRegex(@"(?<!:):[A-Za-z_][A-Za-z0-9_]*")]
     private static partial Regex NamedParameterPattern();
@@ -55,13 +57,8 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     [GeneratedRegex(@"^[!-~]{1,128}$")]
     private static partial Regex IdempotencyKeyPattern();
 
-    /// <summary>
-    /// The configured idempotency table name (contract B.2.4): a plain or
-    /// schema-qualified identifier, interpolated into the key SQL only after
-    /// this check. Anything else is a 500 configuration error.
-    /// </summary>
-    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")]
-    private static partial Regex IdempotencyTablePattern();
+    // The idempotency table identifier pattern lives in V3ConfigCheck too
+    // (IdempotencyTableValid); the check and the request path share it.
 
     public async Task<JaV3Response> HandleAsync(HttpContext http, string method, CancellationToken cancellationToken)
     {
@@ -224,7 +221,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         var validated = ValidateParameters(name, queryDef, requestParams, serverParams);
         var bindings = validated.Bindings;
         var arrayValues = validated.ArrayValues;
-        if (CountOccurrences(sql, "{filters}") > 1)
+        if (V3ConfigCheck.CountMarkers(sql) > 1)
         {
             throw new JaError("server error", $"query {name} has more than one {{filters}} marker", 500, "server_error");
         }
@@ -242,9 +239,14 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 // read would silently widen.
                 throw new JaError("bad request", $"query {name} does not accept filters", 400, "bad_request");
             }
-            if (requestParams.Keys.Any(key => key.StartsWith("ja_f", StringComparison.Ordinal)))
+            // A declared name colliding with an engine-generated one (the
+            // ja_f filter bindings above all) would be overwritten silently
+            // when the filter bindings merge; refuse it as the configuration
+            // error it is. V3ConfigCheck.ParamNameReserved is the shared
+            // predicate (the configuration check reports the same names).
+            if (requestParams.Keys.Any(key => V3ConfigCheck.ParamNameReserved(key)))
             {
-                throw new JaError("server error", "parameter names starting with ja_f are reserved for filters", 500, "server_error");
+                throw new JaError("server error", "a parameter name collides with a name the engine generates (ja_f…, ja_limit, ja_offset, ja_a…)", 500, "server_error");
             }
             var (filterFragment, filterBindings) = BuildFilters(allowed, rawFilters, Math.Max(1, config.Filters.MaxInValues));
             fragment = filterFragment;
@@ -312,7 +314,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             {
                 throw new JaError("bad request", "filter needs column and op", 400, "bad_request");
             }
-            if (!allowed.Contains(column) || !ColumnPattern().IsMatch(column))
+            if (!allowed.Contains(column) || !ColumnValid(column))
             {
                 throw new JaError("bad request", $"column {column} is not allowed", 400, "bad_request");
             }
@@ -691,18 +693,6 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         return sql[start..index].ToLowerInvariant();
     }
 
-    private static int CountOccurrences(string text, string needle)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = text.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += needle.Length;
-        }
-        return count;
-    }
-
     /// <summary>
     /// The v3 auth gate (contract B.8), shared by single requests and batch
     /// steps: without a hook, writes are refused (logged) and reads run; a
@@ -852,7 +842,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
 
         var sql = queryDef.Sql;
-        var tokens = NamedParameterPattern().Matches(sql).Select(match => match.Value[1..]).Distinct().ToList();
+        var tokens = V3ConfigCheck.SqlPlaceholders(sql);
         foreach (var token in tokens)
         {
             if (!declared.Contains(token) && !serverDeclared.Contains(token))
@@ -1162,7 +1152,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         {
             throw new JaError("bad request", "Idempotency-Key sent but no idempotency table is configured for this connection", 400, "bad_request");
         }
-        if (!IdempotencyTablePattern().IsMatch(table))
+        if (!V3ConfigCheck.IdempotencyTableValid(table))
         {
             throw new JaError("server error", "configured idempotency table name is not a valid identifier", 500, "server_error");
         }

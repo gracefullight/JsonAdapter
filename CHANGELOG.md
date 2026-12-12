@@ -4,6 +4,26 @@
 
 ### Added
 
+* A v3 configuration check in every adapter (PHP, .NET, JSP and Classic
+  ASP): one validation routine per adapter checks every v3 query definition
+  ahead of requests — kind, sql and connection; every `:name` placeholder
+  declared and every declared parameter used (`::` casts ignored);
+  `params`/`server_params`/`array_params` overlap rules; `{filters}` marker
+  rules for reads and writes; filter column identifiers; collisions with
+  the engine-generated `ja_f…`/`ja_limit`/`ja_offset`/`ja_a…` parameter
+  names; a configured idempotency table name and the paging dialect — and
+  returns the complete list of problems (query name plus a plain sentence
+  each). Per-request behaviour does not change: a valid query keeps working
+  while another is broken, and a broken query still answers its existing
+  `500`. In .NET and JSP the problems are logged at application start
+  without stopping the application; PHP gains a deploy-step script
+  (`php PHP/bin/check-config.php path/to/config.php`) that prints the
+  problems and exits non-zero when there are any; Classic ASP runs the
+  check once per application start on the first v3 request and logs the
+  problems with `JaLog`. The routine's rule functions are reused in the
+  request path where an engine already performs the same check, so the two
+  cannot drift. No new settings, environment variables or switches. The
+  contract is in `docs/backend-contract.md` Part B ("configuration check").
 * Consistent paging totals and an optional total in protocol v3, in every
   adapter (PHP, .NET, JSP and Classic ASP) and the client: a paged read now
   runs its `SELECT COUNT(*) FROM (...)` and its page query on one connection
