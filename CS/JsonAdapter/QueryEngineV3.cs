@@ -894,7 +894,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
 
         var validated = ValidateParameters(name, queryDef, requestParams, serverParams, index);
-        var step = new PreparedBatchStep(queryDef.Sql, validated.Bindings, validated.ArrayValues, validated.InsertIdRefs, expectedAffected);
-        return (step, connectionName, connectionOptions);
+        var preparedStep = new PreparedBatchStep(queryDef.Sql, validated.Bindings, validated.ArrayValues, validated.InsertIdRefs, expectedAffected);
+        return (preparedStep, connectionName, connectionOptions);
     }
 }
