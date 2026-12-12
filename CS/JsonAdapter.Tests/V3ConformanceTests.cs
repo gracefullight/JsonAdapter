@@ -209,7 +209,15 @@ public sealed class V3ConformanceTests
                         }
                         else if (step["body"]?["reads"] is JsonArray batchEntries && batchEntries.Count > 0)
                         {
-                            batchEntries[0]!.AsObject()["after"] = cursor;
+                            // The keyset entry is the one declaring `after`.
+                            foreach (var entryNode in batchEntries)
+                            {
+                                var entry = entryNode!.AsObject();
+                                if (entry.ContainsKey("after"))
+                                {
+                                    entry["after"] = cursor;
+                                }
+                            }
                         }
                         else if (step["query"] is JsonObject query)
                         {

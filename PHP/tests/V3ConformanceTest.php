@@ -476,8 +476,13 @@ final class V3ConformanceTest extends TestCase
             $step['body']['read']['after'] = $cursor;
             return $step;
         }
-        if (isset($step['body']['reads'][0]) && is_array($step['body']['reads'][0])) {
-            $step['body']['reads'][0]['after'] = $cursor;
+        if (isset($step['body']['reads']) && is_array($step['body']['reads'])) {
+            // The keyset entry is the one declaring `after`.
+            foreach ($step['body']['reads'] as $index => $entry) {
+                if (is_array($entry) && array_key_exists('after', $entry)) {
+                    $step['body']['reads'][$index]['after'] = $cursor;
+                }
+            }
             return $step;
         }
         $step['query']['after'] = $cursor;

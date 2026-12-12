@@ -317,7 +317,12 @@ function keysetStepRequest(step, cursor) {
   if (request.body?.read && typeof request.body.read === 'object') {
     request.body.read.after = cursor;
   } else if (Array.isArray(request.body?.reads) && request.body.reads.length > 0) {
-    request.body.reads[0].after = cursor;
+    // The keyset entry is the one declaring `after`.
+    for (const entry of request.body.reads) {
+      if (entry && typeof entry === 'object' && 'after' in entry) {
+        entry.after = cursor;
+      }
+    }
   } else {
     request.query = { ...(request.query ?? {}), after: cursor };
   }

@@ -97,8 +97,13 @@ public class V3ConformanceTest {
                                 } else if (step.has("body") && step.get("body").has("reads")
                                         && step.get("body").get("reads").isArray()
                                         && step.get("body").get("reads").size() > 0) {
-                                    ((com.fasterxml.jackson.databind.node.ObjectNode) step.get("body").get("reads").get(0))
-                                            .put("after", cursor[0]);
+                                    // The keyset entry is the one declaring `after`.
+                                    for (JsonNode batchEntry : step.get("body").get("reads")) {
+                                        if (batchEntry.has("after")) {
+                                            ((com.fasterxml.jackson.databind.node.ObjectNode) batchEntry)
+                                                    .put("after", cursor[0]);
+                                        }
+                                    }
                                 } else if (step.has("query")) {
                                     ((com.fasterxml.jackson.databind.node.ObjectNode) step.get("query"))
                                             .put("after", cursor[0]);
