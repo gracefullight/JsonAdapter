@@ -190,16 +190,70 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType): arr
  * The write result of one executed statement: the affected count plus the
  * insert id when the driver reports one. Shared by single writes and batches.
  *
+ * In a batch, PDO's lastInsertId() is connection-scoped: it still holds an
+ * earlier step's id after a step that inserted nothing, so it is read only
+ * for INSERT/REPLACE statements (contract B.2.3). Single writes are
+ * unchanged and always read it, exactly as before.
+ *
  * @return array{affected: int, insertId?: int|string}
  */
-function ja_v3_write_result(PDO $pdo, PDOStatement $statement): array
+function ja_v3_write_result(PDO $pdo, PDOStatement $statement, ?string $sql = null): array
 {
     $data = ['affected' => $statement->rowCount()];
-    $insertId = $pdo->lastInsertId();
-    if ($insertId !== '' && $insertId !== '0') {
-        $data['insertId'] = ctype_digit($insertId) && strlen($insertId) <= 18 ? (int) $insertId : $insertId;
+    if ($sql === null || ja_v3_sql_first_keyword($sql) === 'insert' || ja_v3_sql_first_keyword($sql) === 'replace') {
+        $insertId = $pdo->lastInsertId();
+        if ($insertId !== '' && $insertId !== '0') {
+            $data['insertId'] = ctype_digit($insertId) && strlen($insertId) <= 18 ? (int) $insertId : $insertId;
+        }
     }
     return $data;
+}
+
+/**
+ * The first SQL keyword of a statement, lowercased, after leading whitespace
+ * and comments (`--` line comments, `#` line comments and C-style block
+ * comments). Returns '' when no keyword is found. Used to tell inserts from
+ * other writes for the batch insert-id rule (contract B.2.3).
+ */
+function ja_v3_sql_first_keyword(string $sql): string
+{
+    $length = strlen($sql);
+    $i = 0;
+    while ($i < $length) {
+        $ch = $sql[$i];
+        if ($ch === ' ' || $ch === "\t" || $ch === "\n" || $ch === "\r" || $ch === "\f" || $ch === "\v") {
+            $i++;
+            continue;
+        }
+        if ($ch === '-' && $i + 1 < $length && $sql[$i + 1] === '-') {
+            $i += 2;
+            while ($i < $length && $sql[$i] !== "\n") {
+                $i++;
+            }
+            continue;
+        }
+        if ($ch === '#') {
+            $i++;
+            while ($i < $length && $sql[$i] !== "\n") {
+                $i++;
+            }
+            continue;
+        }
+        if ($ch === '/' && $i + 1 < $length && $sql[$i + 1] === '*') {
+            $end = strpos($sql, '*/', $i + 2);
+            if ($end === false) {
+                return '';
+            }
+            $i = $end + 2;
+            continue;
+        }
+        break;
+    }
+    $start = $i;
+    while ($i < $length && (($sql[$i] >= 'a' && $sql[$i] <= 'z') || ($sql[$i] >= 'A' && $sql[$i] <= 'Z') || $sql[$i] === '_')) {
+        $i++;
+    }
+    return strtolower(substr($sql, $start, $i - $start));
 }
 
 /**
@@ -342,7 +396,7 @@ function ja_v3_batch_write(array $config, mixed $batch): array
                 }
                 $statement = $pdo->prepare($step['sql']);
                 ja_v3_execute($statement, $bindings);
-                $result = ja_v3_write_result($pdo, $statement);
+                $result = ja_v3_write_result($pdo, $statement, $step['sql']);
             } catch (JaV3Problem $e) {
                 throw new JaV3Problem($e->title, $e->status, $e->errorCode, $e->getMessage(), $e->step ?? $index);
             }

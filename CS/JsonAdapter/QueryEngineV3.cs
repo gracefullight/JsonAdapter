@@ -483,6 +483,54 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         return command;
     }
 
+    /// <summary>
+    /// The first SQL keyword of a statement, lowercased, after leading
+    /// whitespace and comments (line comments starting with -- or #, and
+    /// C-style block comments). Empty when no keyword is found. Used by the
+    /// batch insert-id rule (contract B.2.3): only INSERT/REPLACE steps may
+    /// report a connection-scoped insert id.
+    /// </summary>
+    private static string SqlFirstKeyword(string sql)
+    {
+        var index = 0;
+        while (index < sql.Length)
+        {
+            var ch = sql[index];
+            if (char.IsWhiteSpace(ch))
+            {
+                index++;
+                continue;
+            }
+            if (ch == '-' && index + 1 < sql.Length && sql[index + 1] == '-'
+                || ch == '#')
+            {
+                index += ch == '#' ? 1 : 2;
+                while (index < sql.Length && sql[index] != '\n')
+                {
+                    index++;
+                }
+                continue;
+            }
+            if (ch == '/' && index + 1 < sql.Length && sql[index + 1] == '*')
+            {
+                var end = sql.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                if (end < 0)
+                {
+                    return "";
+                }
+                index = end + 2;
+                continue;
+            }
+            break;
+        }
+        var start = index;
+        while (index < sql.Length && (char.IsLetter(sql[index]) || sql[index] == '_'))
+        {
+            index++;
+        }
+        return sql[start..index].ToLowerInvariant();
+    }
+
     private static int CountOccurrences(string text, string needle)
     {
         var count = 0;
@@ -766,10 +814,19 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                     await using var command = Prepare(connection, step.Sql, bindings, step.ArrayValues, transaction);
                     var affected = await command.ExecuteNonQueryAsync(cancellationToken);
                     result = new Dictionary<string, object?> { ["affected"] = affected };
-                    var insertId = await JaDatabase.GetInsertIdAsync(connection, cancellationToken, transaction);
-                    if (insertId is not null)
+                    // The insert id is connection-scoped on these drivers
+                    // (LastInsertRowId / last_insert_rowid()): inside a batch it
+                    // still holds an earlier step's id after a step that
+                    // inserted nothing, so read it only for INSERT/REPLACE
+                    // statements (contract B.2.3). Single writes keep reading
+                    // it unconditionally, exactly as before.
+                    if (SqlFirstKeyword(step.Sql) is "insert" or "replace")
                     {
-                        result["insertId"] = insertId.Value;
+                        var insertId = await JaDatabase.GetInsertIdAsync(connection, cancellationToken, transaction);
+                        if (insertId is not null)
+                        {
+                            result["insertId"] = insertId.Value;
+                        }
                     }
                 }
                 catch (JaError)

@@ -16,7 +16,11 @@
   bind an earlier step's insert id (the only object allowed as a parameter
   value, and only inside a batch); a forward reference is refused before
   anything runs, and a reference to a step that reported no insert id rolls
-  back with the same `409`. Every batch failure tied to one step carries its
+  back with the same `409`. A step reports `insertId` only when it itself
+  inserted — on connection-scoped drivers (PHP `lastInsertId()`, .NET
+  `last_insert_rowid()`, Classic ASP `@@IDENTITY`) a batch step reports an id
+  only for `INSERT`/`REPLACE` statements, never a stale id from an earlier
+  step. Every batch failure tied to one step carries its
   zero-based index in the problem body's `step` field. Statements that commit
   implicitly (for example MySQL DDL) cannot be rolled back. The client gains
   `db.batch(steps)` returning the results array, with `BatchStep`/`BatchExpect`/

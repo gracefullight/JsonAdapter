@@ -168,6 +168,18 @@ else:
             BAD.append(v3_path + ": " + why + ": " + needle)
     if "JaProblemBodyWithStep" not in batch_body:
         BAD.append(v3_path + ": batch refusals must carry the failing step index (JaProblemBodyWithStep)")
+    # An omitted "params" key arrives as Nothing and must pass through to the
+    # binder (IsEmpty(Nothing) is False, so the old IsEmpty guard refused it).
+    if "Not paramsObj Is Nothing" not in batch_body:
+        BAD.append(v3_path + ": an omitted batch params key (Nothing) must be accepted like a single write")
+    if "If Not IsEmpty(paramsObj)" in batch_body:
+        BAD.append(v3_path + ": the IsEmpty(paramsObj) guard refuses an omitted params key (Nothing is not Empty)")
+    # expect.affected is client-controlled: CLng everywhere (CInt overflows
+    # above 32767, inside the open transaction).
+    if "CLng(prepared(\"expect_" not in batch_body:
+        BAD.append(v3_path + ": batch expect values must be read with CLng, not CInt")
+    if "CInt(prepared(\"expect_" in batch_body:
+        BAD.append(v3_path + ": CInt on a client-controlled expect value overflows above 32767")
 
 step_match = re.search(r"Function JaV3ExecuteBatchStep.*?End Function", v3_text, re.S)
 if not step_match:
@@ -178,9 +190,18 @@ else:
         ("batch_failed", "failed expectations and missing insert ids must answer 409 batch_failed"),
         ("JaV3ExecuteWrite", "batch steps must reuse the single-write executor (SCOPE_IDENTITY handling)"),
         ("expectAffected", "expect.affected must be checked inside the transaction"),
+        ("JaV3SqlFirstKeyword", "a batch step may report a connection-scoped insert id only for INSERT/REPLACE"),
     ):
         if needle not in step_body:
             BAD.append(v3_path + ": " + why + ": " + needle)
+    # The stale @@IDENTITY of an earlier step must be dropped for non-inserts.
+    if 'resultBody.Remove "insertId"' not in step_body:
+        BAD.append(v3_path + ": JaV3ExecuteBatchStep must drop a stale insertId for non-INSERT steps")
+    # $insertId indexes are client-controlled: CLng, never CInt.
+    if "CInt(bindings(bk))" in step_body:
+        BAD.append(v3_path + ": CInt on a client-controlled $insertId index overflows; use CLng")
+
+check(v3_path, "Function JaV3SqlFirstKeyword", "first-keyword helper for the batch insert-id rule")
 
 if BAD:
     print("\n".join(BAD))

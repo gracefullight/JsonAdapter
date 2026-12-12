@@ -213,6 +213,8 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 - [ ] Batch of two writes commits in one ADO transaction and answers `{ "results": [...] }` with one entry per step.
 - [ ] Batch rolls back when step 2 fails at the database (step 1's row is gone); a failed `expect.affected` rolls back with `409 batch_failed` and a `step` field naming the failing step.
 - [ ] Batch `$insertId` reference binds the earlier step's insert id; a forward reference is `400 bad_request` before anything runs; a reference to a step that reported no insert id rolls back with `409 batch_failed`.
+- [ ] Batch `[insert, update]`: the update step reports no `insertId` (the `@@IDENTITY` fallback is connection-scoped and must not leak the insert's id), and a `$insertId` reference to the update step rolls back with `409 batch_failed`. Single writes are unchanged.
+- [ ] Batch step with `"params"` omitted works for a query without declared parameters (same as a single write).
 - [ ] Batch refusals before anything runs: mixed connections, a read query in a batch, one step denied by the hook, more than 50 steps, and a body carrying both `batch` and `name`/`params` — each tied failure carries its `step` index.
 - [ ] Batch steps bind server and array parameters per step exactly as single writes do.
 - [ ] GET cannot run a write type / write-marked query.

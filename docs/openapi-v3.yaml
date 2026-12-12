@@ -29,7 +29,11 @@ info:
       parameters are validated before the transaction starts. A step may declare
       expect.affected (a mismatch rolls back and answers 409 batch_failed) and a
       parameter value may be {"$insertId": k}, bound to an earlier step's insert
-      id at execution. Every batch failure tied to one step carries its
+      id at execution. A step reports insertId only when that step itself
+      inserted: on connection-scoped drivers (PHP lastInsertId, .NET
+      last_insert_rowid, ASP @@IDENTITY) a batch step reports an id only for an
+      INSERT/REPLACE statement (first SQL keyword), never a stale id from an
+      earlier step. Every batch failure tied to one step carries its
       zero-based step index in the problem body's step field. Statements that
       commit implicitly (e.g. MySQL DDL) cannot be rolled back.
     - Named params are bound by name; unknown/missing declared params are 400.

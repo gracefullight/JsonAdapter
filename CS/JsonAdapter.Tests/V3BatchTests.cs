@@ -118,6 +118,62 @@ public sealed class V3BatchTests
     }
 
     [Fact]
+    public async Task UpdateAfterInsertReportsNoStaleInsertId()
+    {
+        // last_insert_rowid() is connection-scoped: after step 0's INSERT it
+        // still holds step 0's id during step 1's UPDATE. The batch must not
+        // report it as step 1's insertId (contract B.2.3).
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
+        var update = new JsonObject
+        {
+            ["name"] = "v3UpdateUser",
+            ["params"] = new JsonObject { ["age"] = 41, ["id"] = 2 },
+        };
+        var (status, body) = await V3Http.PostAsync(harness.Client, new JsonObject
+        {
+            ["batch"] = new JsonArray(InsertStep("v3InsertUser", "eve", 22), update),
+        });
+
+        Assert.Equal(200, status);
+        var results = (JsonArray)body["results"]!;
+        Assert.Equal(5, (int?)((JsonObject)results[0]!)["insertId"]);
+        Assert.Null(((JsonObject)results[1]!)["insertId"]);
+    }
+
+    [Fact]
+    public async Task ReferenceToUpdateAfterInsertRollsBackWith409()
+    {
+        // Step 1 (an UPDATE after an INSERT) inserted nothing itself, so a
+        // $insertId reference to it must fail and roll the batch back rather
+        // than bind step 0's stale id (contract B.2.3).
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
+        var update = new JsonObject
+        {
+            ["name"] = "v3UpdateUser",
+            ["params"] = new JsonObject { ["age"] = 41, ["id"] = 2 },
+        };
+        var rename = new JsonObject
+        {
+            ["name"] = "v3UpdateUser",
+            ["params"] = new JsonObject
+            {
+                ["age"] = 99,
+                ["id"] = new JsonObject { ["$insertId"] = 1 },
+            },
+        };
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Post, "/json_adapter",
+            content: V3Http.Content(new JsonObject
+            {
+                ["batch"] = new JsonArray(InsertStep("v3InsertUser", "eve", 22), update, rename),
+            }.ToJsonString(), "application/json"));
+
+        var body = await V3Http.AssertProblemAsync(response, 409, "batch_failed");
+        Assert.Equal(2, (int?)body["step"]);
+        Assert.Null(await ReadUserAsync(harness, 5));
+        Assert.Equal(40, (int?)(await ReadUserAsync(harness, 2))!["age"]);
+    }
+
+    [Fact]
     public async Task MissingReferencedInsertIdRollsBackWith409()
     {
         // Step 0 is an UPDATE: it reports no insert id, so step 1's reference

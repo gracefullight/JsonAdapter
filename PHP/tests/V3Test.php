@@ -827,6 +827,42 @@ final class V3Test extends TestCase
         self::assertSame('evie', $read['data'][0]['name']);
     }
 
+    public function testBatchUpdateAfterInsertReportsNoStaleInsertId(): void
+    {
+        // PDO lastInsertId() is connection-scoped: after step 0's INSERT it
+        // still holds step 0's id during step 1's UPDATE. The batch must not
+        // report it as step 1's insertId (contract B.2.3).
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}},'
+            . '{"name":"renameUser","params":{"name":"robert","id":2}}'
+            . ']}');
+        self::assertSame(200, $status);
+        self::assertSame(5, $body['results'][0]['insertId']);
+        self::assertArrayNotHasKey('insertId', $body['results'][1]);
+    }
+
+    public function testBatchReferenceToUpdateAfterInsertRollsBackWith409(): void
+    {
+        // Step 1 (an UPDATE after an INSERT) inserted nothing itself, so a
+        // $insertId reference to it must fail and roll the batch back rather
+        // than bind step 0's stale id (contract B.2.3).
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}},'
+            . '{"name":"renameUser","params":{"name":"robert","id":2}},'
+            . '{"name":"renameUser","params":{"name":"x","id":{"$insertId":1}}}'
+            . ']}');
+        self::assertSame(409, $status);
+        self::assertSame('batch_failed', $body['code']);
+        self::assertSame(2, $body['step']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":5}']);
+        self::assertSame([], $read['data']);
+        [, $bob] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":2}']);
+        self::assertSame('bob', $bob['data'][0]['name']);
+    }
+
     public function testBatchMissingReferencedInsertIdRollsBackWith409(): void
     {
         // Step 0 is an UPDATE: it reports no insert id, so step 1's reference

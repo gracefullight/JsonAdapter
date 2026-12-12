@@ -333,11 +333,19 @@ Function JaV3RunBatch(config, batchValue)
         Set serverParams = authRes("params")
 
         JaAssign paramsObj, JaDictGet(step, "params", Nothing)
-        If Not IsEmpty(paramsObj) Then
-            If Not JaIsDict(paramsObj) Then
-                Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "params must be an object", i)
-                Exit Function
+        ' An omitted "params" key (Nothing) means no parameters, exactly like
+        ' the single-write path, which hands Nothing straight to the binder.
+        ' (IsEmpty(Nothing) is False, so Nothing needs its own test here.)
+        If IsObject(paramsObj) Then
+            If Not paramsObj Is Nothing Then
+                If Not JaIsDict(paramsObj) Then
+                    Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "params must be an object", i)
+                    Exit Function
+                End If
             End If
+        Else
+            Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "params must be an object", i)
+            Exit Function
         End If
 
         ' expect.affected (optional): a non-negative integer. VBScript has no
@@ -421,7 +429,7 @@ Function JaV3RunBatch(config, batchValue)
 
     If Not failed Then
         For i = 0 To stepCount - 1
-            Set res = JaV3ExecuteBatchStep(conn, CStr(prepared("sql_" & CStr(i))), prepared("bindings_" & CStr(i)), results, i, config, CInt(prepared("expect_" & CStr(i))))
+            Set res = JaV3ExecuteBatchStep(conn, CStr(prepared("sql_" & CStr(i))), prepared("bindings_" & CStr(i)), results, i, config, CLng(prepared("expect_" & CStr(i))))
             If res("error") <> "" Then
                 JaLog config, "v3 batch step failed", "step " & CStr(i) & ": " & CStr(res("error"))
                 failStatus = CInt(res("status"))
@@ -554,7 +562,7 @@ Function JaV3ExecuteBatchStep(conn, sql, bindings, results, stepIndex, config, e
     For Each bk In bindings.Keys
         If Left(CStr(bk), 7) = "__refs_" Then
             refName = Mid(CStr(bk), 8)
-            refIndex = CInt(bindings(bk))
+            refIndex = CLng(bindings(bk))
             If refIndex < 0 Then
                 res("error") = "parameter " & refName & " references step " & CStr(refIndex) & ", which is not earlier"
                 res("status") = 409
@@ -592,6 +600,20 @@ Function JaV3ExecuteBatchStep(conn, sql, bindings, results, stepIndex, config, e
         Exit Function
     End If
     Set resultBody = execRes("body")
+
+    ' A step reports insertId only when it itself inserted. The @@IDENTITY
+    ' fallback is connection-scoped, so inside a batch it would report an
+    ' earlier step's id after an UPDATE/DELETE; drop it unless this step's
+    ' statement is an INSERT/REPLACE (contract B.2.3). SQL Server's
+    ' SCOPE_IDENTITY path already returns Null for non-inserts, so removing
+    ' a reported id there changes nothing.
+    Dim firstKeyword
+    firstKeyword = JaV3SqlFirstKeyword(sql)
+    If firstKeyword <> "insert" Then
+        If firstKeyword <> "replace" Then
+            If resultBody.Exists("insertId") Then resultBody.Remove "insertId"
+        End If
+    End If
 
     If expectAffected >= 0 Then
         If CLng(resultBody("affected")) <> expectAffected Then
@@ -852,6 +874,52 @@ Function JaV3BindParams2(config, queryDef, paramsObj, sql, serverParams, allowRe
 
     res.Add "bindings", bindings
     Set JaV3BindParams2 = res
+End Function
+
+' The first SQL keyword of a statement, lowercased, after leading whitespace
+' and comments (-- line comments, # line comments, C-style block comments).
+' Returns "" when no keyword is found. Used by the batch insert-id rule
+' (contract B.2.3): only INSERT/REPLACE steps may report a connection-scoped
+' insert id.
+Function JaV3SqlFirstKeyword(sql)
+    Dim s, i, ch, startPos, endPos
+    JaV3SqlFirstKeyword = ""
+    s = CStr(sql)
+    i = 1
+    Do While i <= Len(s)
+        ch = Mid(s, i, 1)
+        If ch = " " Or ch = vbTab Or ch = vbCr Or ch = vbLf Then
+            i = i + 1
+        ElseIf ch = "#" Then
+            i = i + 1
+            Do While i <= Len(s) And Mid(s, i, 1) <> vbLf
+                i = i + 1
+            Loop
+        ElseIf ch = "-" And i < Len(s) And Mid(s, i + 1, 1) = "-" Then
+            i = i + 2
+            Do While i <= Len(s) And Mid(s, i, 1) <> vbLf
+                i = i + 1
+            Loop
+        ElseIf ch = "/" And i < Len(s) And Mid(s, i + 1, 1) = "*" Then
+            endPos = InStr(i + 2, s, "*/")
+            If endPos = 0 Then Exit Function
+            i = endPos + 2
+        Else
+            Exit Do
+        End If
+    Loop
+    startPos = i
+    Do While i <= Len(s)
+        ch = Mid(s, i, 1)
+        If (ch >= "a" And ch <= "z") Or (ch >= "A" And ch <= "Z") Or ch = "_" Then
+            i = i + 1
+        Else
+            Exit Do
+        End If
+    Loop
+    If i > startPos Then
+        JaV3SqlFirstKeyword = LCase(Mid(s, startPos, i - startPos))
+    End If
 End Function
 
 ' The step index of a `{ "$insertId": k }` object, or -1 when it is not

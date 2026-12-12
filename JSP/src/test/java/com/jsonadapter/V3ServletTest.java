@@ -610,6 +610,35 @@ public class V3ServletTest {
     }
 
     @Test
+    void batchUpdateAfterInsertReportsNoStaleInsertId() throws Exception {
+        // JDBC generated keys are per statement, so the UPDATE after the
+        // INSERT reports no insertId of its own (contract B.2.3).
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                        + "{\"name\":\"renameUser\",\"params\":{\"name\":\"robert\",\"id\":2}}"
+                        + "]}");
+        assertTrue(body.get("results").get(0).get("insertId").isNumber());
+        assertFalse(body.get("results").get(1).has("insertId"));
+    }
+
+    @Test
+    void batchReferenceToUpdateAfterInsertRollsBackWith409() throws Exception {
+        // Step 1 (an UPDATE after an INSERT) inserted nothing itself, so a
+        // $insertId reference to it must fail and roll the batch back rather
+        // than bind step 0's id (contract B.2.3).
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                        + "{\"name\":\"renameUser\",\"params\":{\"name\":\"robert\",\"id\":2}},"
+                        + "{\"name\":\"renameUser\",\"params\":{\"name\":\"x\",\"id\":{\"$insertId\":1}}}"
+                        + "]}");
+        assertProblem(body, 409, "batch_failed");
+        assertEquals(2, body.get("step").asInt());
+        assertEquals(4, userCount());
+    }
+
+    @Test
     void batchMissingReferencedInsertIdRollsBackWith409() throws Exception {
         // Step 0 is a DELETE: it reports no insert id, so step 1's reference
         // cannot bind and the batch rolls back (carol is still there).

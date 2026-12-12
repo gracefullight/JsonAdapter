@@ -593,6 +593,17 @@ Rules:
   refused exactly as in B.4 (`400 bad_request`). A reference is valid only for a
   scalar parameter: sending one for an array parameter is `400 bad_request`
   (before anything runs, in every adapter).
+- A step reports `insertId` only when **that step itself** inserted. On drivers
+  whose insert id is connection-scoped (PDO `lastInsertId()`, ADO.NET
+  `LastInsertRowId` / `last_insert_rowid()`, Classic ASP `@@IDENTITY`), the
+  value survives earlier steps on the shared connection, so an `UPDATE` after
+  an `INSERT` would otherwise report the earlier step's id as its own. In a
+  batch, such drivers report an insert id only when the step's statement is an
+  `INSERT` or `REPLACE` — judged by the first SQL keyword after leading
+  whitespace and comments. Per-statement drivers (JDBC generated keys, SQL
+  Server's same-batch `SCOPE_IDENTITY()`) already return no id for a
+  non-insert and keep that behaviour. Single writes are unaffected: they keep
+  reporting whatever the driver reports today.
 - Every batch failure — validation, authorization, database error, failed
   expectation, missing insert id — carries the zero-based failing step index in
   the problem body's `step` field (B.7). Failures that are not tied to one step
