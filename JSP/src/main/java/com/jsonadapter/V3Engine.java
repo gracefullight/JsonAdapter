@@ -127,6 +127,7 @@ public final class V3Engine {
                 throw problem(400, "bad_request", "Bad request", "total must be true or false");
             }
         }
+        boolean hasTotal = totalRaw != null;
         if (page == null) {
             totalRaw = null; // total without page is ignored, exactly like size
             if (!hasAfter) {
@@ -140,7 +141,7 @@ public final class V3Engine {
             if (page != null) {
                 throw problem(400, "bad_request", "Bad request", "after cannot be combined with page");
             }
-            if (totalRaw != null) {
+            if (hasTotal) {
                 throw problem(400, "bad_request", "Bad request", "after cannot be combined with total");
             }
             if (!query.hasKeyset) {

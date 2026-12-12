@@ -207,6 +207,17 @@ public class V3ConformanceTest {
         JsonNode next = body.path("page").path("next");
         if (next.isTextual()) {
             cursor[0] = next.asText();
+            return;
+        }
+        JsonNode results = body.get("results");
+        if (results != null && results.isArray()) {
+            for (JsonNode entry : results) {
+                JsonNode entryNext = entry.path("body").path("page").path("next");
+                if (entryNext.isTextual()) {
+                    cursor[0] = entryNext.asText();
+                    return;
+                }
+            }
         }
     }
 
