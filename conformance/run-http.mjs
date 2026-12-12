@@ -2,8 +2,10 @@
 // Shared protocol v3 conformance runner against a deployed adapter.
 //
 // Plain Node (no dependencies): reads conformance/fixture.json and
-// conformance/cases/*.json, resets the database before every case (and every
-// repeat/after step) through the reset hook below, sends each case request to
+// conformance/cases/*.json, resets the database once before every case
+// through the reset hook below (the repeat/after steps observe the state
+// the request step left, exactly as in the in-process harnesses), sends each
+// case request to
 // a deployed adapter, and compares status, named headers and JSON body
 // exactly — except for the two volatile-value matchers
 // ({"$matcher":"anyOf",...} and {"$matcher":"problem",...}) used where a
@@ -122,7 +124,6 @@ function matches(expected, actual) {
 }
 
 async function runStep(_kase, request, expect, label, fileName) {
-  await resetDatabase();
   const headers = { ...(request.headers ?? {}) };
   let body;
   if (request.body !== undefined) {
@@ -173,6 +174,11 @@ const files = readdirSync(casesDir)
 let failures = [];
 for (const file of files) {
   const kase = JSON.parse(readFileSync(join(casesDir, file), 'utf8'));
+  // One reset per case, before its first step -- exactly like the
+  // in-process harnesses. The repeat/after steps then observe the state
+  // the request step left (idempotency keys, batch commits/rollbacks);
+  // resetting between steps would erase what those steps exist to prove.
+  await resetDatabase();
   failures = failures.concat(
     await runStep(kase, kase.request, kase.expect, 'request', file),
   );

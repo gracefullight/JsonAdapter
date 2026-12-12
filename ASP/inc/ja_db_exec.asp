@@ -60,6 +60,32 @@ Function JaIsSqlServerConnection(conn, config)
     End If
 End Function
 
+' The follow-up statement that reads the just-inserted identity on a
+' NON-SQL-Server connection (SQL Server uses the same-batch
+' SCOPE_IDENTITY() instead). SQLite has no @@IDENTITY -- the statement is
+' a syntax error there, so every write silently lost its insert id --
+' its connection-scoped equivalent is last_insert_rowid(). Detection is
+' the same narrow DBMS Name read JaIsSqlServerConnection uses (no new
+' setting, no connection-string substring search): only a DBMS Name
+' naming SQLite switches the statement; every other database keeps the
+' pre-existing @@IDENTITY follow-up exactly as before.
+Function JaInsertIdSql(conn)
+    Dim dbmsName
+    JaInsertIdSql = "SELECT @@IDENTITY AS insert_id"
+    dbmsName = ""
+    On Error Resume Next
+    dbmsName = LCase(CStr(conn.Properties("DBMS Name").Value))
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+    If InStr(dbmsName, "sqlite") > 0 Then
+        JaInsertIdSql = "SELECT last_insert_rowid() AS insert_id"
+    End If
+End Function
+
 ' Deliberately exact needles for a Provider or Driver= value only (the
 ' caller passes a single value, never the whole connection string).
 Function JaIsSqlServerProvider(value)
@@ -232,10 +258,11 @@ Function JaExecuteWrite(conn, sql, fragment, bindings, config)
         On Error GoTo 0
     Else
         ' Legacy best-effort follow-up for MySQL and other drivers: keep the
-        ' pre-existing @@IDENTITY behaviour exactly as it was.
+        ' pre-existing @@IDENTITY behaviour exactly as it was (SQLite reads
+        ' last_insert_rowid() instead -- see JaInsertIdSql).
         On Error Resume Next
         Dim rsId
-        Set rsId = conn.Execute("SELECT @@IDENTITY AS insert_id")
+        Set rsId = conn.Execute(JaInsertIdSql(conn))
         If Err.Number = 0 Then
             If Not rsId.EOF Then
                 idVal = rsId.Fields(0).Value

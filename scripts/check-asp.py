@@ -48,13 +48,30 @@ for path in (exec_path, v3_path):
         BAD.append(path + ": SCOPE_IDENTITY() must not run as a separate statement")
 
 # The legacy @@IDENTITY lookup stays only in the non-SQL-Server branch.
+# Since the first real IIS run it lives in one helper (JaInsertIdSql in
+# ja_db_exec.asp), which also returns SQLite's last_insert_rowid() when
+# the DBMS Name names SQLite (@@IDENTITY is a syntax error there, so
+# every non-SQL-Server write silently lost its insert id). Both write
+# engines must call the helper from their non-SQL-Server branch, and
+# neither may spell the follow-up statements inline any more.
+exec_text_for_helper = read_text(exec_path)
+if "Function JaInsertIdSql" not in exec_text_for_helper:
+    BAD.append(exec_path + ": JaInsertIdSql helper missing (the non-SQL-Server insert-id reader)")
+if "SELECT @@IDENTITY AS insert_id" not in exec_text_for_helper:
+    BAD.append(exec_path + ": JaInsertIdSql must keep the legacy @@IDENTITY follow-up for non-SQLite drivers")
+if "SELECT last_insert_rowid() AS insert_id" not in exec_text_for_helper:
+    BAD.append(exec_path + ": JaInsertIdSql must read last_insert_rowid() on SQLite (@@IDENTITY errors there)")
+helper_match = re.search(r"Function JaInsertIdSql\(conn\).*?End Function", exec_text_for_helper, re.S)
+if not helper_match:
+    BAD.append(exec_path + ": JaInsertIdSql not found")
+elif "DBMS Name" not in helper_match.group(0):
+    BAD.append(exec_path + ": JaInsertIdSql must detect SQLite from the DBMS Name property (no new setting)")
 for path in (exec_path, v3_path):
     text = read_text(path)
-    idx = text.find('SELECT @@IDENTITY AS insert_id')
-    if idx < 0:
-        BAD.append(path + ": legacy @@IDENTITY follow-up missing in non-SQL-Server branch")
-    elif "Else" not in text[max(0, idx - 400):idx]:
-        BAD.append(path + ": @@IDENTITY follow-up must stay in the non-SQL-Server branch")
+    if "JaInsertIdSql(conn)" not in text:
+        BAD.append(path + ": the write engine must read the legacy insert id through JaInsertIdSql")
+    if 'conn.Execute("SELECT @@IDENTITY' in text or 'conn.Execute("SELECT last_insert_rowid' in text:
+        BAD.append(path + ": the insert-id follow-up must go through JaInsertIdSql, not an inline statement")
 
 # JaFindInsertId must skip closed recordsets: ADO returns the INSERT's
 # row-count result first as a CLOSED recordset (State 0) and the SELECT as
@@ -215,7 +232,7 @@ for base, _, names in os.walk(ROOT):
         if not name.endswith(".asp"):
             continue
         path = os.path.join(base, name)
-        rel = os.path.relpath(path, ROOT)
+        rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
         for lineno, line in enumerate(read_text(path).splitlines(), 1):
             code = re.sub(r'"(?:[^"]|"")*"', '""', line)
             code = code.split("'", 1)[0]
@@ -529,7 +546,128 @@ if "JaV3CheckConfigOnce config" not in dispatch_text:
 if 'Response.Write' in (check_match.group(0) if check_match else ""):
     BAD.append(v3_path + ": the configuration check must not write a diagnostic page (JaLog only)")
 
+# ---------------------------------------------------------------------
+# First real IIS run (2026-12-12, Windows 11 + IIS Express + SQLite
+# through MSDASQL): bug classes only a live ADO/IIS stack exposes. Each
+# guard below pins one of them so it cannot silently return.
+# ---------------------------------------------------------------------
+
+# (1) Dictionary reads auto-create missing keys. JaMergeBindings read
+# paramsDict("__count") to test for it; JaNormalizeParams never puts
+# __count in items, so the read created a phantom key and the Count
+# fallback counted one value too many -- every v2 request with
+# parameters was refused. The merge must Exists-guard every __count
+# read, and nothing may read a Dictionary item purely as a probe.
+merge_match = re.search(r"Function JaMergeBindings\(originalSql, paramsDict, filterValues\).*?End Function", read_text(os.path.join(ROOT, "inc", "ja_db_helpers.asp")), re.S)
+if not merge_match:
+    BAD.append(os.path.join(ROOT, "inc", "ja_db_helpers.asp") + ": JaMergeBindings not found")
+else:
+    merge_body = merge_match.group(0)
+    for needle, why in (
+        ('paramsDict.Exists("__count")', "the __count read must be Exists-guarded (a Dictionary read auto-creates the key)"),
+        ('filterValues.Exists("__count")', "the filter __count read must be Exists-guarded (a Dictionary read auto-creates the key)"),
+    ):
+        if needle not in merge_body:
+            BAD.append(os.path.join(ROOT, "inc", "ja_db_helpers.asp") + ": JaMergeBindings: " + why + ": " + needle)
+    # No unguarded __count read may remain: every paramsDict("__count")
+    # occurrence must sit after an Exists("__count") guard line.
+    if merge_body.count('paramsDict("__count")') > merge_body.count('paramsDict.Exists("__count")'):
+        BAD.append(os.path.join(ROOT, "inc", "ja_db_helpers.asp") + ": JaMergeBindings reads paramsDict(\"__count\") without an Exists guard")
+
+# (2) Through MSDASQL a long field's Value can be read only ONCE per
+# row; a second read raises the multi-step OLE DB error (-2147217887).
+# JaV3LookupIdempotency tested IsNull(field) and then re-read
+# CStr(field), so every idempotency replay/mismatch resolution 500-ed.
+# Each field must be read exactly once (into a local).
+lookup_match = re.search(r"Function JaV3LookupIdempotency\(conn, tableValue, keyValue\).*?End Function", v3_text, re.S)
+if not lookup_match:
+    BAD.append(v3_path + ": JaV3LookupIdempotency not found")
+else:
+    lookup_body = lookup_match.group(0)
+    for idx in (0, 1):
+        reads = len(re.findall(r"rs\.Fields\(" + str(idx) + r"\)\.Value", lookup_body))
+        if reads != 1:
+            BAD.append(v3_path + ": JaV3LookupIdempotency must read rs.Fields(" + str(idx) + ").Value exactly once (MSDASQL long fields raise on a second read; got " + str(reads) + ")")
+    if "JaAssign fpVal, rs.Fields(0).Value" not in lookup_body:
+        BAD.append(v3_path + ": JaV3LookupIdempotency must capture the fingerprint field once with JaAssign")
+
+# (3) The internal "__replayed" transport flag must never reach the
+# wire: JaSendReplay strips it before stringifying the stored body.
+if 'Remove "__replayed"' not in http_text:
+    BAD.append(os.path.join(ROOT, "inc", "ja_http.asp") + ": JaSendReplay must strip the internal __replayed flag before sending the stored body")
+
+# (4) Response headers: setting Response.Charset alongside a
+# charset-bearing ContentType makes IIS append a second
+# "; Charset=utf-8"; setting Cache-Control through AddHeader makes IIS
+# append ",private". The send subs must use the CacheControl property,
+# and nothing may set Response.Charset.
+for base, _, names in os.walk(ROOT):
+    for name in sorted(names):
+        if not name.endswith(".asp"):
+            continue
+        path = os.path.join(base, name)
+        # Code only (comments cut): the comments explaining these guards
+        # name the banned calls themselves and must not trip them.
+        code_only = "\n".join(
+            re.sub(r'"(?:[^"]|"")*"', '""', line).split("'", 1)[0]
+            for line in read_text(path).splitlines()
+        )
+        text = read_text(path)
+        if "Response.Charset" in code_only:
+            BAD.append(path + ": Response.Charset must not be set (IIS appends a duplicate charset when ContentType already carries one)")
+        # The header-name literal is blanked in code_only, so look for the
+        # call in comment-free lines of the raw text instead.
+        for raw_line in text.splitlines():
+            code_line = raw_line.split("'", 1)[0]
+            if 'AddHeader "Cache-Control"' in code_line:
+                BAD.append(path + ": Cache-Control must use the Response.CacheControl property (IIS appends ',private' to an AddHeader value)")
+                break
+for fn in ("JaSendJson", "JaSendProblem", "JaSendReplay"):
+    send_match = re.search(r"Sub " + fn + r"\(.*?\).*?End Sub", http_text, re.S)
+    if not send_match:
+        BAD.append(os.path.join(ROOT, "inc", "ja_http.asp") + ": " + fn + " not found")
+    elif 'Response.CacheControl = "no-store"' not in send_match.group(0):
+        BAD.append(os.path.join(ROOT, "inc", "ja_http.asp") + ": " + fn + " must send Cache-Control through the Response.CacheControl property")
+
+# (5) The auth hook receives the request headers. JaRequestHeaders
+# copied only seven fixed headers, so any custom header a site hook
+# keys on (CSRF tokens, the conformance selector) never arrived and
+# every such decision silently read as absent. All HTTP_* server
+# variables must be enumerated.
+headers_match = re.search(r"Function JaRequestHeaders\(\).*?End Function", http_text, re.S)
+if not headers_match:
+    BAD.append(os.path.join(ROOT, "inc", "ja_http.asp") + ": JaRequestHeaders not found")
+else:
+    headers_body = headers_match.group(0)
+    for needle, why in (
+        ("For Each key In Request.ServerVariables", "all HTTP_* headers must be enumerated into the hook context"),
+        ("JaHeaderNameFromServerVar", "server-variable names must map back to header names (HTTP_X_FOO -> X-Foo)"),
+    ):
+        if needle not in headers_body:
+            BAD.append(os.path.join(ROOT, "inc", "ja_http.asp") + ": JaRequestHeaders: " + why + ": " + needle)
+if "Function JaHeaderNameFromServerVar" not in http_text:
+    BAD.append(os.path.join(ROOT, "inc", "ja_http.asp") + ": JaHeaderNameFromServerVar not found")
+
+# (6) VBScript RegExp has no POSIX classes: the multipart boundary
+# pattern [^;[:space:]] never matched a real boundary, so every upload
+# was refused before parsing. No [:class:] pattern may appear anywhere.
+for base, _, names in os.walk(ROOT):
+    for name in sorted(names):
+        if not name.endswith(".asp"):
+            continue
+        path = os.path.join(base, name)
+        for lineno, line in enumerate(read_text(path).splitlines(), 1):
+            code = re.sub(r'"(?:[^"]|"")*"', '""', line).split("'", 1)[0]
+            if re.search(r"\[:[a-z]+:\]", code):
+                BAD.append(path + ":" + str(lineno) + ": POSIX character class in a VBScript RegExp pattern (unsupported; the pattern never matches as intended)")
+
+# (7) The 415 write-refusal title is "Unsupported type" (the upload
+# title "Unsupported upload type" is the other sanctioned spelling);
+# a third title ("Unsupported media type") drifted from the suite.
+if '"Unsupported media type"' in dispatch_text:
+    BAD.append(v3_dispatch_path + ": the 415 write title must be \"Unsupported type\" (the suite allows only that and \"Unsupported upload type\")")
+
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes")

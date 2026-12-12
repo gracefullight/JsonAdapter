@@ -483,16 +483,24 @@ Function JaV3LookupIdempotency(conn, tableValue, keyValue)
         res.Add "fingerprint", ""
         res.Add "body", ""
     Else
+        ' Read each field ONCE into a local: through MSDASQL a long field's
+        ' Value can be read only once per row -- a second read raises the
+        ' multi-step OLE DB error (-2147217887). Testing IsNull(field) and
+        ' then reading CStr(field) again made every idempotency replay (and
+        ' mismatch) answer 500 instead of resolving.
+        Dim fpVal, bodyVal
+        JaAssign fpVal, rs.Fields(0).Value
+        JaAssign bodyVal, rs.Fields(1).Value
         res.Add "found", True
-        If IsNull(rs.Fields(0).Value) Then
+        If IsNull(fpVal) Or IsEmpty(fpVal) Then
             res.Add "fingerprint", ""
         Else
-            res.Add "fingerprint", CStr(rs.Fields(0).Value)
+            res.Add "fingerprint", CStr(fpVal)
         End If
-        If IsNull(rs.Fields(1).Value) Then
+        If IsNull(bodyVal) Or IsEmpty(bodyVal) Then
             res.Add "body", ""
         Else
-            res.Add "body", CStr(rs.Fields(1).Value)
+            res.Add "body", CStr(bodyVal)
         End If
     End If
     rs.Close
@@ -2625,7 +2633,9 @@ Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
     Else
         On Error Resume Next
         Dim rsId
-        Set rsId = conn.Execute("SELECT @@IDENTITY AS insert_id")
+        ' SQLite reads last_insert_rowid() here (@@IDENTITY is T-SQL only
+        ' and errors there); every other driver keeps @@IDENTITY.
+        Set rsId = conn.Execute(JaInsertIdSql(conn))
         If Err.Number = 0 Then
             If Not rsId.EOF Then
                 idVal = rsId.Fields(0).Value

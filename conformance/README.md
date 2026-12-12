@@ -78,8 +78,10 @@ node conformance/run-http.mjs <base-url> [--reset <reset-url-or-command>]
 
 `<base-url>` is the deployed query endpoint, for example
 `http://localhost:8080/json_adapter.php`, `http://localhost:8080/json_adapter`
-or `http://localhost/json_adapter.asp`. Before every case (and every
-repeat/after step) the runner resets the database through `--reset`:
+or `http://localhost/json_adapter.asp`. Once before every case (never
+between its repeat/after steps, which observe the state the request step
+left — exactly like the in-process harnesses) the runner resets the
+database through `--reset`:
 
 - an HTTP URL: it sends a GET with no body; the endpoint must reseed and
   answer 2xx; or
@@ -156,12 +158,66 @@ endpoint deployed on a real site.
 Classic ASP cannot run in CI; its static checks (`scripts/check-asp.py` and
 the CI asp job) still cover the adapter sources. The generated `config.asp`
 follows `ASP/config.example.asp` exactly (same helper functions, copied into
-the output) plus the conformance `JaAuthAllow`. To run the suite on a
-Windows machine: deploy as above, start the site, then
+the output) plus the conformance `JaAuthAllow`.
 
-```
-node conformance/run-http.mjs http://localhost/json_adapter.asp --reset http://localhost/reset.asp
-```
+### Running the suite on a Windows machine (exact steps)
+
+Verified end to end on Windows 11 Pro (64-bit) with IIS Express 10.0
+(10.0.2001, amd64) and SQLite through the ch-werner SQLiteODBC driver
+(0.99991) — no administrator rights needed, everything per-user under a
+scratch directory outside the repository (e.g. `%TEMP%\ja-site`). With
+SQL Server LocalDB instead, skip the ODBC/DSN steps, keep the generator's
+`offset_fetch` dialect, and point the connection strings at the LocalDB
+database; the reset page then executes
+`conformance/test/conformance-schema-sqlserver.sql`.
+
+1. Get IIS Express without installing system-wide: download
+   `iisexpress_amd64_en-US.msi` from the IIS 10.0 Express download page
+   (download id 48264) and admin-extract it per-user:
+   `msiexec /a iisexpress_amd64_en-US.msi /qn TARGETDIR=%TEMP%\ja-site\iise`
+   — use the extracted `IIS Express\iisexpress.exe` (the `WowOnly\` copy
+   serves a 32-bit worker if your ODBC driver is 32-bit only).
+2. Get a database ADO can reach. For SQLite: download `sqliteodbc.exe`
+   (32-bit) and/or `sqliteodbc_w64.exe` (64-bit) from ch-werner.de,
+   extract the NSIS payloads with 7-Zip (`7z x sqliteodbc.exe`), and
+   register the ANSI driver DLLs (`sqlite3odbc.dll`) plus two user DSNs
+   (`ja_main`, `ja_other`) in `HKCU\Software\ODBC` (and
+   `HKCU\Software\WOW6432Node\ODBC` for the 32-bit worker) — the Unicode
+   `sqliteodbcu.dll` failed to connect on the machine this was verified
+   on; the ANSI DLL works through `Provider=MSDASQL;DSN=...`. Seed both
+   databases with the fixture schema:
+   `sqlite3.exe ja_main.db < conformance\test\conformance-schema.sql`
+   (same file for `ja_other`).
+3. Copy `ASP\` to the scratch web root, generate the config with the DSN
+   connection strings (for SQLite also set the paging dialect to
+   `limit` in the *deployed copy* — the generator emits `offset_fetch`
+   for SQL Server):
+   `node conformance\generate-asp-config.mjs "Provider=MSDASQL;DSN=ja_main;" "Provider=MSDASQL;DSN=ja_other;" > site\ASP\config.asp`
+   Point the configured upload folder at a writable scratch directory
+   outside the web root in the deployed copy.
+4. Add the reset page next to the deployment (delete it afterwards): a
+   `reset.asp` that opens each DSN and executes the schema file's
+   statements one by one (ODBC allows one statement per Execute; strip
+   CRs and `--` comment lines when splitting), answering 200.
+5. Serve it: copy the shipped `AppServer\applicationhost.config` from
+   the IIS Express extraction, point the site's `physicalPath` at the
+   scratch `ASP` folder, bind `127.0.0.1` on a free port (e.g. 18080),
+   then start `iisexpress.exe /config:<that file> /site:<name>` and poll
+   the endpoint with real requests until it answers (first requests can
+   503 while the worker starts; after editing includes, restart IIS
+   Express — it can serve a stale compiled template otherwise).
+6. Run the suite (reset once per case, before its first step):
+
+   ```
+   node conformance/run-http.mjs http://127.0.0.1:18080/json_adapter.asp --reset http://127.0.0.1:18080/reset.asp
+   ```
+
+7. Stop IIS Express when done. Installed tools may stay; remove the
+   scratch site (it contains `config.asp` and `reset.asp`).
+
+The first run of this procedure (2025 / 2026-12-12) found and fixed the
+adapter bugs recorded in `CHANGELOG.md` under "Unreleased"; the suite
+passes 69/69 against IIS Express + SQLite ODBC since.
 
 ## Adding a case
 

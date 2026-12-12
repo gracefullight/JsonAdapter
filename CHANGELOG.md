@@ -195,6 +195,42 @@
   serialization and `EnableSessionState=False` for the endpoints, and
   the JSP and .NET hook examples note their read-only/no-session
   behaviour. Request and response shapes are unchanged everywhere.
+* Classic ASP, found by running the shared v3 conformance suite against
+  IIS Express for the first time (69/69 cases pass; see
+  `conformance/README.md` for the exact repeat steps): a Dictionary read
+  of a missing `__count` key auto-created it, inflating the v2 parameter
+  count by one — every v2 request carrying parameters was refused with
+  `invalid parameter` (`JaMergeBindings` now Exists-guards the read);
+  `JaV3LookupIdempotency` read each recordset field twice (IsNull, then
+  CStr), and through MSDASQL a long field raises the multi-step OLE DB
+  error on the second read, so every idempotency replay/mismatch
+  answered 500 (each field is now read once); on SQLite the insert id
+  came from `SELECT @@IDENTITY` (T-SQL only — a syntax error there), so
+  no write reported `insertId` (SQLite now reads
+  `last_insert_rowid()` through the narrow DBMS Name detection, every
+  other driver keeps `@@IDENTITY`); the auth hook received only seven
+  fixed headers, so custom headers a hook keys on never arrived (all
+  `HTTP_*` headers are now enumerated, the seven known names keep their
+  spelling); response headers were mutated by IIS — `Response.Charset`
+  doubled the charset (`; Charset=utf-8` appended to a Content-Type
+  that already carries it) and an AddHeader Cache-Control gained
+  `,private` (the charset now rides in ContentType only and
+  Cache-Control uses the `Response.CacheControl` property); the
+  internal `__replayed` marker leaked into replay bodies (stripped
+  before sending, the stored body goes out verbatim); uploads were
+  always refused because the multipart boundary pattern used a POSIX
+  `[:space:]` class VBScript RegExp does not support (the boundary is
+  now read up to the next parameter separator); and the conformance
+  HTTP runner reset the database between a case's repeat/after steps,
+  erasing the state those steps prove (it now resets once per case,
+  like the in-process harnesses). The generated ASP conformance config
+  gained the `v2GetUser` query the version-selection case sends, its
+  hook emulates "no hook configured" for the `none` header (reads run,
+  writes refused), and its deny-step check no longer raises on uploads
+  (whose context name is Null). `scripts/check-asp.py` gained a guard
+  per bug class. Existing v2/v3 requests and configs keep working; the
+  only wire change beyond the fixes is the corrected response headers
+  above, which the contract already requires verbatim.
 
 ## 3.1.0
 
