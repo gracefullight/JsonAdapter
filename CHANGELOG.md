@@ -4,6 +4,31 @@
 
 ### Added
 
+* Idempotency keys for writes in protocol v3, in every adapter (PHP,
+  .NET, JSP and Classic ASP): a write or batch `POST` may carry an
+  `Idempotency-Key: <key>` header (1 to 128 visible ASCII characters;
+  anything else is `400 bad_request`). The site creates an idempotency
+  table in the write's database and names it in that connection's adapter
+  config (PHP `hosts.<connection>.idempotency_table`, .NET
+  `V3.Connections.<name>.IdempotencyTable`, JSP `hosts.<name>.idempotency_table`,
+  Classic ASP `JaV3ConnectionDef(connStr, table)`); the adapter never
+  creates or cleans the table, and a keyed request whose connection names
+  no table is `400 bad_request` with the write never run. The key row and
+  the write commit or roll back together in one transaction on the same
+  connection, so a failed request leaves no key behind. A same-fingerprint
+  repeat answers the stored body with `Idempotency-Replayed: true` and
+  runs nothing (authorization still runs first, replays included); the
+  same key with a different fingerprint is `409 idempotency_mismatch` and
+  never returns the stored body; a key whose first request is still
+  running is `409 idempotency_in_progress`. The fingerprint covers the
+  query/step names, client parameters (batch references and expectations
+  included) and bound server-supplied values. Reads ignore the header;
+  uploads carrying it are refused with `400`. The client gains an
+  `idempotencyKey` option on `mutate`/`batch`, a `replayed` flag on the
+  results, and a `createIdempotencyKey()` helper; it does not retry on its
+  own. Existing v3 requests and configurations keep working unchanged, and
+  v2 is untouched. The contract is in `docs/backend-contract.md` B.2.4 and
+  `docs/openapi-v3.yaml`.
 * Batch writes in one transaction in protocol v3, in every adapter (PHP,
   .NET, JSP and Classic ASP): a `POST` body `{ "batch": [ step, ... ] }` runs
   1 to 50 write steps in one database transaction on one connection — either

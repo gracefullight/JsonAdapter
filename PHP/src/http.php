@@ -89,12 +89,15 @@ function ja_request_payload(string $method): array
 /**
  * Every response is JSON with the contract headers.
  */
-function ja_send_json(int $status, array $body, string $contentType = 'application/json; charset=utf-8'): void
+function ja_send_json(int $status, array $body, string $contentType = 'application/json; charset=utf-8', array $extraHeaders = []): void
 {
     http_response_code($status);
     header('Content-Type: ' . $contentType);
     header('X-Content-Type-Options: nosniff');
     header('Cache-Control: no-store');
+    foreach ($extraHeaders as $name => $value) {
+        header($name . ': ' . $value);
+    }
     echo json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 }
 
@@ -351,7 +354,8 @@ function ja_run_endpoint(callable $handler, string $dir): void
         $status = $result[0];
         $body = $result[1];
         $contentType = $result[2] ?? 'application/json; charset=utf-8';
-        ja_send_json($status, $body, $contentType);
+        $extraHeaders = is_array($result[3] ?? null) ? $result[3] : [];
+        ja_send_json($status, $body, $contentType, $extraHeaders);
         return;
     } catch (JaV3Problem $e) {
         ja_log($config, 'v3 refused: ' . $e->errorCode, $e->getMessage());

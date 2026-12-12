@@ -34,6 +34,18 @@
       "dsn": "jdbc:mysql://localhost:3306/app?useUnicode=true&characterEncoding=utf8",
       "user": "app",
       "password": "change-me",
+      // Idempotency table for v3 keyed writes on this connection (contract
+      // B.2.4): the site creates this table in THIS database and names it
+      // here; the adapter never creates or cleans it. A v3 write or batch
+      // carrying an Idempotency-Key header is refused with 400 while this is
+      // null, and an invalid identifier here is 500.
+      //   CREATE TABLE ja_idempotency_keys (
+      //     idempotency_key VARCHAR(128) NOT NULL PRIMARY KEY,
+      //     fingerprint TEXT NOT NULL,
+      //     response_body MEDIUMTEXT NULL,
+      //     created_at TIMESTAMP NOT NULL
+      //   );
+      "idempotency_table": null,
       "queries": {
         // --- v2 queries: selected by ja_type, positional ? placeholders ---
         "getUser": {

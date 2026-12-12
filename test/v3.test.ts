@@ -274,6 +274,118 @@ describe('v3 mutate wire format', () => {
   });
 });
 
+describe('v3 idempotency keys', () => {
+  let db: Db;
+  let fetchMock: FetchMock;
+
+  function replayResponse(body: unknown, status = 200): Response {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      statusText: status === 200 ? 'OK' : 'HTTP ' + status,
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'idempotency-replayed' ? 'true' : null,
+      },
+      json: () => Promise.resolve(body),
+    } as unknown as Response;
+  }
+
+  beforeEach(async () => {
+    db = await freshDb();
+    fetchMock = spyFetch();
+    db.configure({ endpoint: '/adapter/json_adapter.php' });
+  });
+
+  it('sends the Idempotency-Key header on mutate', async () => {
+    db.mutate('insertUser', { name: 'Ada' }, { idempotencyKey: 'order-1001' });
+    await tick();
+    expect(headersOf(fetchMock.calls[0].options)['Idempotency-Key']).toBe(
+      'order-1001',
+    );
+  });
+
+  it('sends no Idempotency-Key header without the option', async () => {
+    db.mutate('insertUser', { name: 'Ada' });
+    await tick();
+    expect(
+      headersOf(fetchMock.calls[0].options)['Idempotency-Key'],
+    ).toBeUndefined();
+  });
+
+  it('exposes replayed=true when the response is a replay', async () => {
+    const result = db.mutate(
+      'insertUser',
+      { name: 'Ada' },
+      { idempotencyKey: 'order-1002' },
+    );
+    await tick();
+    fetchMock.responses[0].resolve(
+      replayResponse({ affected: 1, insertId: 42 }),
+    );
+    await expect(result).resolves.toEqual({
+      affected: 1,
+      insertId: 42,
+      replayed: true,
+    });
+  });
+
+  it('exposes replayed=false on a first-time keyed response', async () => {
+    const result = db.mutate(
+      'insertUser',
+      { name: 'Ada' },
+      { idempotencyKey: 'order-1003' },
+    );
+    await tick();
+    fetchMock.responses[0].resolve(
+      jsonResponse({ affected: 1, insertId: 42 }),
+    );
+    await expect(result).resolves.toEqual({
+      affected: 1,
+      insertId: 42,
+      replayed: false,
+    });
+  });
+
+  it('leaves the result shape unchanged without a key', async () => {
+    const result = db.mutate('insertUser', { name: 'Ada' });
+    await tick();
+    fetchMock.responses[0].resolve(replayResponse({ affected: 1 }));
+    await expect(result).resolves.toEqual({ affected: 1 });
+  });
+
+  it('sends the header on batch and marks every result replayed', async () => {
+    const result = db.batch(
+      [
+        { name: 'insertUser', params: { name: 'Ada' } },
+        { name: 'insertUser', params: { name: 'Bob' } },
+      ],
+      { idempotencyKey: 'batch-2001' },
+    );
+    await tick();
+    expect(headersOf(fetchMock.calls[0].options)['Idempotency-Key']).toBe(
+      'batch-2001',
+    );
+    fetchMock.responses[0].resolve(
+      replayResponse({ results: [{ affected: 1 }, { affected: 1 }] }),
+    );
+    await expect(result).resolves.toEqual([
+      { affected: 1, replayed: true },
+      { affected: 1, replayed: true },
+    ]);
+  });
+
+  it('createIdempotencyKey returns distinct visible-ASCII keys', () => {
+    const a = db.createIdempotencyKey();
+    const b = db.createIdempotencyKey();
+    expect(a).not.toBe(b);
+    expect(a.length).toBeGreaterThan(0);
+    expect(a.length).toBeLessThanOrEqual(128);
+    expect(a).toMatch(/^[!-~]+$/);
+    expect(b).toMatch(/^[!-~]+$/);
+  });
+});
+
 describe('v3 batch wire format', () => {
   let db: Db;
   let fetchMock: FetchMock;

@@ -117,6 +117,14 @@ public sealed class JsonAdapterConnectionOptions
     public string Provider { get; set; } = "";
 
     public string ConnectionString { get; set; } = "";
+
+    /// <summary>
+    /// The idempotency table for v3 keyed writes on this connection
+    /// (contract B.2.4): the site creates it in this database and names it
+    /// here; the adapter never creates or cleans it. Null while unset: a
+    /// write or batch carrying an Idempotency-Key header is refused with 400.
+    /// </summary>
+    public string? IdempotencyTable { get; set; }
 }
 
 /// <summary>

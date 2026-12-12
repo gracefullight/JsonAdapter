@@ -140,6 +140,11 @@ const [order, line] = await db.batch([
   },
 ]);
 
+// idempotent write: retrying with the same key answers the stored result
+// instead of inserting a second row (the result gains `replayed`)
+const key = db.createIdempotencyKey();
+const created = await db.mutate('insertOrder', { customer: 'Ada' }, { idempotencyKey: key });
+
 // upload a File, Blob or <input type="file"> element
 const stored = await db.upload(fileInput, {
   folder: 'images',
@@ -161,8 +166,9 @@ try {
 | --- | --- |
 | `db.configure(options)` | merge settings and return them: `endpoint`, `uploadEndpoint`, `headers` (object or per-request function), `credentials`, `timeout`, `logLevel`, `fetch` |
 | `db.query<T>(name, params?, options?)` | read; `options`: `filter`, `page`, `size`, `signal`, `timeout` |
-| `db.mutate(name, params?, options?)` | write; `options`: `signal`, `timeout` |
-| `db.batch(steps, options?)` | 1–50 write steps in one transaction; resolves with one result per step. Step: `{ name, params?, expect? }`; a param value may be `{ $insertId: k }` |
+| `db.mutate(name, params?, options?)` | write; `options`: `signal`, `timeout`, `idempotencyKey` |
+| `db.batch(steps, options?)` | 1–50 write steps in one transaction; resolves with one result per step. Step: `{ name, params?, expect? }`; a param value may be `{ $insertId: k }`. `options` takes the same `idempotencyKey` |
+| `db.createIdempotencyKey()` | a fresh random idempotency key (`crypto.randomUUID()` with a fallback) for `options.idempotencyKey` |
 | `db.upload(file, { folder, type?, signal?, onProgress? })` | multipart upload |
 | `db.where(column, op, value)` | build one filter object |
 | `db.JsonAdapterError` | the rejection type of every v3 call |
@@ -176,6 +182,15 @@ is no script directory to detect: configure an endpoint first, or `query`,
 non-2xx response fills them from the RFC 9457 problem details body; transport
 failures use `status` `0` with the `code` `network_error`, `timeout`, `aborted`
 or `bad_response`.
+
+An `idempotencyKey` option on `mutate`/`batch` sends an `Idempotency-Key`
+header: when the client times out after the server already committed, the
+caller retries with the same key and gets the stored result — with
+`replayed: true` on the result — instead of a second insert. The server
+must have an idempotency table configured for the write's connection (see
+contract B.2.4); the client never retries on its own. Cross-origin, allow
+`Idempotency-Key` in `Access-Control-Allow-Headers` wherever
+`X-JA-Version` is allowed.
 
 ## Migrating from 2.x
 
@@ -717,7 +732,9 @@ The npm package ships `dist/`, the legacy `json_adapter.js`,
 
 6. Requests are cross-origin sensitive now in a different way: the `x-ja-callfrom`
    and `x-ja-calltime` headers must be allowed by `Access-Control-Allow-Headers`
-   when the adapter lives on another origin.
+   when the adapter lives on another origin. The same goes for
+   `X-JA-Version` on v3 requests, and for `Idempotency-Key` when a keyed
+   write crosses origins.
 
 7. IE11 is not supported.
 

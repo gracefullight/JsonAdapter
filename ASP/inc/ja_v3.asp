@@ -28,7 +28,8 @@ Function JaIsV3Request()
 End Function
 
 ' Entry point for a v3 query request (json_adapter.asp).
-' Returns Dictionary { "status": int, "body": Dictionary }.
+' Returns Dictionary { "status": int, "body": Dictionary }, plus
+' "replayed": True when the body is a stored idempotency replay (B.2.4).
 Function JaHandleQueryV3(config, method)
     Dim result, body, paramsObj, filterObj, payload, rawBody, m
     On Error Resume Next
@@ -58,6 +59,14 @@ Function JaHandleQueryV3(config, method)
         Set body = JaV3RunRead(config, CStr(Request.QueryString("name")), paramsObj, filterObj, _
             CStr(Request.QueryString("page")), CStr(Request.QueryString("size")))
     Else
+        ' A malformed Idempotency-Key is refused before anything runs (B.2.4).
+        If JaIdempotencyKeyPresent() Then
+            If Not JaIdempotencyKeyValid(JaIdempotencyKey()) Then
+                JaV3Result config, result, 400, "bad_request", "Bad request", "Idempotency-Key must be 1 to 128 visible ASCII characters"
+                Set JaHandleQueryV3 = result
+                Exit Function
+            End If
+        End If
         ' POST write: a JSON content type is required (B.2.2).
         If Not JaV3IsJsonContentType(Request.ServerVariables("CONTENT_TYPE")) Then
             JaV3Result config, result, 415, "unsupported_type", "Unsupported media type", "write body must be application/json"
@@ -110,6 +119,13 @@ Function JaHandleQueryV3(config, method)
     Else
         result.Add "status", 200
         result.Add "body", body
+        ' An idempotency replay (B.2.4) rides along so the endpoint sends
+        ' the Idempotency-Replayed header with the stored body.
+        If body.Exists("__replayed") Then
+            If body("__replayed") = True Then
+                result.Add "replayed", True
+            End If
+        End If
     End If
 
     If Err.Number <> 0 Then

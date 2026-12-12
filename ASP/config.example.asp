@@ -101,9 +101,21 @@ Function JaConfig()
     ' ------------------------------------------------------------------
 
     ' Named database connections for v3 queries. A query may instead carry
-    ' "connection_string" directly.
+    ' "connection_string" directly. A plain connection string keeps working
+    ' unchanged; wrap it in JaV3ConnectionDef(connStr, table) to also name
+    ' the idempotency table for v3 keyed writes on that connection
+    ' (contract B.2.4). The site creates the table -- the adapter never
+    ' creates or cleans it -- and a keyed write whose connection names no
+    ' table is refused with 400; an invalid identifier here is 500.
+    '     CREATE TABLE ja_idempotency_keys (
+    '       idempotency_key NVARCHAR(128) NOT NULL PRIMARY KEY,
+    '       fingerprint NVARCHAR(MAX) NOT NULL,
+    '       response_body NVARCHAR(MAX) NULL,
+    '       created_at DATETIME2 NOT NULL
+    '     );
     Set connections = Server.CreateObject("Scripting.Dictionary")
     connections.Add "main", "Provider=SQLOLEDB;Data Source=localhost;Initial Catalog=app;User ID=app;Password=change-me;"
+    ' connections.Add "main", JaV3ConnectionDef("Provider=SQLOLEDB;Data Source=localhost;Initial Catalog=app;User ID=app;Password=change-me;", "ja_idempotency_keys")
     cfg.Add "connections", connections
 
     ' v3 query allowlist: name -> JaV3QueryDef(kind, connection, sql, params, filters).
@@ -231,6 +243,20 @@ Function JaV3QueryDef(kind, connection, sql, params, filterColumns)
     q.Add "array_params", Empty
     q.Add "server_params", Empty
     Set JaV3QueryDef = q
+End Function
+
+' A v3 named connection with its idempotency table (contract B.2.4):
+' JaV3ConnectionDef(connStr, table) returns a Dictionary the connections map
+' accepts beside a plain connection string, which keeps working unchanged:
+'   connections.Add "main", JaV3ConnectionDef("Provider=...", "ja_idempotency_keys")
+' The table is created by the site (see the CREATE TABLE example above); a
+' v3 query may instead carry its own "idempotency_table" entry.
+Function JaV3ConnectionDef(connectionString, idempotencyTable)
+    Dim c
+    Set c = Server.CreateObject("Scripting.Dictionary")
+    c.Add "connection_string", CStr(connectionString)
+    c.Add "idempotency_table", CStr(idempotencyTable)
+    Set JaV3ConnectionDef = c
 End Function
 
 ' Declares the array parameters of a v3 query (contract B.4): names from the

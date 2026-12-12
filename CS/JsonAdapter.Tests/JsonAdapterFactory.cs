@@ -69,6 +69,12 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
             INSERT INTO users (name, age, created_at) VALUES ('bob', 40, '2026-02-01');
             INSERT INTO users (name, age, created_at) VALUES ('carol', 20, '2026-03-01');
             INSERT INTO users (name, age, created_at) VALUES ('dave', 50, '2026-04-01');
+            CREATE TABLE ja_idempotency_keys (
+                idempotency_key TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                response_body TEXT NULL,
+                created_at TEXT NOT NULL
+            );
             """;
         command.ExecuteNonQuery();
     }
@@ -107,6 +113,7 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
             ["JsonAdapter:Hosts:main:Queries:customReport:Filters:0"] = "age",
             ["JsonAdapter:V3:Connections:main:Provider"] = "Microsoft.Data.Sqlite",
             ["JsonAdapter:V3:Connections:main:ConnectionString"] = "Data Source=" + dbFile + ";Pooling=False",
+            ["JsonAdapter:V3:Connections:main:IdempotencyTable"] = "ja_idempotency_keys",
             // A second connection onto the same database file, so a batch mixing
             // connections can be refused (and verified to have run nothing).
             ["JsonAdapter:V3:Connections:other:Provider"] = "Microsoft.Data.Sqlite",

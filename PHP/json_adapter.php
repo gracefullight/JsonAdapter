@@ -30,6 +30,7 @@ ja_run_endpoint(static function (array $config): array {
             [],
             $rawBody === false ? '' : $rawBody,
             ja_request_header_value($headers, 'Content-Type'),
+            ja_request_header_value($headers, 'Idempotency-Key'),
         );
     }
     return ja_handle_query($config, $method, ja_request_payload($method));

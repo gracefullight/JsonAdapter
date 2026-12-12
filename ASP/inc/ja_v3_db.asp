@@ -19,22 +19,37 @@ Function JaV3FindQuery(config, name)
     End If
 End Function
 
-' Opens the connection a v3 query declares. The query may carry
+' Resolves the connection string a v3 query declares: the query may carry
 ' "connection_string" directly, or "connection" naming an entry in
-' config("connections") (name -> connection string).
-Function JaV3OpenConnection(config, queryDef)
-    Dim connStr, connections, conn
+' config("connections") — either a plain connection string or a
+' JaV3ConnectionDef Dictionary { connection_string, idempotency_table }.
+Function JaV3ConnectionString(config, queryDef)
+    Dim connStr, connections, key, entry
     connStr = CStr(JaDictGet(queryDef, "connection_string", ""))
-    If connStr = "" Then
-        If config.Exists("connections") Then
-            Set connections = config("connections")
-            Dim key
-            key = CStr(JaDictGet(queryDef, "connection", ""))
-            If key <> "" And connections.Exists(key) Then
-                connStr = CStr(connections(key))
+    If connStr <> "" Then
+        JaV3ConnectionString = connStr
+        Exit Function
+    End If
+    If config.Exists("connections") Then
+        Set connections = config("connections")
+        key = CStr(JaDictGet(queryDef, "connection", ""))
+        If key <> "" Then
+            If connections.Exists(key) Then
+                JaAssign entry, connections(key)
+                If JaIsDict(entry) Then
+                    JaV3ConnectionString = CStr(JaDictGet(entry, "connection_string", ""))
+                Else
+                    JaV3ConnectionString = CStr(entry)
+                End If
             End If
         End If
     End If
+End Function
+
+' Opens the connection a v3 query declares (see JaV3ConnectionString).
+Function JaV3OpenConnection(config, queryDef)
+    Dim connStr, conn
+    connStr = JaV3ConnectionString(config, queryDef)
     If connStr = "" Then
         Err.Raise vbObjectError + 5401, "JaV3", "query has no connection configured"
     End If
@@ -155,6 +170,359 @@ Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText)
     Set JaV3RunRead = execRes("body")
 End Function
 
+' The configured idempotency table for a v3 query's connection (contract
+' B.2.4): a query may carry its own "idempotency_table", else the named
+' connection's JaV3ConnectionDef entry may. Returns "" when none is
+' configured (a keyed request is then refused with 400).
+Function JaV3IdempotencyTable(config, queryDef)
+    Dim own, connections, key, entry
+    JaV3IdempotencyTable = ""
+    own = CStr(JaDictGet(queryDef, "idempotency_table", ""))
+    If own <> "" Then
+        JaV3IdempotencyTable = own
+        Exit Function
+    End If
+    If config.Exists("connections") Then
+        Set connections = config("connections")
+        key = CStr(JaDictGet(queryDef, "connection", ""))
+        If key <> "" Then
+            If connections.Exists(key) Then
+                JaAssign entry, connections(key)
+                If JaIsDict(entry) Then
+                    JaV3IdempotencyTable = CStr(JaDictGet(entry, "idempotency_table", ""))
+                End If
+            End If
+        End If
+    End If
+End Function
+
+' True when a configured idempotency table name is a plain or
+' schema-qualified identifier (contract B.2.4); anything else is 500.
+Function JaV3IdempotencyTableValid(tableValue)
+    Dim s, parts, i, part, j, ch, lenPart
+    JaV3IdempotencyTableValid = False
+    s = CStr(tableValue)
+    If s = "" Then Exit Function
+    parts = Split(s, ".")
+    For i = 0 To UBound(parts)
+        part = CStr(parts(i))
+        lenPart = Len(part)
+        If lenPart < 1 Then Exit Function
+        ch = Mid(part, 1, 1)
+        If Not JaV3IsNameStart(ch) Then Exit Function
+        For j = 2 To lenPart
+            ch = Mid(part, j, 1)
+            If Not JaV3IsNameChar(ch) Then Exit Function
+        Next
+    Next
+    JaV3IdempotencyTableValid = True
+End Function
+
+' The configured idempotency table for a keyed request, or a problem
+' Dictionary: none configured is 400 bad_request (the caller asked for a
+' guarantee the server cannot give), an invalid identifier is 500.
+Function JaV3IdempotencyTableOrProblem(config, queryDef)
+    Dim tableValue
+    Set JaV3IdempotencyTableOrProblem = Nothing
+    tableValue = JaV3IdempotencyTable(config, queryDef)
+    If tableValue = "" Then
+        Set JaV3IdempotencyTableOrProblem = JaProblemBody(config, 400, "bad_request", "Bad request", "Idempotency-Key sent but no idempotency table is configured for this connection")
+        Exit Function
+    End If
+    If Not JaV3IdempotencyTableValid(tableValue) Then
+        Set JaV3IdempotencyTableOrProblem = JaProblemBody(config, 500, "server_error", "Server error", "configured idempotency table name is not a valid identifier")
+    End If
+End Function
+
+' The request fingerprint steps of one validated write (contract B.2.4):
+' the query name, the client parameters as sent, the expectation when
+' present, and the server values actually bound. The stored fingerprint is
+' JaV3CanonicalText of the steps array (see JaV3Fingerprint).
+Function JaV3FingerprintStep(nameValue, paramsObj, serverParams, queryDef, expectObj, hasExpect)
+    Dim step, serverNames, i, serverName
+    Set step = Server.CreateObject("Scripting.Dictionary")
+    step.Add "name", CStr(nameValue)
+    If paramsObj Is Nothing Then
+        step.Add "params", Server.CreateObject("Scripting.Dictionary")
+    Else
+        JaAssign step("params"), paramsObj
+    End If
+    If hasExpect Then
+        JaAssign step("expect"), expectObj
+    End If
+    Set serverNames = Server.CreateObject("Scripting.Dictionary")
+    If Not serverParams Is Nothing Then
+        If JaIsDict(serverParams) Then
+            Dim declared
+            declared = JaDictGet(queryDef, "server_params", Empty)
+            If IsArray(declared) Then
+                For i = 0 To UBound(declared)
+                    serverName = CStr(declared(i))
+                    If serverParams.Exists(serverName) Then
+                        JaAssign serverNames(serverName), serverParams(serverName)
+                    End If
+                Next
+            End If
+        End If
+    End If
+    step.Add "server", serverNames
+    Set JaV3FingerprintStep = step
+End Function
+
+' Appends the canonical tagged encoding of a value: scalars carry a type tag
+' ("n:" null, "b:" boolean, "d:" number, "s:" string) so values of different
+' JSON types never collide; objects sort their keys; arrays keep order.
+Function JaV3CanonicalAppend(value, outText)
+    Dim v, text, kind, i, keys, sorted, j, tmp, swapped
+    JaAssign v, value
+    If IsNull(v) Or IsEmpty(v) Then
+        outText = outText & "n:;"
+        Exit Function
+    End If
+    If IsObject(v) Then
+        If JaIsDict(v) Then
+            Dim kd
+            Set kd = v
+            outText = outText & "{"
+            If kd.Count > 0 Then
+                ReDim keys(kd.Count - 1)
+                i = 0
+                Dim k
+                For Each k In kd.Keys
+                    keys(i) = CStr(k)
+                    i = i + 1
+                Next
+                ' Bubble sort (n is tiny: parameter names).
+                For i = 0 To UBound(keys) - 1
+                    For j = i + 1 To UBound(keys)
+                        If StrComp(CStr(keys(j)), CStr(keys(i)), vbBinaryCompare) < 0 Then
+                            tmp = keys(i)
+                            keys(i) = keys(j)
+                            keys(j) = tmp
+                        End If
+                    Next
+                Next
+                For i = 0 To UBound(keys)
+                    Dim entryVal
+                    JaAssign entryVal, kd(CStr(keys(i)))
+                    outText = outText & CStr(Len(CStr(keys(i)))) & ":" & CStr(keys(i)) & "="
+                    JaV3CanonicalAppend entryVal, outText
+                    outText = outText & ";"
+                Next
+            End If
+            outText = outText & "}"
+        Else
+            outText = outText & "n:;"
+        End If
+        Exit Function
+    End If
+    If IsArray(v) Then
+        outText = outText & "["
+        If UBound(v) >= LBound(v) Then
+            For i = LBound(v) To UBound(v)
+                JaV3CanonicalAppend v(i), outText
+                outText = outText & ";"
+            Next
+        End If
+        outText = outText & "]"
+        Exit Function
+    End If
+    kind = VarType(v)
+    If kind = vbBoolean Then
+        If v Then
+            outText = outText & "b:1;"
+        Else
+            outText = outText & "b:0;"
+        End If
+        Exit Function
+    End If
+    If kind = vbString Then
+        text = CStr(v)
+        outText = outText & "s:" & CStr(Len(text)) & ":" & text & ";"
+        Exit Function
+    End If
+    ' Numbers: the JSON reader yields Double for every number; format with
+    ' enough digits that distinct values stay distinct, and normalize
+    ' integral values (JaParseNumber already stores integral literals as
+    ' Long where it can).
+    On Error Resume Next
+    Dim dblVal
+    dblVal = CDbl(v)
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        text = CStr(v)
+        outText = outText & "s:" & CStr(Len(text)) & ":" & text & ";"
+        Exit Function
+    End If
+    On Error GoTo 0
+    If dblVal = CLng(dblVal) Then
+        outText = outText & "d:" & CStr(CLng(dblVal)) & ";"
+    Else
+        outText = outText & "d:" & CStr(dblVal) & ";"
+    End If
+End Function
+
+' The canonical text of a steps array (fingerprint input; opaque, stored
+' verbatim in the fingerprint column -- contract B.2.4 allows canonical text
+' when no hash function is reliably available, and Classic ASP has none).
+Function JaV3CanonicalText(stepsArray)
+    Dim text
+    text = ""
+    JaV3CanonicalAppend stepsArray, text
+    JaV3CanonicalText = text
+End Function
+
+' The created_at value for a new key row: UTC text. Sites whose database
+' parses the configured column type handle the same text (see B.2.4).
+Function JaV3IdempotencyCreatedAt()
+    JaV3IdempotencyCreatedAt = JaIsoNowUtc()
+End Function
+
+' Inserts the key row (body NULL) on conn, inside the caller's transaction.
+' Returns True on success; on failure Err is left set for the caller and
+' False is returned (the caller rolls back and looks the key up).
+Function JaV3InsertIdempotencyKey(conn, tableValue, keyValue, fingerprint)
+    Dim cmd
+    JaV3InsertIdempotencyKey = False
+    Set cmd = Server.CreateObject("ADODB.Command")
+    cmd.ActiveConnection = conn
+    cmd.CommandType = 1 ' adCmdText
+    cmd.CommandText = "INSERT INTO " & tableValue & " (idempotency_key, fingerprint, response_body, created_at) VALUES (?, ?, NULL, ?)"
+    cmd.Parameters.Append JaCreateParam(cmd, "k", keyValue)
+    cmd.Parameters.Append JaCreateParam(cmd, "f", fingerprint)
+    cmd.Parameters.Append JaCreateParam(cmd, "c", JaV3IdempotencyCreatedAt())
+    On Error Resume Next
+    cmd.Execute
+    If Err.Number <> 0 Then
+        Err.Clear
+        Set cmd = Nothing
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+    Set cmd = Nothing
+    JaV3InsertIdempotencyKey = True
+End Function
+
+' Stores the success body in the key row. Returns True on success.
+Function JaV3StoreIdempotencyBody(conn, tableValue, keyValue, bodyText)
+    Dim cmd
+    JaV3StoreIdempotencyBody = False
+    Set cmd = Server.CreateObject("ADODB.Command")
+    cmd.ActiveConnection = conn
+    cmd.CommandType = 1 ' adCmdText
+    cmd.CommandText = "UPDATE " & tableValue & " SET response_body = ? WHERE idempotency_key = ?"
+    cmd.Parameters.Append JaCreateParam(cmd, "b", bodyText)
+    cmd.Parameters.Append JaCreateParam(cmd, "k", keyValue)
+    On Error Resume Next
+    cmd.Execute
+    If Err.Number <> 0 Then
+        Err.Clear
+        Set cmd = Nothing
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+    Set cmd = Nothing
+    JaV3StoreIdempotencyBody = True
+End Function
+
+' Reads the stored row for a key on conn (outside any transaction):
+' { fingerprint, body } or Nothing when there is no row or the table cannot
+' be read.
+Function JaV3LookupIdempotency(conn, tableValue, keyValue)
+    Dim cmd, rs, res
+    Set JaV3LookupIdempotency = Nothing
+    Set cmd = Server.CreateObject("ADODB.Command")
+    cmd.ActiveConnection = conn
+    cmd.CommandType = 1 ' adCmdText
+    cmd.CommandText = "SELECT fingerprint, response_body FROM " & tableValue & " WHERE idempotency_key = ?"
+    cmd.Parameters.Append JaCreateParam(cmd, "k", keyValue)
+    On Error Resume Next
+    Set rs = cmd.Execute
+    If Err.Number <> 0 Then
+        Err.Clear
+        Set cmd = Nothing
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    If rs.EOF Then
+        res.Add "found", False
+        res.Add "fingerprint", ""
+        res.Add "body", ""
+    Else
+        res.Add "found", True
+        If IsNull(rs.Fields(0).Value) Then
+            res.Add "fingerprint", ""
+        Else
+            res.Add "fingerprint", CStr(rs.Fields(0).Value)
+        End If
+        If IsNull(rs.Fields(1).Value) Then
+            res.Add "body", ""
+        Else
+            res.Add "body", CStr(rs.Fields(1).Value)
+        End If
+    End If
+    rs.Close
+    Set rs = Nothing
+    Set cmd = Nothing
+    Set JaV3LookupIdempotency = res
+End Function
+
+' Resolves a keyed request whose key insert failed, by looking the key up
+' (contract B.2.4). The caller's transaction has already rolled back.
+' Returns { kind, body }: "replay" (body is the stored success Dictionary,
+' carrying "__replayed"), "mismatch", "in_progress", or "original" (the
+' insert failed for another reason; originalError carries its text).
+Function JaV3ResolveIdempotency(conn, tableValue, keyValue, fingerprint, originalError)
+    Dim res, row, parsed
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    res.Add "kind", "original"
+    res.Add "originalError", CStr(originalError)
+    Set res("body") = Nothing
+    Set row = JaV3LookupIdempotency(conn, tableValue, keyValue)
+    If row Is Nothing Then
+        Set JaV3ResolveIdempotency = res
+        Exit Function
+    End If
+    If Not row("found") Then
+        Set JaV3ResolveIdempotency = res
+        Exit Function
+    End If
+    If CStr(row("fingerprint")) <> CStr(fingerprint) Then
+        res("kind") = "mismatch"
+        Set JaV3ResolveIdempotency = res
+        Exit Function
+    End If
+    If CStr(row("body")) = "" Then
+        res("kind") = "in_progress"
+        Set JaV3ResolveIdempotency = res
+        Exit Function
+    End If
+    On Error Resume Next
+    JaAssign parsed, JaJsonParse(CStr(row("body")))
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        res("kind") = "in_progress"
+        Set JaV3ResolveIdempotency = res
+        Exit Function
+    End If
+    On Error GoTo 0
+    If Not JaIsDict(parsed) Then
+        res("kind") = "in_progress"
+        Set JaV3ResolveIdempotency = res
+        Exit Function
+    End If
+    parsed.Add "__replayed", True
+    res("kind") = "replay"
+    Set res("body") = parsed
+    Set JaV3ResolveIdempotency = res
+End Function
+
 ' Runs a v3 write (B.2.2). Returns the success body or a problem Dictionary.
 Function JaV3RunWrite(config, name, paramsObj)
     Dim queryDef, authRes, sql, bindRes, conn, execRes, serverParams
@@ -196,6 +564,24 @@ Function JaV3RunWrite(config, name, paramsObj)
         Exit Function
     End If
 
+    ' Idempotency (contract B.2.4): auth and validation already ran above,
+    ' so a replay reaches here only for an allowed caller. A keyed request
+    ' whose connection has no table configured is refused before anything
+    ' runs.
+    Dim idemPresent, idemTable, idemProblem, fingerprint, fpSteps
+    idemPresent = JaIdempotencyKeyPresent()
+    If idemPresent Then
+        Set idemProblem = JaV3IdempotencyTableOrProblem(config, queryDef)
+        If Not idemProblem Is Nothing Then
+            Set JaV3RunWrite = idemProblem
+            Exit Function
+        End If
+        idemTable = JaV3IdempotencyTable(config, queryDef)
+        ReDim fpSteps(0)
+        Set fpSteps(0) = JaV3FingerprintStep(name, paramsObj, serverParams, queryDef, Nothing, False)
+        fingerprint = JaV3CanonicalText(fpSteps)
+    End If
+
     On Error Resume Next
     Set conn = JaV3OpenConnection(config, queryDef)
     If Err.Number <> 0 Then
@@ -209,16 +595,111 @@ Function JaV3RunWrite(config, name, paramsObj)
     End If
     On Error GoTo 0
 
-    Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config)
-    conn.Close
-    Set conn = Nothing
+    If Not idemPresent Then
+        Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config)
+        conn.Close
+        Set conn = Nothing
 
-    If execRes("error") <> "" Then
-        JaLog config, "v3 write failed", execRes("error")
-        Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", execRes("error"))
+        If execRes("error") <> "" Then
+            JaLog config, "v3 write failed", execRes("error")
+            Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", execRes("error"))
+            Exit Function
+        End If
+        Set JaV3RunWrite = execRes("body")
         Exit Function
     End If
-    Set JaV3RunWrite = execRes("body")
+
+    ' Keyed write: one transaction on this connection -- insert the key row,
+    ' run the write, store the success body, commit. Any failure rolls back,
+    ' so a failed request leaves no key behind.
+    Dim writeRes, writeBody, resolveRes, inTrans
+    inTrans = False
+    On Error Resume Next
+    conn.BeginTrans
+    If Err.Number <> 0 Then
+        Dim beginErr
+        beginErr = Err.Description
+        Err.Clear
+        On Error GoTo 0
+        JaLog config, "v3 write begin transaction failed", beginErr
+        conn.Close
+        Set conn = Nothing
+        Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", "database connection failed")
+        Exit Function
+    End If
+    On Error GoTo 0
+    inTrans = True
+
+    If Not JaV3InsertIdempotencyKey(conn, idemTable, JaIdempotencyKey(), fingerprint) Then
+        On Error Resume Next
+        conn.RollbackTrans
+        Dim insertErr
+        insertErr = CStr(Err.Description)
+        Err.Clear
+        On Error GoTo 0
+        inTrans = False
+        Set resolveRes = JaV3ResolveIdempotency(conn, idemTable, JaIdempotencyKey(), fingerprint, insertErr)
+        conn.Close
+        Set conn = Nothing
+        If CStr(resolveRes("kind")) = "replay" Then
+            Set JaV3RunWrite = resolveRes("body")
+        ElseIf CStr(resolveRes("kind")) = "mismatch" Then
+            Set JaV3RunWrite = JaProblemBody(config, 409, "idempotency_mismatch", "Idempotency mismatch", "Idempotency-Key was already used for a different request")
+        ElseIf CStr(resolveRes("kind")) = "in_progress" Then
+            Set JaV3RunWrite = JaProblemBody(config, 409, "idempotency_in_progress", "Idempotency in progress", "another request with this Idempotency-Key is still running")
+        Else
+            Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", "key insert failed: " & CStr(resolveRes("originalError")))
+        End If
+        Exit Function
+    End If
+
+    Set writeRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config)
+    If CStr(writeRes("error")) <> "" Then
+        On Error Resume Next
+        conn.RollbackTrans
+        Err.Clear
+        On Error GoTo 0
+        inTrans = False
+        conn.Close
+        Set conn = Nothing
+        JaLog config, "v3 write failed", CStr(writeRes("error"))
+        Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", CStr(writeRes("error")))
+        Exit Function
+    End If
+    Set writeBody = writeRes("body")
+
+    If Not JaV3StoreIdempotencyBody(conn, idemTable, JaIdempotencyKey(), JaJsonStringify(writeBody)) Then
+        On Error Resume Next
+        conn.RollbackTrans
+        Err.Clear
+        On Error GoTo 0
+        inTrans = False
+        conn.Close
+        Set conn = Nothing
+        Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", "storing the idempotency response failed")
+        Exit Function
+    End If
+
+    On Error Resume Next
+    conn.CommitTrans
+    If Err.Number <> 0 Then
+        Dim commitErr
+        commitErr = Err.Description
+        Err.Clear
+        conn.RollbackTrans
+        If Err.Number <> 0 Then Err.Clear
+        On Error GoTo 0
+        JaLog config, "v3 write commit failed", commitErr
+        conn.Close
+        Set conn = Nothing
+        Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", "commit failed: " & commitErr)
+        Exit Function
+    End If
+    On Error GoTo 0
+    inTrans = False
+    conn.Close
+    Set conn = Nothing
+    Set JaV3RunWrite = writeBody
 End Function
 
 ' First top-level body key that is neither "batch" nor the refused
@@ -259,6 +740,7 @@ Function JaV3RunBatch(config, batchValue)
     Dim prepared, stepCount, i, step, nameValue, queryDef, authRes, serverParams
     Dim bindRes, paramsObj, expectVal, sqlText, expectAffected
     Dim sharedKey, connKey, conn, results, res, inTrans, failed, failStatus, failCode, failTitle, failDetail, failStep
+    Dim idemPresent, idemTable, idemProblem, batchFingerprint, fpArray, fpCount
 
     Set prepared = Server.CreateObject("Scripting.Dictionary")
     prepared.Add "count", 0
@@ -389,8 +871,37 @@ Function JaV3RunBatch(config, batchValue)
         prepared.Add "bindings_" & CStr(i), bindRes("bindings")
         prepared.Add "expect_" & CStr(i), expectAffected
         prepared.Add "name_" & CStr(i), nameValue
+        ' Fingerprint step (contract B.2.4): the client's own step shape,
+        ' with $insertId references and expect as sent.
+        If step.Exists("expect") Then
+            Dim expectForFp
+            JaAssign expectForFp, step("expect")
+            prepared.Add "fp_" & CStr(i), JaV3FingerprintStep(nameValue, paramsObj, serverParams, queryDef, expectForFp, True)
+        Else
+            prepared.Add "fp_" & CStr(i), JaV3FingerprintStep(nameValue, paramsObj, serverParams, queryDef, Nothing, False)
+        End If
         prepared("count") = i + 1
     Next
+
+    ' Idempotency (contract B.2.4): every step authorized and validated above,
+    ' so a replay reaches here only for an allowed caller. No table
+    ' configured for the batch's connection refuses before anything runs.
+    idemPresent = JaIdempotencyKeyPresent()
+    If idemPresent Then
+        Set idemProblem = JaV3IdempotencyTableOrProblem(config, JaV3FindQuery(config, CStr(prepared("name_0"))))
+        If Not idemProblem Is Nothing Then
+            Set JaV3RunBatch = idemProblem
+            Exit Function
+        End If
+        idemTable = JaV3IdempotencyTable(config, JaV3FindQuery(config, CStr(prepared("name_0"))))
+        fpCount = CInt(prepared("count"))
+        ReDim fpArray(fpCount - 1)
+        Dim fpIndex
+        For fpIndex = 0 To fpCount - 1
+            Set fpArray(fpIndex) = prepared("fp_" & CStr(fpIndex))
+        Next
+        batchFingerprint = JaV3CanonicalText(fpArray)
+    End If
 
     ' ---- Phase 2: one transaction on the shared connection ------------------
     On Error Resume Next
@@ -427,7 +938,35 @@ Function JaV3RunBatch(config, batchValue)
     End If
     On Error GoTo 0
 
+    ' Keyed batch: the key row is the first touch inside this same
+    ' transaction (contract B.2.4). A duplicate rolls back and is resolved
+    ' by lookup after the rollback, never by driver error codes alone.
+    Dim batchResolve
     If Not failed Then
+        If idemPresent Then
+            If Not JaV3InsertIdempotencyKey(conn, idemTable, JaIdempotencyKey(), batchFingerprint) Then
+                On Error Resume Next
+                conn.RollbackTrans
+                Dim batchInsertErr
+                batchInsertErr = CStr(Err.Description)
+                Err.Clear
+                On Error GoTo 0
+                inTrans = False
+                Set batchResolve = JaV3ResolveIdempotency(conn, idemTable, JaIdempotencyKey(), batchFingerprint, batchInsertErr)
+                conn.Close
+                Set conn = Nothing
+                If CStr(batchResolve("kind")) = "replay" Then
+                    Set JaV3RunBatch = batchResolve("body")
+                ElseIf CStr(batchResolve("kind")) = "mismatch" Then
+                    Set JaV3RunBatch = JaProblemBody(config, 409, "idempotency_mismatch", "Idempotency mismatch", "Idempotency-Key was already used for a different request")
+                ElseIf CStr(batchResolve("kind")) = "in_progress" Then
+                    Set JaV3RunBatch = JaProblemBody(config, 409, "idempotency_in_progress", "Idempotency in progress", "another request with this Idempotency-Key is still running")
+                Else
+                    Set JaV3RunBatch = JaProblemBody(config, 500, "server_error", "Server error", "key insert failed: " & CStr(batchResolve("originalError")))
+                End If
+                Exit Function
+            End If
+        End If
         For i = 0 To stepCount - 1
             Set res = JaV3ExecuteBatchStep(conn, CStr(prepared("sql_" & CStr(i))), prepared("bindings_" & CStr(i)), results, i, config, CLng(prepared("expect_" & CStr(i))))
             If res("error") <> "" Then
@@ -466,6 +1005,29 @@ Function JaV3RunBatch(config, batchValue)
         End If
         Set JaV3RunBatch = JaProblemBodyWithStep(config, failStatus, failCode, failTitle, failDetail, problemStep)
         Exit Function
+    End If
+
+    If idemPresent Then
+        Dim storeBody, storeArr, storeJson
+        Set storeBody = Server.CreateObject("Scripting.Dictionary")
+        ReDim storeArr(stepCount - 1)
+        Dim storeIndex
+        For storeIndex = 0 To stepCount - 1
+            Set storeArr(storeIndex) = results(CStr(storeIndex))
+        Next
+        storeBody.Add "results", storeArr
+        storeJson = JaJsonStringify(storeBody)
+        If Not JaV3StoreIdempotencyBody(conn, idemTable, JaIdempotencyKey(), storeJson) Then
+            On Error Resume Next
+            conn.RollbackTrans
+            Err.Clear
+            On Error GoTo 0
+            inTrans = False
+            conn.Close
+            Set conn = Nothing
+            Set JaV3RunBatch = JaProblemBody(config, 500, "server_error", "Server error", "storing the idempotency response failed")
+            Exit Function
+        End If
     End If
 
     ' Commit. A commit failure still rolls back before answering, so no path

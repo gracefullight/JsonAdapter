@@ -35,6 +35,10 @@ public final class AdapterConfig {
         public String jndiDataSource;
         public String user;
         public String password;
+        // Idempotency table for v3 keyed writes on this connection (contract
+        // B.2.4): the site creates it in this database and names it here; the
+        // adapter never creates or cleans it. Null while unset.
+        public String idempotencyTable;
         public final Map<String, QueryConfig> queries = new LinkedHashMap<>();
     }
 
@@ -137,6 +141,7 @@ public final class AdapterConfig {
                 host.jndiDataSource = textOrNull(h.get("jndiDataSource"));
                 host.user = textOrNull(h.get("user"));
                 host.password = textOrNull(h.get("password"));
+                host.idempotencyTable = textOrNull(h.get("idempotency_table"));
                 JsonNode queries = h.path("queries");
                 if (queries.isObject()) {
                     queries.fieldNames().forEachRemaining(qName -> {
@@ -206,6 +211,7 @@ public final class AdapterConfig {
         host.jndiDataSource = blankToNull(props.getProperty("host.jndiDataSource"));
         host.user = blankToNull(props.getProperty("host.user"));
         host.password = blankToNull(props.getProperty("host.password"));
+        host.idempotencyTable = blankToNull(props.getProperty("host.idempotency_table"));
         String names = props.getProperty("host.queries", "");
         for (String qName : names.split(",")) {
             String name = qName.trim();

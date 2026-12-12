@@ -84,7 +84,11 @@ cfg.Add "queries", queries3
 | `server_params` | optional: names whose values come only from the auth hook, never from the client; declared by wrapping the definition in `JaV3ServerParams(def, Array("userId"))` |
 | `filters` | allowed filter columns (reads); the SQL needs one `{filters}` marker after `WHERE` |
 
-`cfg("connections")` maps names to ADO connection strings. `cfg("paging")`
+`cfg("connections")` maps names to ADO connection strings, or to
+`JaV3ConnectionDef(connStr, table)` dictionaries that also name the
+connection's idempotency table for v3 keyed writes (contract B.2.4); a
+plain connection string keeps working unchanged, and a query may instead
+carry its own `idempotency_table` entry. `cfg("paging")`
 (`default_size`, `max_size`, `dialect`) and `cfg("filters")`
 (`max_in_values`) apply to v3 too.
 
@@ -124,6 +128,24 @@ Paging happens only when `page` is present;
 `paging.default_size`. A write query whose SQL contains a `{filters}` marker is
 refused with `500 server_error` (a configuration error), and an image over the
 configured dimensions is refused with `413 too_large`.
+
+A write or batch `POST` may carry an `Idempotency-Key: <key>` header
+(1 to 128 visible ASCII characters; anything else is `400 bad_request`).
+Name the connection's idempotency table with `JaV3ConnectionDef` — the site
+creates the table (key primary key, request fingerprint, stored response
+body, created-at; see contract B.2.4 for the CREATE TABLE examples and a
+cleanup statement to schedule), and the adapter never creates or cleans
+it. The key row commits or rolls back with the write on the same
+connection: a repeat with the same fingerprint answers the stored body
+with `Idempotency-Replayed: true` and runs nothing (auth still runs first),
+a different fingerprint is `409 idempotency_mismatch`, a key whose first
+request is still running is `409 idempotency_in_progress`, and a keyed
+request whose connection names no table is `400 bad_request`. Reads ignore
+the header; uploads carrying it are `400 bad_request`. The fingerprint is
+the canonical request text (Classic ASP has no reliably available hash
+function), stored verbatim. Cross-origin, allow the header in
+`Access-Control-Allow-Headers` wherever `X-JA-Version` is allowed. See
+contract B.2.4.
 
 ### v3 responses
 

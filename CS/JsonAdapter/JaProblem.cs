@@ -22,6 +22,8 @@ public static class JaProblem
         ["unknown_query"] = "Unknown query",
         ["wrong_method"] = "Wrong method",
         ["batch_failed"] = "Batch failed",
+        ["idempotency_mismatch"] = "Idempotency mismatch",
+        ["idempotency_in_progress"] = "Idempotency in progress",
         ["too_large"] = "Upload too large",
         ["unsupported_type"] = "Unsupported upload type",
         ["server_error"] = "Server error",
@@ -84,12 +86,22 @@ public static class JaProblem
 /// </summary>
 public sealed record JaV3Response(int Status, Dictionary<string, object?> Body, bool IsProblem)
 {
+    /// <summary>
+    /// Idempotency replays (contract B.2.4) carry this header: the stored
+    /// body is answered without running the write again.
+    /// </summary>
+    public bool Replayed { get; init; }
+
     public async Task WriteAsync(HttpContext http, CancellationToken cancellationToken)
     {
         if (IsProblem)
         {
             await JaProblem.WriteAsync(http, Status, Body, cancellationToken);
             return;
+        }
+        if (Replayed)
+        {
+            http.Response.Headers["Idempotency-Replayed"] = "true";
         }
         await JaResponse.WriteAsync(http, Status, Body, cancellationToken);
     }

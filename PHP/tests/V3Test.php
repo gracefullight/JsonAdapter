@@ -43,6 +43,15 @@ final class V3Test extends TestCase
 
         $this->uploadDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'ja_v3_up_' . bin2hex(random_bytes(4));
         mkdir($this->uploadDir, 0777, true);
+
+        // The idempotency table a site creates and names in the connection
+        // config (contract B.2.4); the adapter itself never creates it.
+        $pdo->exec('CREATE TABLE ja_idempotency_keys (
+            idempotency_key TEXT PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            response_body TEXT NULL,
+            created_at TEXT NOT NULL
+        )');
     }
 
     protected function tearDown(): void
@@ -74,6 +83,7 @@ final class V3Test extends TestCase
             'hosts' => [
                 'main' => [
                     'dsn' => 'sqlite:' . $this->dbFile,
+                    'idempotency_table' => 'ja_idempotency_keys',
                 ],
                 // A second connection onto its own (empty) database file, so the
                 // mixed-connection refusal test can prove neither side ran.
@@ -190,6 +200,27 @@ final class V3Test extends TestCase
     private function write(array $config, string $body, string $contentType = 'application/json; charset=utf-8'): array
     {
         return ja_handle_query_v3($config, 'POST', [], $body, $contentType);
+    }
+
+    /**
+     * @return array{0: int, 1: array, 2?: string, 3?: array<string, string>}
+     */
+    private function keyedWrite(array $config, string $body, ?string $key): array
+    {
+        return ja_handle_query_v3($config, 'POST', [], $body, 'application/json; charset=utf-8', $key);
+    }
+
+    private function userCount(): int
+    {
+        [, $body] = $this->read($this->config(), ['name' => 'listUsers']);
+        return is_array($body['data'] ?? null) ? count($body['data']) : -1;
+    }
+
+    private function keyCount(): int
+    {
+        $pdo = new PDO('sqlite:' . $this->dbFile);
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        return (int) $pdo->query('SELECT COUNT(*) FROM ja_idempotency_keys')->fetchColumn();
     }
 
     // -- version selection -------------------------------------------------
@@ -1144,5 +1175,236 @@ final class V3Test extends TestCase
         }
         [$status, $body] = ja_handle_upload_v3($config, $files, $post, false);
         return [$status, $body];
+    }
+
+    // -- idempotency keys (contract B.2.4) ------------------------------------
+
+    private function allowConfig(): array
+    {
+        return $this->config(['auth' => ['hook' => static fn (array $ctx): bool => true]]);
+    }
+
+    public function testFirstKeyedWriteStoresAndReturnsNormally(): void
+    {
+        [$status, $body] = $this->keyedWrite(
+            $this->allowConfig(),
+            '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}',
+            'order-1001',
+        );
+        self::assertSame(200, $status);
+        self::assertSame(1, $body['affected']);
+        self::assertArrayHasKey('insertId', $body);
+        self::assertSame(5, $this->userCount());
+        self::assertSame(1, $this->keyCount());
+    }
+
+    public function testRepeatWithSameKeyReplaysStoredBodyAndInsertsNoSecondRow(): void
+    {
+        $bodyJson = '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}';
+        [$status1, $body1] = $this->keyedWrite($this->allowConfig(), $bodyJson, 'order-1002');
+
+        [$status2, $body2, , $headers] = $this->keyedWrite($this->allowConfig(), $bodyJson, 'order-1002');
+
+        self::assertSame(200, $status1);
+        self::assertSame(200, $status2);
+        self::assertSame($body1, $body2);
+        self::assertSame('true', $headers['Idempotency-Replayed'] ?? null);
+        self::assertSame(5, $this->userCount());
+        self::assertSame(1, $this->keyCount());
+    }
+
+    public function testSameKeyWithDifferentParamsIs409Mismatch(): void
+    {
+        $this->keyedWrite(
+            $this->allowConfig(),
+            '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}',
+            'order-1003',
+        );
+
+        [$status, $body] = $this->keyedWrite(
+            $this->allowConfig(),
+            '{"name":"insertUser","params":{"name":"frank","age":23,"status":"active"}}',
+            'order-1003',
+        );
+
+        self::assertSame(409, $status);
+        self::assertSame('idempotency_mismatch', $body['code']);
+        self::assertArrayNotHasKey('affected', $body);
+        self::assertSame(5, $this->userCount());
+    }
+
+    public function testFailedKeyedWriteLeavesNoKeyBehind(): void
+    {
+        // Step 1 violates NOT NULL on name, so the whole keyed write fails.
+        [$status] = $this->keyedWrite(
+            $this->allowConfig(),
+            '{"batch":[{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}},'
+            . '{"name":"insertUser","params":{"name":null,"age":23,"status":"active"}}]}',
+            'order-1004',
+        );
+        self::assertSame(500, $status);
+        self::assertSame(0, $this->keyCount());
+        self::assertSame(4, $this->userCount());
+
+        // The same key may be retried: the failed attempt stored nothing.
+        [$retryStatus] = $this->keyedWrite(
+            $this->allowConfig(),
+            '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}',
+            'order-1004',
+        );
+        self::assertSame(200, $retryStatus);
+        self::assertSame(1, $this->keyCount());
+        self::assertSame(5, $this->userCount());
+    }
+
+    public function testHeaderWithoutAConfiguredTableIs400AndNothingRuns(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (array $ctx): bool => true]]);
+        $config['hosts']['main']['idempotency_table'] = null;
+
+        [$status, $body] = $this->keyedWrite(
+            $config,
+            '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}',
+            'order-1005',
+        );
+
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+        self::assertSame(4, $this->userCount());
+    }
+
+    public function testBatchWithAKeyReplaysTheWholeResultsArray(): void
+    {
+        $batchJson = '{"batch":[{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}},'
+            . '{"name":"insertUser","params":{"name":"frank","age":23,"status":"active"}}]}';
+
+        [$status1, $body1] = $this->keyedWrite($this->allowConfig(), $batchJson, 'batch-2001');
+        [$status2, $body2, , $headers] = $this->keyedWrite($this->allowConfig(), $batchJson, 'batch-2001');
+
+        self::assertSame(200, $status1);
+        self::assertSame(200, $status2);
+        self::assertSame($body1, $body2);
+        self::assertCount(2, $body2['results']);
+        self::assertSame('true', $headers['Idempotency-Replayed'] ?? null);
+        self::assertSame(6, $this->userCount());
+        self::assertSame(1, $this->keyCount());
+    }
+
+    public function testDeniedCallerGets403EvenForAStoredKey(): void
+    {
+        $bodyJson = '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}';
+        $this->keyedWrite($this->allowConfig(), $bodyJson, 'order-1006');
+
+        $denyConfig = $this->config(['auth' => ['hook' => static fn (array $ctx): bool => false]]);
+        [$status, $body] = $this->keyedWrite($denyConfig, $bodyJson, 'order-1006');
+
+        self::assertSame(403, $status);
+        self::assertSame('forbidden', $body['code']);
+        self::assertSame(5, $this->userCount());
+    }
+
+    public function testMalformedKeyIs400(): void
+    {
+        foreach (['', 'has space', str_repeat('a', 129), "tab\tkey"] as $badKey) {
+            [$status, $body] = $this->keyedWrite(
+                $this->allowConfig(),
+                '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}',
+                $badKey,
+            );
+            self::assertSame(400, $status, 'key: ' . $badKey);
+            self::assertSame('bad_request', $body['code']);
+        }
+        self::assertSame(4, $this->userCount());
+    }
+
+    public function testInvalidTableIdentifierIs500(): void
+    {
+        $config = $this->allowConfig();
+        $config['hosts']['main']['idempotency_table'] = 'keys; DROP TABLE users';
+
+        [$status, $body] = $this->keyedWrite(
+            $config,
+            '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}',
+            'order-1007',
+        );
+
+        self::assertSame(500, $status);
+        self::assertSame('server_error', $body['code']);
+        self::assertSame(4, $this->userCount());
+    }
+
+    public function testInProgressKeyIs409(): void
+    {
+        // A committed row with no body yet is a request still running
+        // (contract B.2.4): the repeat must not run and must not replay.
+        $pdo = new PDO('sqlite:' . $this->dbFile);
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $pdo->exec("INSERT INTO ja_idempotency_keys (idempotency_key, fingerprint, response_body, created_at)
+            VALUES ('order-1008', 'pending', NULL, '2026-01-01 00:00:00')");
+
+        $fingerprint = ja_v3_fingerprint([[
+            'name' => 'insertUser',
+            'params' => ['name' => 'eve', 'age' => 22, 'status' => 'active'],
+            'server' => [],
+        ]]);
+        $update = $pdo->prepare('UPDATE ja_idempotency_keys SET fingerprint = ? WHERE idempotency_key = ?');
+        $update->execute([$fingerprint, 'order-1008']);
+
+        [$status, $body] = $this->keyedWrite(
+            $this->allowConfig(),
+            '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}',
+            'order-1008',
+        );
+
+        self::assertSame(409, $status);
+        self::assertSame('idempotency_in_progress', $body['code']);
+        self::assertSame(4, $this->userCount());
+    }
+
+    public function testServerParamsArePartOfTheFingerprint(): void
+    {
+        // Same key and client params, but the hook supplies a different
+        // server value on the repeat: it must mismatch, never replay.
+        $config = $this->config([
+            'auth' => ['hook' => static fn (array $ctx): array => ['allow' => true, 'params' => ['userId' => 2]]],
+        ]);
+        [$status1] = $this->keyedWrite($config, '{"name":"renameOwnUser","params":{"name":"robert"}}', 'own-3001');
+        self::assertSame(200, $status1);
+
+        $otherConfig = $this->config([
+            'auth' => ['hook' => static fn (array $ctx): array => ['allow' => true, 'params' => ['userId' => 3]]],
+        ]);
+        [$status2, $body2] = $this->keyedWrite($otherConfig, '{"name":"renameOwnUser","params":{"name":"robert"}}', 'own-3001');
+
+        self::assertSame(409, $status2);
+        self::assertSame('idempotency_mismatch', $body2['code']);
+    }
+
+    public function testReadIgnoresTheHeader(): void
+    {
+        [$status, $body] = ja_handle_query_v3(
+            $this->config(),
+            'GET',
+            ['name' => 'getUser', 'params' => '{"id":1}'],
+            null,
+            null,
+            'not a valid key at all',
+        );
+        self::assertSame(200, $status);
+        self::assertSame('alice', $body['data'][0]['name']);
+        self::assertSame(0, $this->keyCount());
+    }
+
+    public function testUploadWithTheHeaderIs400(): void
+    {
+        $tmp = (string) tempnam(sys_get_temp_dir(), 'ja_v3_file_');
+        file_put_contents($tmp, 'hello');
+        $this->tempFiles[] = $tmp;
+        $files = ['file' => ['name' => 'notes.txt', 'type' => 'text/plain', 'tmp_name' => $tmp, 'error' => UPLOAD_ERR_OK, 'size' => 5]];
+
+        [$status, $body] = ja_handle_upload_v3($this->allowConfig(), $files, ['folder' => 'doc'], false, 'order-1009');
+
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
     }
 }

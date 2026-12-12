@@ -37,9 +37,14 @@ function ja_handle_upload(array $config, array $files, array $post, bool $realUp
  *
  * @return array{0: int, 1: array, 2?: string}
  */
-function ja_handle_upload_v3(array $config, array $files, array $post, bool $realUpload = true): array
+function ja_handle_upload_v3(array $config, array $files, array $post, bool $realUpload = true, ?string $idempotencyKey = null): array
 {
     try {
+        // Idempotency is supported for writes and batches only (contract
+        // B.2.4): an upload carrying the header is refused before auth runs.
+        if ($idempotencyKey !== null) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'Idempotency-Key is not supported for uploads');
+        }
         ja_v3_authorize($config, 'upload', null);
         return [201, ja_store_upload($config, $files, $post, $realUpload)];
     } catch (JaV3Problem $e) {

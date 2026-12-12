@@ -45,10 +45,10 @@ const JA_V3_COLUMN_PATTERN = '/^[A-Za-z_][A-Za-z0-9_.]*$/';
  * @param string|null $rawBody the raw POST body
  * @param string|null $contentType the request Content-Type header
  */
-function ja_handle_query_v3(array $config, string $method, array $query, ?string $rawBody = null, ?string $contentType = null): array
+function ja_handle_query_v3(array $config, string $method, array $query, ?string $rawBody = null, ?string $contentType = null, ?string $idempotencyKey = null): array
 {
     try {
-        return ja_run_query_v3($config, $method, $query, $rawBody, $contentType);
+        return ja_run_query_v3($config, $method, $query, $rawBody, $contentType, $idempotencyKey);
     } catch (JaV3Problem $e) {
         ja_log($config, 'v3 refused: ' . $e->errorCode, $e->getMessage());
         return [
@@ -63,14 +63,15 @@ function ja_handle_query_v3(array $config, string $method, array $query, ?string
     }
 }
 
-function ja_run_query_v3(array $config, string $method, array $query, ?string $rawBody, ?string $contentType): array
+function ja_run_query_v3(array $config, string $method, array $query, ?string $rawBody, ?string $contentType, ?string $idempotencyKey = null): array
 {
     $method = strtoupper($method);
     if ($method === 'GET') {
+        // Reads ignore the Idempotency-Key header entirely (contract B.2.4).
         return ja_v3_read($config, $query);
     }
     if ($method === 'POST') {
-        return ja_v3_write($config, $rawBody, $contentType);
+        return ja_v3_write($config, $rawBody, $contentType, $idempotencyKey);
     }
     throw new JaV3Problem('Wrong method', 405, 'wrong_method', "method $method is not supported");
 }
@@ -139,8 +140,12 @@ function ja_v3_read(array $config, array $query): array
  * POST write: JSON body {name, params}, or {batch: [step, ...]} for a batch
  * (contract B.2.3). No client filters.
  */
-function ja_v3_write(array $config, ?string $rawBody, ?string $contentType): array
+function ja_v3_write(array $config, ?string $rawBody, ?string $contentType, ?string $idempotencyKey = null): array
 {
+    // A malformed key is refused before anything runs (contract B.2.4).
+    if ($idempotencyKey !== null && !ja_v3_idempotency_key_valid($idempotencyKey)) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'Idempotency-Key must be 1 to 128 visible ASCII characters');
+    }
     if (!ja_v3_is_json_content_type($contentType)) {
         throw new JaV3Problem('Unsupported type', 415, 'unsupported_type', 'Content-Type must be application/json');
     }
@@ -153,7 +158,7 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType): arr
         if (array_key_exists('name', $body) || array_key_exists('params', $body)) {
             throw new JaV3Problem('Bad request', 400, 'bad_request', 'a batch body must not also carry name or params');
         }
-        return ja_v3_batch_write($config, $body['batch']);
+        return ja_v3_batch_write($config, $body['batch'], $idempotencyKey);
     }
 
     $name = $body['name'] ?? null;
@@ -180,10 +185,33 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType): arr
 
     [$sql, $bindings] = ja_v3_bind_params($config, $queryDef, $params, $serverParams);
     $pdo = ja_open_database($host);
-    $statement = $pdo->prepare($sql);
-    ja_v3_execute($statement, $bindings);
 
-    return [200, ja_v3_write_result($pdo, $statement)];
+    if ($idempotencyKey === null) {
+        $statement = $pdo->prepare($sql);
+        ja_v3_execute($statement, $bindings);
+        return [200, ja_v3_write_result($pdo, $statement)];
+    }
+
+    // Keyed write (contract B.2.4): auth and validation already ran above, so
+    // a replay reaches here only for an allowed caller. The key row and the
+    // write commit or roll back together on this connection.
+    $table = ja_v3_idempotency_table($host);
+    $fingerprint = ja_v3_fingerprint([[
+        'name' => $name,
+        'params' => $params,
+        'server' => ja_v3_bound_server_values($queryDef, $serverParams),
+    ]]);
+    return ja_v3_idempotent_execute(
+        $pdo,
+        $table,
+        $idempotencyKey,
+        $fingerprint,
+        static fn (): array => ja_v3_write_result($pdo, (static function () use ($pdo, $sql, $bindings): PDOStatement {
+            $statement = $pdo->prepare($sql);
+            ja_v3_execute($statement, $bindings);
+            return $statement;
+        })()),
+    );
 }
 
 /**
@@ -267,7 +295,7 @@ function ja_v3_sql_first_keyword(string $sql): string
  * @param mixed $batch the decoded `batch` value (must be a list of steps)
  * @return array{0: int, 1: array{results: list<array{affected: int, insertId?: int|string}>}}
  */
-function ja_v3_batch_write(array $config, mixed $batch): array
+function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey = null): array
 {
     if (!is_array($batch) || !array_is_list($batch)) {
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'batch must be a JSON array');
@@ -366,6 +394,14 @@ function ja_v3_batch_write(array $config, mixed $batch): array
                 'bindings' => $bindings,
                 'references' => $references,
                 'expect' => $expect,
+                // Fingerprint input only (contract B.2.4): the client's own
+                // step shape, with $insertId references as sent.
+                'fingerprintStep' => [
+                    'name' => $name,
+                    'params' => $params,
+                    'expect' => is_array($step['expect'] ?? null) ? $step['expect'] : null,
+                    'server' => ja_v3_bound_server_values($queryDef, $serverParams),
+                ],
             ];
         } catch (JaV3Problem $e) {
             throw new JaV3Problem($e->title, $e->status, $e->errorCode, $e->getMessage(), $index);
@@ -373,7 +409,14 @@ function ja_v3_batch_write(array $config, mixed $batch): array
     }
 
     // Phase 2: one transaction on the shared connection. Every failure rolls
-    // back; the transaction never stays open.
+    // back; the transaction never stays open. A keyed batch inserts its key
+    // row inside this same transaction (contract B.2.4).
+    $idempotencyTable = null;
+    $fingerprint = null;
+    if ($idempotencyKey !== null) {
+        $idempotencyTable = ja_v3_idempotency_table($host);
+        $fingerprint = ja_v3_fingerprint(array_column($prepared, 'fingerprintStep'));
+    }
     $pdo = ja_open_database($host);
     $results = [];
     $inTransaction = false;
@@ -383,6 +426,18 @@ function ja_v3_batch_write(array $config, mixed $batch): array
             $inTransaction = true;
         } catch (PDOException $e) {
             throw new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $e->getMessage());
+        }
+        if ($idempotencyKey !== null) {
+            // First touch of the key inside the batch transaction. A duplicate
+            // rolls back and is resolved by lookup (contract B.2.4), never by
+            // driver error codes alone.
+            try {
+                ja_v3_idempotency_insert($pdo, $idempotencyTable, $idempotencyKey, $fingerprint);
+            } catch (Throwable $insertFailure) {
+                ja_v3_idempotency_rollback($pdo);
+                $inTransaction = false;
+                throw ja_v3_idempotency_conflict($pdo, $idempotencyTable, $idempotencyKey, $fingerprint, $insertFailure);
+            }
         }
         foreach ($prepared as $index => $step) {
             try {
@@ -404,6 +459,9 @@ function ja_v3_batch_write(array $config, mixed $batch): array
                 throw new JaV3Problem('Batch failed', 409, 'batch_failed', "step $index affected {$result['affected']} rows, expected {$step['expect']}", $index);
             }
             $results[] = $result;
+        }
+        if ($idempotencyKey !== null) {
+            ja_v3_idempotency_store($pdo, $idempotencyTable, $idempotencyKey, ['results' => $results]);
         }
         try {
             $pdo->commit();
@@ -431,6 +489,232 @@ function ja_v3_batch_write(array $config, mixed $batch): array
     }
 
     return [200, ['results' => $results]];
+}
+
+/**
+ * Idempotency keys (contract B.2.4): 1 to 128 visible ASCII characters
+ * (bytes 0x21-0x7E). Anything else is refused before anything runs.
+ */
+function ja_v3_idempotency_key_valid(string $key): bool
+{
+    return preg_match('/^[!-~]{1,128}$/', $key) === 1;
+}
+
+/**
+ * The configured idempotency table of a connection (host block): the site
+ * creates it and names it as `idempotency_table`. No table configured means
+ * a keyed request is refused (400) before the write runs; a name that is not
+ * a plain or schema-qualified identifier is a configuration error (500).
+ */
+function ja_v3_idempotency_table(array $host): string
+{
+    $table = $host['idempotency_table'] ?? null;
+    if ($table === null || $table === '') {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'Idempotency-Key sent but no idempotency table is configured for this connection');
+    }
+    if (!is_string($table) || preg_match('/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/', $table) !== 1) {
+        throw new JaV3Problem('Server error', 500, 'server_error', 'configured idempotency table name is not a valid identifier');
+    }
+    return $table;
+}
+
+/**
+ * The server parameter values actually bound for one query, in declaration
+ * order. The fingerprint covers them so one user can never replay another
+ * user's stored response (contract B.2.4).
+ */
+function ja_v3_bound_server_values(array $queryDef, array $serverParams): array
+{
+    $values = [];
+    $declared = is_array($queryDef['server_params'] ?? null) ? $queryDef['server_params'] : [];
+    foreach ($declared as $name) {
+        if (is_string($name) && array_key_exists($name, $serverParams)) {
+            $values[$name] = $serverParams[$name];
+        }
+    }
+    return $values;
+}
+
+/**
+ * The opaque request fingerprint: a hash of the canonical JSON of the query
+ * name(s), client parameter values, expectations and bound server values, in
+ * order. Adapter-defined and opaque (contract B.2.4).
+ */
+function ja_v3_fingerprint(array $steps): string
+{
+    $canonical = ja_v3_canonicalize($steps);
+    $json = json_encode($canonical, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    return hash('sha256', $json === false ? '' : $json);
+}
+
+function ja_v3_canonicalize(mixed $value): mixed
+{
+    if (!is_array($value)) {
+        return $value;
+    }
+    if (array_is_list($value)) {
+        return array_map('ja_v3_canonicalize', $value);
+    }
+    ksort($value, SORT_STRING);
+    $out = [];
+    foreach ($value as $key => $item) {
+        $out[(string) $key] = ja_v3_canonicalize($item);
+    }
+    return $out;
+}
+
+function ja_v3_idempotency_insert(PDO $pdo, string $table, string $key, string $fingerprint): void
+{
+    $statement = $pdo->prepare(
+        "INSERT INTO $table (idempotency_key, fingerprint, response_body, created_at)"
+        . ' VALUES (:ja_key, :ja_fingerprint, NULL, :ja_created_at)'
+    );
+    $statement->bindValue(':ja_key', $key, PDO::PARAM_STR);
+    $statement->bindValue(':ja_fingerprint', $fingerprint, PDO::PARAM_STR);
+    $statement->bindValue(':ja_created_at', gmdate('Y-m-d H:i:s'), PDO::PARAM_STR);
+    $statement->execute();
+}
+
+function ja_v3_idempotency_store(PDO $pdo, string $table, string $key, array $body): void
+{
+    $statement = $pdo->prepare("UPDATE $table SET response_body = :ja_body WHERE idempotency_key = :ja_key");
+    $statement->bindValue(':ja_body', json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), PDO::PARAM_STR);
+    $statement->bindValue(':ja_key', $key, PDO::PARAM_STR);
+    $statement->execute();
+}
+
+/**
+ * Reads the stored row for a key, or null when there is none. A lookup
+ * failure is the original error's sibling: if the table itself is broken
+ * the caller answers the original failure.
+ *
+ * @return array{fingerprint: string, response_body: string|null}|null
+ */
+function ja_v3_idempotency_lookup(PDO $pdo, string $table, string $key): ?array
+{
+    $statement = $pdo->prepare("SELECT fingerprint, response_body FROM $table WHERE idempotency_key = :ja_key");
+    $statement->bindValue(':ja_key', $key, PDO::PARAM_STR);
+    $statement->execute();
+    $row = $statement->fetch(PDO::FETCH_ASSOC);
+    if (!is_array($row)) {
+        return null;
+    }
+    return [
+        'fingerprint' => (string) ($row['fingerprint'] ?? ''),
+        'response_body' => isset($row['response_body']) && is_string($row['response_body']) ? $row['response_body'] : null,
+    ];
+}
+
+function ja_v3_idempotency_rollback(PDO $pdo): void
+{
+    if ($pdo->inTransaction()) {
+        try {
+            $pdo->rollBack();
+        } catch (Throwable) {
+            // The connection is discarded; there is nothing sensible left.
+        }
+    }
+}
+
+/**
+ * The stored success body for a completed key row with the same
+ * fingerprint, or null when the row is absent, belongs to another request,
+ * or is still running. Used after a failed key insert (contract B.2.4).
+ */
+function ja_v3_idempotency_is_replay(PDO $pdo, string $table, string $key, string $fingerprint, mixed &$body): bool
+{
+    $body = null;
+    try {
+        $row = ja_v3_idempotency_lookup($pdo, $table, $key);
+    } catch (Throwable) {
+        return false;
+    }
+    if ($row === null || !hash_equals($row['fingerprint'], $fingerprint)) {
+        return false;
+    }
+    if ($row['response_body'] === null || $row['response_body'] === '') {
+        return false;
+    }
+    $decoded = json_decode($row['response_body'], true);
+    if (!is_array($decoded)) {
+        return false;
+    }
+    $body = $decoded;
+    return true;
+}
+
+/**
+ * Resolves a keyed request from the stored row after its insert failed:
+ * same fingerprint with a body is a replay, a different fingerprint a
+ * mismatch, a body-less row a request still running. No row (or an
+ * unreadable table) means the insert failed for another reason, and the
+ * original error is answered.
+ */
+function ja_v3_idempotency_conflict(PDO $pdo, string $table, string $key, string $fingerprint, Throwable $failure): JaV3Problem
+{
+    try {
+        $row = ja_v3_idempotency_lookup($pdo, $table, $key);
+    } catch (Throwable) {
+        $row = null;
+    }
+    if ($row !== null) {
+        if (!hash_equals($row['fingerprint'], $fingerprint)) {
+            return new JaV3Problem('Idempotency mismatch', 409, 'idempotency_mismatch', 'Idempotency-Key was already used for a different request');
+        }
+        // Same fingerprint but no body yet: that request is still running.
+        return new JaV3Problem('Idempotency in progress', 409, 'idempotency_in_progress', 'another request with this Idempotency-Key is still running');
+    }
+    return new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $failure->getMessage());
+}
+
+/**
+ * Runs one keyed single write in a transaction with its key row (contract
+ * B.2.4): insert the key, run the write, store the success body, commit.
+ * Any failure rolls back, so a failed request leaves no key behind. A
+ * failed key insert rolls back and is resolved by lookup — never by
+ * driver-specific duplicate-key codes alone.
+ *
+ * @param callable(): array $run the write, returning its success body
+ * @return array{0: int, 1: array, 2?: string, 3?: array<string, string>}
+ */
+function ja_v3_idempotent_execute(PDO $pdo, string $table, string $key, string $fingerprint, callable $run): array
+{
+    $inTransaction = false;
+    try {
+        try {
+            $pdo->beginTransaction();
+            $inTransaction = true;
+        } catch (PDOException $e) {
+            throw new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $e->getMessage());
+        }
+        try {
+            ja_v3_idempotency_insert($pdo, $table, $key, $fingerprint);
+        } catch (Throwable $insertFailure) {
+            ja_v3_idempotency_rollback($pdo);
+            $inTransaction = false;
+            if (ja_v3_idempotency_is_replay($pdo, $table, $key, $fingerprint, $replayBody)) {
+                return [200, $replayBody, 'application/json; charset=utf-8', ['Idempotency-Replayed' => 'true']];
+            }
+            throw ja_v3_idempotency_conflict($pdo, $table, $key, $fingerprint, $insertFailure);
+        }
+        $body = $run();
+        ja_v3_idempotency_store($pdo, $table, $key, $body);
+        try {
+            $pdo->commit();
+            $inTransaction = false;
+        } catch (PDOException $e) {
+            throw new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $e->getMessage());
+        }
+        return [200, $body];
+    } catch (Throwable $e) {
+        if ($inTransaction) {
+            ja_v3_idempotency_rollback($pdo);
+        }
+        if ($e instanceof JaV3Problem) {
+            throw $e;
+        }
+        throw new JaV3Problem('Server error', 500, 'server_error', get_class($e) . ': ' . $e->getMessage());
+    }
 }
 
 /**

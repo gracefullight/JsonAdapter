@@ -2,14 +2,20 @@ package com.jsonadapter;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
+import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,10 +59,19 @@ public final class V3Engine {
         this.auth = auth;
     }
 
+    /** A v3 answer: the success body, plus the replay flag (contract B.2.4). */
+    public record Result(Map<String, Object> body, boolean replayed) {
+    }
+
     public Map<String, Object> handle(HttpServletRequest request) {
+        return handleResult(request).body();
+    }
+
+    public Result handleResult(HttpServletRequest request) {
         String method = request.getMethod() == null ? "" : request.getMethod().toUpperCase(Locale.ROOT);
         if ("GET".equals(method)) {
-            return read(request);
+            // Reads ignore the Idempotency-Key header entirely (contract B.2.4).
+            return new Result(read(request), false);
         }
         if ("POST".equals(method)) {
             return write(request);
@@ -103,7 +118,9 @@ public final class V3Engine {
         }
     }
 
-    private Map<String, Object> write(HttpServletRequest request) {
+    private Result write(HttpServletRequest request) {
+        // A malformed key is refused before anything runs (contract B.2.4).
+        String idempotencyKey = idempotencyKeyOf(request);
         if (!isJsonContentType(request.getContentType())) {
             throw problem(415, "unsupported_type", "Unsupported type", "content type " + request.getContentType() + " is not JSON");
         }
@@ -124,7 +141,7 @@ public final class V3Engine {
                     throw problem(400, "bad_request", "Bad request", "unexpected body field " + key);
                 }
             }
-            return batch(request, body.get("batch"));
+            return batch(request, body.get("batch"), idempotencyKey);
         }
         String name = textField(body.has("name") ? body.get("name") : null, "name");
         Map<String, Object> serverParams = authorize(request, "write", name, true);
@@ -141,8 +158,24 @@ public final class V3Engine {
 
         Map<String, Object> params = parseParams(body.get("params"), query.params, query.arrayParams, query.serverParams, "params", serverParams);
         SqlBinds sql = buildSql(query, name, params, new FilterBuild("1 = 1", new ArrayList<>()));
-        try (Connection conn = openConnection(connectionFor(query))) {
-            return runWrite(conn, sql.sql, sql.bindings);
+        AdapterConfig.HostConfig host = connectionFor(query);
+        if (idempotencyKey == null) {
+            try (Connection conn = openConnection(host)) {
+                return new Result(runWrite(conn, sql.sql, sql.bindings), false);
+            } catch (JaException e) {
+                throw e;
+            } catch (SQLException e) {
+                throw problem(500, "server_error", "Server error", "sql error: " + e.getMessage());
+            }
+        }
+        // Keyed write (contract B.2.4): auth and validation already ran above,
+        // so a replay reaches here only for an allowed caller. The key row
+        // and the write commit or roll back together on this connection.
+        String table = idempotencyTableFor(host);
+        String fingerprint = fingerprint(List.of(fingerprintStep(name, params, query, serverParams, null)));
+        try (Connection conn = openConnection(host)) {
+            return runIdempotent(conn, table, idempotencyKey, fingerprint,
+                    () -> runWrite(conn, sql.sql, sql.bindings));
         } catch (JaException e) {
             throw e;
         } catch (SQLException e) {
@@ -863,7 +896,8 @@ public final class V3Engine {
      * step's reported insert id, so placeholder order can never drift.
      */
     private record PreparedStep(AdapterConfig.QueryConfig query, String name, Map<String, Object> values,
-                                Map<String, Integer> refs, Long expect) {
+                                Map<String, Integer> refs, Long expect,
+                                Map<String, Object> fingerprintStep) {
     }
 
     /**
@@ -874,7 +908,7 @@ public final class V3Engine {
      * expect.affected, or a missing referenced insert id rolls the whole batch
      * back; refusals carry the failing step index.
      */
-    private Map<String, Object> batch(HttpServletRequest request, JsonNode batchNode) {
+    private Result batch(HttpServletRequest request, JsonNode batchNode, String idempotencyKey) {
         if (batchNode == null || !batchNode.isArray()) {
             throw problem(400, "bad_request", "Bad request", "batch must be a JSON array");
         }
@@ -933,19 +967,66 @@ public final class V3Engine {
                 buildStepSql(query, name, buildValues);
                 Long expect = expectOf(step);
 
-                prepared.add(new PreparedStep(query, name, params.values, refs, expect));
+                // Fingerprint input only (contract B.2.4): the client's own
+                // step shape, with $insertId references and expect as sent.
+                ObjectNode fingerprintNode = MAPPER.createObjectNode();
+                fingerprintNode.set("name", MAPPER.valueToTree(name));
+                fingerprintNode.set("params", step.get("params") == null ? MAPPER.createObjectNode() : step.get("params"));
+                if (step.has("expect")) {
+                    fingerprintNode.set("expect", step.get("expect"));
+                }
+                Map<String, Object> serverValues = new LinkedHashMap<>();
+                for (String serverName : query.serverParams) {
+                    if (serverParams.containsKey(serverName)) {
+                        serverValues.put(serverName, serverParams.get(serverName));
+                    }
+                }
+                fingerprintNode.set("server", MAPPER.valueToTree(serverValues));
+                prepared.add(new PreparedStep(query, name, params.values, refs, expect,
+                        HttpSupport.toPlainMap(fingerprintNode)));
             } catch (JaException e) {
-                throw e.getStep() != null ? e : problem(e.getStatus(), e.getProblemCode(), e.getProblemTitle(), e.getLogDetail(), index);
+                // A step-tied refusal (validation, auth, expect, insert
+                // id) carries its index; an idempotency resolution never
+                // does, since it is not tied to one step.
+                if (e.getStep() != null
+                        || "idempotency_mismatch".equals(e.getProblemCode())
+                        || "idempotency_in_progress".equals(e.getProblemCode())) {
+                    throw e;
+                }
+                throw problem(e.getStatus(), e.getProblemCode(), e.getProblemTitle(), e.getLogDetail(), index);
             }
         }
 
         // Phase 2: one transaction on the shared connection. Every failure
-        // rolls back; the transaction never stays open.
+        // rolls back; the transaction never stays open. A keyed batch inserts
+        // its key row inside this same transaction (contract B.2.4).
+        String idempotencyTable = null;
+        String batchFingerprint = null;
+        if (idempotencyKey != null) {
+            idempotencyTable = idempotencyTableFor(sharedHost);
+            List<Map<String, Object>> steps = new ArrayList<>();
+            for (PreparedStep step : prepared) {
+                steps.add(step.fingerprintStep());
+            }
+            batchFingerprint = fingerprint(steps);
+        }
         try (Connection conn = openConnection(sharedHost)) {
             boolean previousAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             List<Map<String, Object>> results = new ArrayList<>();
             try {
+                if (idempotencyKey != null) {
+                    // First touch of the key inside the batch transaction. A
+                    // duplicate rolls back and is resolved by lookup (contract
+                    // B.2.4), never by driver error codes alone.
+                    try {
+                        insertIdempotencyKey(conn, idempotencyTable, idempotencyKey, batchFingerprint);
+                    } catch (SQLException insertFailure) {
+                        rollbackQuietly(conn);
+                        restoreAutoCommitQuietly(conn, previousAutoCommit);
+                        return resolveIdempotencyConflict(conn, idempotencyTable, idempotencyKey, batchFingerprint, insertFailure);
+                    }
+                }
                 for (int index = 0; index < prepared.size(); index++) {
                     PreparedStep step = prepared.get(index);
                     SqlBinds built = bindStepAtExecution(step, results, index);
@@ -974,6 +1055,11 @@ public final class V3Engine {
                     }
                     results.add(result);
                 }
+                if (idempotencyKey != null) {
+                    Map<String, Object> successBody = new LinkedHashMap<>();
+                    successBody.put("results", results);
+                    storeIdempotencyBody(conn, idempotencyTable, idempotencyKey, successBody);
+                }
                 conn.commit();
             } catch (JaException | SQLException e) {
                 try {
@@ -997,7 +1083,7 @@ public final class V3Engine {
             }
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("results", results);
-            return out;
+            return new Result(out, false);
         } catch (JaException e) {
             throw e;
         } catch (SQLException e) {
@@ -1067,5 +1153,294 @@ public final class V3Engine {
             values.put(ref.getKey(), results.get(refIndex).get("insertId"));
         }
         return buildStepSql(step.query(), step.name(), values);
+    }
+
+    // --- idempotency keys (contract B.2.4) -----------------------------------
+
+    private static final Pattern IDENTIFIER_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$");
+
+    /**
+     * The Idempotency-Key header of a write request, validated. Null when the
+     * header is absent; a present but malformed value is 400 bad_request.
+     */
+    private static String idempotencyKeyOf(HttpServletRequest request) {
+        String key = request.getHeader("Idempotency-Key");
+        if (key == null) {
+            return null;
+        }
+        if (key.isEmpty() || key.length() > 128) {
+            throw problem(400, "bad_request", "Bad request", "Idempotency-Key must be 1 to 128 visible ASCII characters");
+        }
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (c < 0x21 || c > 0x7E) {
+                throw problem(400, "bad_request", "Bad request", "Idempotency-Key must be 1 to 128 visible ASCII characters");
+            }
+        }
+        return key;
+    }
+
+    /**
+     * The configured idempotency table of a connection (host): the site
+     * creates it and names it as idempotency_table. No table configured means
+     * a keyed request is refused (400) before the write runs; a name that is
+     * not a plain or schema-qualified identifier is a configuration error
+     * (500).
+     */
+    private static String idempotencyTableFor(AdapterConfig.HostConfig host) {
+        String table = host.idempotencyTable;
+        if (table == null || table.isBlank()) {
+            throw problem(400, "bad_request", "Bad request",
+                    "Idempotency-Key sent but no idempotency table is configured for this connection");
+        }
+        if (!IDENTIFIER_PATTERN.matcher(table).matches()) {
+            throw problem(500, "server_error", "Server error", "configured idempotency table name is not a valid identifier");
+        }
+        return table;
+    }
+
+    /**
+     * One fingerprint step: the query name, the client parameter values as
+     * sent (batch $insertId references included), the expectation when the
+     * step declared one, and the server values actually bound.
+     */
+    private static Map<String, Object> fingerprintStep(String name, Map<String, Object> params,
+                                                       AdapterConfig.QueryConfig query, Map<String, Object> serverParams,
+                                                       JsonNode expectNode) {
+        Map<String, Object> step = new LinkedHashMap<>();
+        step.put("name", name);
+        step.put("params", params);
+        if (expectNode != null) {
+            step.put("expect", HttpSupport.toPlainValue(expectNode));
+        }
+        Map<String, Object> serverValues = new LinkedHashMap<>();
+        for (String serverName : query.serverParams) {
+            if (serverParams.containsKey(serverName)) {
+                serverValues.put(serverName, serverParams.get(serverName));
+            }
+        }
+        step.put("server", serverValues);
+        return step;
+    }
+
+    /**
+     * The opaque request fingerprint: a SHA-256 hash of the canonical JSON
+     * of the steps in order. Adapter-defined and opaque (contract B.2.4).
+     */
+    private static String fingerprint(List<Map<String, Object>> steps) {
+        String canonical = canonicalJson(steps);
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw problem(500, "server_error", "Server error", "hash unavailable");
+        }
+        byte[] hash = digest.digest(canonical.getBytes(StandardCharsets.UTF_8));
+        StringBuilder hex = new StringBuilder(hash.length * 2);
+        for (byte b : hash) {
+            hex.append(Character.forDigit((b >> 4) & 0xF, 16));
+            hex.append(Character.forDigit(b & 0xF, 16));
+        }
+        return hex.toString();
+    }
+
+    /**
+     * Canonical JSON: object keys sorted, values tagged by type so that e.g.
+     * the number 1, the string "1" and true never collide.
+     */
+    private static String canonicalJson(Object value) {
+        StringBuilder sb = new StringBuilder();
+        appendCanonical(sb, value);
+        return sb.toString();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void appendCanonical(StringBuilder sb, Object value) {
+        if (value == null) {
+            sb.append("{\"t\":\"null\"}");
+            return;
+        }
+        if (value instanceof String text) {
+            sb.append("{\"t\":\"s\",\"v\":").append(HttpSupport.jsonString(text)).append('}');
+            return;
+        }
+        if (value instanceof Boolean flag) {
+            sb.append("{\"t\":\"b\",\"v\":").append(flag ? "true" : "false").append('}');
+            return;
+        }
+        if (value instanceof Number number) {
+            sb.append("{\"t\":\"n\",\"v\":").append(HttpSupport.jsonString(number.toString())).append('}');
+            return;
+        }
+        if (value instanceof Map<?, ?> map) {
+            List<String> keys = new ArrayList<>();
+            for (Object key : map.keySet()) {
+                keys.add(String.valueOf(key));
+            }
+            keys.sort(null);
+            sb.append('{');
+            boolean first = true;
+            for (String key : keys) {
+                if (!first) {
+                    sb.append(',');
+                }
+                first = false;
+                sb.append(HttpSupport.jsonString(key)).append(':');
+                appendCanonical(sb, map.get(key));
+            }
+            sb.append('}');
+            return;
+        }
+        if (value instanceof List<?> list) {
+            sb.append('[');
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) {
+                    sb.append(',');
+                }
+                appendCanonical(sb, list.get(i));
+            }
+            sb.append(']');
+            return;
+        }
+        if (value instanceof JsonNode node) {
+            appendCanonical(sb, HttpSupport.toPlainValue(node));
+            return;
+        }
+        sb.append("{\"t\":\"s\",\"v\":").append(HttpSupport.jsonString(String.valueOf(value))).append('}');
+    }
+
+    private static void insertIdempotencyKey(Connection conn, String table, String key, String fingerprint) throws SQLException {
+        String sql = "INSERT INTO " + table
+                + " (idempotency_key, fingerprint, response_body, created_at) VALUES (?, ?, NULL, ?)";
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, key);
+            stmt.setString(2, fingerprint);
+            stmt.setTimestamp(3, new Timestamp(System.currentTimeMillis()));
+            stmt.executeUpdate();
+        }
+    }
+
+    private static void storeIdempotencyBody(Connection conn, String table, String key, Map<String, Object> body) throws SQLException {
+        String sql = "UPDATE " + table + " SET response_body = ? WHERE idempotency_key = ?";
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, HttpSupport.jsonString(body));
+            stmt.setString(2, key);
+            stmt.executeUpdate();
+        }
+    }
+
+    /** One stored idempotency row: its fingerprint and body (null while running). */
+    private record StoredRow(String fingerprint, String body) {
+    }
+
+    private static StoredRow lookupIdempotency(Connection conn, String table, String key) throws SQLException {
+        String sql = "SELECT fingerprint, response_body FROM " + table + " WHERE idempotency_key = ?";
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, key);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                String storedFingerprint = rs.getString(1);
+                String storedBody = rs.getString(2);
+                return new StoredRow(storedFingerprint == null ? "" : storedFingerprint, storedBody);
+            }
+        }
+    }
+
+    private static void rollbackQuietly(Connection conn) {
+        try {
+            conn.rollback();
+        } catch (SQLException rollbackFailure) {
+            HttpSupport.log(null, "idempotency rollback failed", rollbackFailure.getMessage());
+        }
+    }
+
+    private static void restoreAutoCommitQuietly(Connection conn, boolean previousAutoCommit) {
+        try {
+            conn.setAutoCommit(previousAutoCommit);
+        } catch (SQLException ignored) {
+            // The close() in the caller returns pooled connections regardless.
+        }
+    }
+
+    /**
+     * Resolves a keyed request whose key insert failed, by looking the key up
+     * (contract B.2.4): same fingerprint with a body is a replay, a different
+     * fingerprint a mismatch, a body-less row a request still running. No row
+     * (or an unreadable table) answers the original error. The caller has
+     * already rolled its transaction back.
+     */
+    private static Result resolveIdempotencyConflict(Connection conn, String table, String key, String fingerprint, SQLException failure) {
+        StoredRow row;
+        try {
+            row = lookupIdempotency(conn, table, key);
+        } catch (SQLException lookupFailure) {
+            row = null;
+        }
+        if (row != null) {
+            if (!row.fingerprint().equals(fingerprint)) {
+                throw problem(409, "idempotency_mismatch", "Idempotency mismatch",
+                        "Idempotency-Key was already used for a different request");
+            }
+            if (row.body() != null && !row.body().isBlank()) {
+                try {
+                    JsonNode stored = MAPPER.readTree(row.body());
+                    Map<String, Object> plain = HttpSupport.plainObject(stored);
+                    if (plain != null) {
+                        return new Result(plain, true);
+                    }
+                } catch (IOException ignored) {
+                    // A body that does not parse cannot be replayed; fall
+                    // through to the in-progress answer below.
+                }
+            }
+            throw problem(409, "idempotency_in_progress", "Idempotency in progress",
+                    "another request with this Idempotency-Key is still running");
+        }
+        throw problem(500, "server_error", "Server error", "database error: " + failure.getMessage());
+    }
+
+    /** One keyed write body to run inside the idempotency transaction. */
+    private interface IdempotentRun {
+        Map<String, Object> run() throws SQLException;
+    }
+
+    /**
+     * Runs one keyed single write in a transaction with its key row (contract
+     * B.2.4): insert the key, run the write, store the success body, commit.
+     * Any failure rolls back, so a failed request leaves no key behind. A
+     * failed key insert rolls back and is resolved by lookup.
+     */
+    private static Result runIdempotent(Connection conn, String table, String key, String fingerprint, IdempotentRun run) throws SQLException {
+        boolean previousAutoCommit = conn.getAutoCommit();
+        conn.setAutoCommit(false);
+        boolean committed = false;
+        try {
+            try {
+                insertIdempotencyKey(conn, table, key, fingerprint);
+            } catch (SQLException insertFailure) {
+                rollbackQuietly(conn);
+                restoreAutoCommitQuietly(conn, previousAutoCommit);
+                return resolveIdempotencyConflict(conn, table, key, fingerprint, insertFailure);
+            }
+            Map<String, Object> body;
+            try {
+                body = run.run();
+            } catch (SQLException e) {
+                throw problem(500, "server_error", "Server error", "sql error: " + e.getMessage());
+            }
+            storeIdempotencyBody(conn, table, key, body);
+            conn.commit();
+            committed = true;
+            return new Result(body, false);
+        } catch (SQLException e) {
+            if (!committed) {
+                rollbackQuietly(conn);
+            }
+            throw problem(500, "server_error", "Server error", "sql error: " + e.getMessage());
+        } finally {
+            restoreAutoCommitQuietly(conn, previousAutoCommit);
+        }
     }
 }

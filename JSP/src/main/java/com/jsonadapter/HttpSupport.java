@@ -348,6 +348,19 @@ public final class HttpSupport {
         return node.asText();
     }
 
+    /**
+     * Converts a JSON object node to a plain nested Map/List/scalar tree.
+     * Used to decode a stored idempotency response body back into the map
+     * the success writer serializes (contract B.2.4).
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> plainObject(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        return (Map<String, Object>) toPlainValue(node);
+    }
+
     public static String jsonString(Object value) {
         try {
             return MAPPER.writeValueAsString(value);

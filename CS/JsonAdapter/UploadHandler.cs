@@ -60,6 +60,12 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
 
     private async Task<Dictionary<string, object?>> RunAsync(HttpContext http, bool isV3, CancellationToken cancellationToken)
     {
+        // Idempotency is supported for writes and batches only (contract
+        // B.2.4): a v3 upload carrying the header is refused before auth runs.
+        if (isV3 && http.Request.Headers.ContainsKey("Idempotency-Key"))
+        {
+            throw new JaError("bad request", "Idempotency-Key is not supported for uploads", 400, "bad_request");
+        }
         if (http.Request.Method != "POST")
         {
             throw new JaError("method not allowed", $"upload got {http.Request.Method}", 405, "wrong_method");

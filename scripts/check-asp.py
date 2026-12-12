@@ -131,6 +131,72 @@ config_path = os.path.join(ROOT, "config.example.asp")
 check(config_path, "Function JaV3ArrayParams", "JaV3ArrayParams config helper")
 check(config_path, "getUsersByIdsV3", "example array-parameter query")
 
+# Idempotency keys (contract B.2.4): the key insert must run INSIDE the
+# write/batch transaction (BeginTrans before JaV3InsertIdempotencyKey, the
+# success store before CommitTrans), every BeginTrans path must commit or
+# roll back, and a failed insert must roll back and resolve by lookup
+# (JaV3ResolveIdempotency / idempotency_mismatch / idempotency_in_progress)
+# rather than trusting a driver duplicate-key code. The fingerprint covers
+# the client params as sent; counts read with CLng, never CInt.
+for fn in ("JaV3RunWrite", "JaV3RunBatch"):
+    match = re.search(r"(?:Function|Sub) " + fn + r".*?End (?:Function|Sub)", v3_text, re.S)
+    if not match:
+        BAD.append(v3_path + ": " + fn + " not found")
+    else:
+        body = match.group(0)
+        for needle, why in (
+            ("JaV3InsertIdempotencyKey", "the key row must be inserted inside the write transaction"),
+            ("JaV3StoreIdempotencyBody", "the success body must be stored in the key row before commit"),
+            ("JaV3ResolveIdempotency", "a failed key insert must resolve by lookup (replay/mismatch/in-progress)"),
+            ("idempotency_mismatch", "a different fingerprint must answer 409 idempotency_mismatch"),
+            ("idempotency_in_progress", "a still-running key must answer 409 idempotency_in_progress"),
+            ("JaIdempotencyKeyPresent", "the keyed path must gate on the header being present"),
+            ("JaV3IdempotencyTableOrProblem", "a keyed request with no configured table must be refused (400) or 500 on a bad identifier"),
+        ):
+            if needle not in body:
+                BAD.append(v3_path + ": " + fn + ": " + why + ": " + needle)
+        if "JaV3CanonicalText" not in body:
+            BAD.append(v3_path + ": " + fn + ": the fingerprint must be the canonical text (JaV3CanonicalText)")
+        if fn == "JaV3RunWrite":
+            begin_at = body.find("BeginTrans")
+            insert_at = body.find("JaV3InsertIdempotencyKey(", begin_at + 1) if begin_at >= 0 else -1
+            store_at = body.find("JaV3StoreIdempotencyBody(conn", begin_at + 1) if begin_at >= 0 else -1
+            commit_at = body.find("CommitTrans", begin_at + 1) if begin_at >= 0 else -1
+            if begin_at < 0 or insert_at < begin_at:
+                BAD.append(v3_path + ": JaV3RunWrite inserts the key outside its transaction")
+            if store_at < 0 or not (insert_at < store_at < commit_at):
+                BAD.append(v3_path + ": JaV3RunWrite must store the body after the write and before CommitTrans")
+
+# The idempotency helpers exist, validate the key/table shapes, and never
+# create the table; the config example documents JaV3ConnectionDef.
+for needle, why in (
+    ("Function JaIdempotencyKeyValid", "the key shape helper (1-128 visible ASCII)"),
+    ("Function JaIdempotencyKeyPresent", "the header-presence helper"),
+    ("Function JaV3IdempotencyTableValid", "the identifier-pattern table check"),
+    ("Function JaV3CanonicalText", "the canonical fingerprint text"),
+    ("Function JaV3InsertIdempotencyKey", "the key-row insert"),
+    ("Function JaV3StoreIdempotencyBody", "the success-body store"),
+    ("Function JaV3LookupIdempotency", "the post-rollback key lookup"),
+    ("Function JaV3ResolveIdempotency", "the replay/mismatch/in-progress resolution"),
+):
+    if needle not in v3_text and needle not in read_text(os.path.join(ROOT, "inc", "ja_http.asp")):
+        BAD.append(v3_path + ": missing " + why + ": " + needle)
+if re.search(r"(?:Execute|CommandText)\s*=\s*\"CREATE TABLE", v3_text):
+    BAD.append(v3_path + ": the adapter must never create the idempotency table")
+http_text = read_text(os.path.join(ROOT, "inc", "ja_http.asp"))
+if "HTTP_IDEMPOTENCY_KEY" not in http_text:
+    BAD.append(os.path.join(ROOT, "inc", "ja_http.asp") + ": the Idempotency-Key header must be read from HTTP_IDEMPOTENCY_KEY")
+if "Idempotency-Replayed" not in http_text:
+    BAD.append(os.path.join(ROOT, "inc", "ja_http.asp") + ": replays must carry the Idempotency-Replayed header (JaSendReplay)")
+v3_dispatch_text = read_text(os.path.join(ROOT, "inc", "ja_v3.asp"))
+if "JaIdempotencyKeyValid" not in v3_dispatch_text:
+    BAD.append(os.path.join(ROOT, "inc", "ja_v3.asp") + ": a malformed key must be refused 400 in JaHandleQueryV3")
+upload_v3_text = read_text(os.path.join(ROOT, "inc", "ja_upload_v3.asp"))
+if "JaIdempotencyKeyPresent" not in upload_v3_text:
+    BAD.append(os.path.join(ROOT, "inc", "ja_upload_v3.asp") + ": an upload carrying the header must be refused 400")
+check(config_path, "Function JaV3ConnectionDef", "JaV3ConnectionDef config helper")
+check(config_path, "ja_idempotency_keys", "example idempotency table")
+
 # Batch writes (contract B.2.3): every BeginTrans must have a matching
 # CommitTrans and RollbackTrans in the SAME function, and the batch engine
 # must refuse pre-execution (auth/validation), roll back on a step failure,
@@ -206,4 +272,4 @@ check(v3_path, "Function JaV3SqlFirstKeyword", "first-keyword helper for the bat
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup")
