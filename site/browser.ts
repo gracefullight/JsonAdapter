@@ -9,7 +9,10 @@ function prettyBody(text: string): string {
   }
 }
 
-function renderExchange(exchange: SimulatedExchange): string {
+function renderExchange(
+  exchange: SimulatedExchange,
+  text: { request: string; response: string },
+): string {
   const req = exchange.request;
   const lines: string[] = [];
   lines.push(req.method + ' ' + req.url);
@@ -28,10 +31,14 @@ function renderExchange(exchange: SimulatedExchange): string {
   responseLines.push('');
   responseLines.push(prettyBody(res.bodyText));
   return (
-    '<div class="exchange-part"><h4>Request</h4><pre>' +
+    '<div class="exchange-part"><h4>' +
+    escapeHtml(text.request) +
+    '</h4><pre>' +
     escapeHtml(lines.join('\n')) +
     '</pre></div>' +
-    '<div class="exchange-part"><h4>Response</h4><pre>' +
+    '<div class="exchange-part"><h4>' +
+    escapeHtml(text.response) +
+    '</h4><pre>' +
     escapeHtml(responseLines.join('\n')) +
     '</pre></div>'
   );
@@ -50,6 +57,8 @@ function labels() {
   return {
     run: locale === 'ko' ? '실행' : 'Run',
     running: locale === 'ko' ? '실행 중…' : 'Running…',
+    request: locale === 'ko' ? '요청' : 'Request',
+    response: locale === 'ko' ? '응답' : 'Response',
     output: locale === 'ko' ? '출력' : 'Output',
     errorPrefix: locale === 'ko' ? '오류' : 'Error',
   };
@@ -70,7 +79,7 @@ async function runExample(section: HTMLElement): Promise<void> {
     const result: ExampleOutput = await runSnippet(textarea.value);
     let html = '';
     for (const exchange of result.exchanges) {
-      html += renderExchange(exchange);
+      html += renderExchange(exchange, text);
     }
     html +=
       '<div class="exchange-part"><h4>' +

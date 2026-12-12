@@ -8,6 +8,51 @@ const readSnippet = en.examples['read-get'] as string;
 const errorsSnippet = en.examples.errors as string;
 const requestIdsSnippet = en.examples['request-ids'] as string;
 
+describe('site localization', () => {
+  const uiFields = [
+    'simulatedNote',
+    'backToIndex',
+    'run',
+    'reset',
+    'running',
+    'request',
+    'response',
+    'output',
+    'errorPrefix',
+  ] as const;
+
+  it('translates every Korean UI string', () => {
+    for (const field of uiFields) {
+      expect(ko[field], field).not.toBe(en[field]);
+    }
+    // Short labels must be fully Korean (no leftover English word);
+    // longer strings may legitimately name code, paths and adapters.
+    for (const field of uiFields) {
+      if (field === 'simulatedNote') {
+        continue;
+      }
+      expect(ko[field], field).not.toMatch(/[A-Za-z]/);
+    }
+    expect(ko.label).toBe('한국어');
+  });
+
+  it('keeps Korean page text translated', () => {
+    for (const slug of Object.keys(en.pages)) {
+      const enPage = en.pages[slug] as (typeof en.pages)[string];
+      const koPage = ko.pages[slug] as (typeof ko.pages)[string];
+      expect(koPage, slug).toBeDefined();
+      expect(koPage?.title, slug).not.toBe(enPage.title);
+      expect(koPage?.intro, slug).not.toBe(enPage.intro);
+      expect(koPage?.paragraphs, slug).toHaveLength(enPage.paragraphs.length);
+      koPage?.paragraphs.forEach((text, index) => {
+        expect(text, `${slug}.paragraphs[${index}]`).not.toBe(
+          enPage.paragraphs[index],
+        );
+      });
+    }
+  });
+});
+
 describe('site examples', () => {
   for (const locale of [
     { name: 'en', content: en },

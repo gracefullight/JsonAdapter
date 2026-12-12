@@ -16,8 +16,8 @@ The GitHub Pages demo for JsonAdapter. The site is plain static files:
 - `assets/site.css` — all styling; system fonts and both colour schemes,
   no external requests.
 
-Build it (needs `dist/index.js` from `npm run build` first — the IIFE
-bundle the library build emits; the site copies it into the output
+Build it (needs `dist/json-adapter.js` from `npm run build` first — the
+IIFE bundle the library build emits; the site copies it into the output
 under the published name `assets/json-adapter.js`):
 
 ```bash
@@ -26,9 +26,11 @@ npm run build:site
 ```
 
 The static output lands in `site-dist/` and is deployed by
-`.github/workflows/pages.yml`. `SITE_BASE_PATH` overrides the base path
-(default `/json-adapter/`, the GitHub project page path); relative
-asset URLs are not used, so the base path works as-is.
+`.github/workflows/pages.yml` to <https://gracefullight.dev/json-adapter/>
+(the account's custom domain; `gracefullight.github.io/json-adapter`
+redirects there). `SITE_BASE_PATH` overrides the base path
+(default `/json-adapter/`); relative asset URLs are not used, so the
+base path works as-is.
 
 Every snippet on the site is also executed by
 `test/site-examples.test.ts` against the simulated backend: a snippet

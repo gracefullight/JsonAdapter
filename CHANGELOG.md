@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Fixed
+
+* Build output names now match `package.json`. `npm run build` (tsup with
+  an unnamed `src/index.ts` entry) emitted `dist/index.mjs`,
+  `dist/index.cjs` and `dist/index.js`, while `main`, `module`,
+  `browser`, `unpkg`, `jsdelivr` and `exports` declare
+  `dist/json-adapter.mjs`, `dist/json-adapter.cjs` and
+  `dist/json-adapter.js` — the package entry points pointed at files
+  that did not exist. The tsup entry is now named (`json-adapter`), so
+  the build emits the declared names; declarations stay in
+  `dist/types/` where `types` points. `site/build.mjs` and
+  `examples/quickstart-php` (plus `site/README.md` and the quickstart
+  README) now reference `dist/json-adapter.js`. A new check
+  (`scripts/check-build-outputs.mjs`, run in CI after `npm run build`)
+  fails when any path named in `package.json` (`main`, `module`,
+  `browser`, `unpkg`, `jsdelivr`, `types`, every `exports` target and
+  every `bin` target) does not exist after the build. No client or
+  adapter behaviour changes. The root `json_adapter.js` shipped in
+  `files` is a stale v1.2 jQuery-era copy (see the pull request).
+* Demo site (Korean pages): the run result's "Request" and "Response"
+  headings stayed in English while "Output" was translated. The
+  headings now use the localized labels (요청/응답), and
+  `test/site-examples.test.ts` fails when a Korean UI string is left
+  untranslated or a Korean page title/intro/paragraph matches the
+  English one.
+* Demo site URL is now <https://gracefullight.dev/json-adapter/> (the
+  account's custom domain; `gracefullight.github.io/json-adapter`
+  redirects there) in `README.md`, `README.ko.md`, `site/README.md`
+  and this changelog, replacing the `github.io` URL.
+
 ### Added
 
 * A runnable `examples/quickstart-php/` example (PHP built-in server +
