@@ -183,12 +183,24 @@ v3 queries are declared under `v3.queries.<name>` (see
 GET  json_adapter.php?name=getUser&params=%7B%22id%22%3A7%7D
 GET  json_adapter.php?name=listUsers&filter=%5B%7B%22column%22%3A%22age%22%2C%22op%22%3A%22gte%22%2C%22value%22%3A18%7D%5D&page=1&size=20
 POST json_adapter.php        {"name":"updateUser","params":{"id":7,"name":"Grace"}}
+POST json_adapter.php        {"batch":[{"name":"insertOrder","params":{"customer":"Ada"}},{"name":"insertLine","params":{"orderId":{"$insertId":0}},"expect":{"affected":1}}]}
 POST upload.php              multipart/form-data (folder, file, optional type)
 ```
 
 Reads answer `{data}` or, with `page`, `{data, page: {page, size, total}}`.
 Writes answer `{affected}` plus `insertId` when the driver reports one.
 Uploads answer `201` with `{file, folder, size, url?}`.
+
+A batch body runs 1 to 50 write steps in ONE PDO transaction on one
+connection: the auth hook runs for every step and every step's parameters are
+validated before the transaction starts, then the steps run in order and either
+all commit or all roll back. A step may declare `expect: {"affected": n}` (a
+mismatch rolls the batch back with `409 batch_failed`), and a parameter value
+may be `{"$insertId": k}` to bind an earlier step's insert id (the only object
+allowed as a parameter value, and only inside a batch). Every batch failure
+tied to one step carries its zero-based index in the problem body's `step`
+field. Statements that commit implicitly (for example MySQL DDL) cannot be
+rolled back. See contract B.2.3.
 
 ### Errors
 

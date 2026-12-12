@@ -22,6 +22,8 @@ describe('public exports', () => {
     expect(typeof db.file.upload).toBe('function');
     expect(typeof db.file.delete).toBe('function');
 
+    expect(typeof db.batch).toBe('function');
+
     expect(typeof db.format).toBe('object');
     expect(typeof db.format.innerJoin).toBe('function');
   });

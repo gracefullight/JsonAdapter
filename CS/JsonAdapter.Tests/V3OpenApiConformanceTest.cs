@@ -53,6 +53,44 @@ public sealed class V3OpenApiConformanceTest
     }
 
     [Fact]
+    public async Task BatchResponseConformsToTheSpec()
+    {
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
+        var (status, body) = await V3Http.PostAsync(harness.Client, new JsonObject
+        {
+            ["batch"] = new JsonArray(
+                new JsonObject
+                {
+                    ["name"] = "v3InsertUser",
+                    ["params"] = new JsonObject { ["name"] = "eve", ["age"] = 99 },
+                },
+                new JsonObject
+                {
+                    ["name"] = "v3InsertUser",
+                    ["params"] = new JsonObject { ["name"] = "frank", ["age"] = 98 },
+                }),
+        });
+
+        Assert.Equal(200, status);
+        OpenApiSpec.AssertConformsToOperation(Spec, "/json_adapter", "post", body);
+        OpenApiSpec.AssertConformsToSchema(Spec, "V3BatchSuccess", body);
+    }
+
+    [Fact]
+    public async Task BatchFailedProblemConformsToTheSpec()
+    {
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Post, "/json_adapter",
+            content: V3Http.Content("""{"batch":[{"name":"v3InsertUser","params":{"name":"eve","age":99},"expect":{"affected":9}}]}""", "application/json"));
+
+        Assert.Equal(409, (int)response.StatusCode);
+        var body = await ProblemBody(response);
+        OpenApiSpec.AssertConformsToSchema(Spec, "V3ProblemDetails", body);
+        Assert.Equal("batch_failed", (string?)body["code"]);
+        Assert.Equal(0, (int?)body["step"]);
+    }
+
+    [Fact]
     public async Task UploadResponseConformsToTheSpec()
     {
         using var harness = new UploadHarness();

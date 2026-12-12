@@ -156,7 +156,7 @@ public class JsonAdapterServlet extends HttpServlet {
     private void writeV3Error(HttpServletRequest req, HttpServletResponse resp, JaException e) throws IOException {
         HttpSupport.log(config, "v3 query refused: " + e.getClientMessage(), e.getLogDetail());
         if (e.isV3()) {
-            HttpSupport.writeProblem(resp, e.getStatus(), e.getProblemCode(), e.getProblemTitle(), debugDetail(e.getLogDetail()));
+            HttpSupport.writeProblem(resp, e.getStatus(), e.getProblemCode(), e.getProblemTitle(), debugDetail(e.getLogDetail()), e.getStep());
             return;
         }
         // A v2-shaped refusal raised while handling a v3 request: map it onto

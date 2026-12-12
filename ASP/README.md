@@ -105,6 +105,15 @@ X-JA-Version: 3
 Content-Type: application/json; charset=utf-8
 
 { "name": "updateUserV3", "params": { "name": "Grace", "id": 7 } }
+
+# batch write: 1 to 50 write steps in ONE ADO transaction (BeginTrans /
+# CommitTrans / RollbackTrans), all or nothing. A step may declare
+# expect.affected, and a value may be { "$insertId": k } for an earlier step.
+POST /common/adapter/json_adapter.asp
+X-JA-Version: 3
+Content-Type: application/json; charset=utf-8
+
+{ "batch": [ { "name": "insertUserV3", "params": { "name": "Ada", "age": 36 } }, { "name": "updateUserV3", "params": { "name": "evie", "id": { "$insertId": 0 } }, "expect": { "affected": 1 } } ] }
 ```
 
 Filter `op` values are the canonical `eq`, `ne`, `lt`, `lte`, `gt`, `gte`,
@@ -120,12 +129,19 @@ configured dimensions is refused with `413 too_large`.
 
 - Read: `{ "data": [ ... ] }`, plus `"page": { "page", "size", "total" }` when paged.
 - Write: `{ "affected": n }`, plus `"insertId"` when the database reports one.
+- Batch write: `{ "results": [ { "affected": n, "insertId"? }, ... ] }`, one
+  entry per step. The auth hook runs for every step and every step's parameters
+  are validated before the transaction starts; a failed `expect.affected` or a
+  missing referenced insert id rolls the whole batch back with
+  `409 batch_failed`. Every batch failure tied to one step carries its
+  zero-based index in a `step` field. Statements that commit implicitly (for
+  example MySQL DDL) cannot be rolled back — see contract B.2.3.
 - Upload: HTTP `201` with `{ "file", "folder", "size", "url"? }`.
 - Errors: RFC 9457 `application/problem+json` with `type`, `title`, `status`,
   `code` (`bad_request`, `unauthenticated`, `forbidden`, `unknown_query`,
-  `wrong_method`, `too_large`, `unsupported_type`, `server_error`) and `detail`
-  only when `debug` is on. Every response keeps `Cache-Control: no-store` and
-  `X-Content-Type-Options: nosniff`.
+  `wrong_method`, `batch_failed`, `too_large`, `unsupported_type`,
+  `server_error`) and `detail` only when `debug` is on. Every response keeps
+  `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 
 ### v3 auth hook result
 
@@ -194,6 +210,11 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 - [ ] Array parameter bound per element (`JaV3ArrayParams`): an `IN (:ids)` read with 1 value and with N values returns the matching rows; the same name used twice in one statement works.
 - [ ] Array parameter refusals are `400 bad_request`: empty array, more elements than `filters.max_in_values`, a non-scalar element, a scalar sent for an array parameter, and an array sent for a scalar parameter.
 - [ ] Write with an array parameter (`deactivateUsersV3`-style `UPDATE ... WHERE id IN (:ids)`) affects the listed rows only.
+- [ ] Batch of two writes commits in one ADO transaction and answers `{ "results": [...] }` with one entry per step.
+- [ ] Batch rolls back when step 2 fails at the database (step 1's row is gone); a failed `expect.affected` rolls back with `409 batch_failed` and a `step` field naming the failing step.
+- [ ] Batch `$insertId` reference binds the earlier step's insert id; a forward reference is `400 bad_request` before anything runs; a reference to a step that reported no insert id rolls back with `409 batch_failed`.
+- [ ] Batch refusals before anything runs: mixed connections, a read query in a batch, one step denied by the hook, more than 50 steps, and a body carrying both `batch` and `name`/`params` — each tied failure carries its `step` index.
+- [ ] Batch steps bind server and array parameters per step exactly as single writes do.
 - [ ] GET cannot run a write type / write-marked query.
 - [ ] POST/PUT/DELETE cannot run a read query.
 - [ ] Unsupported method is refused (HTTP 405, JSON error body).

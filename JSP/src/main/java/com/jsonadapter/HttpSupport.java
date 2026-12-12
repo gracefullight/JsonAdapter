@@ -50,22 +50,34 @@ public final class HttpSupport {
     }
 
     public static void writeProblem(HttpServletResponse response, int status, String code, String title, String detail) throws IOException {
+        writeProblem(response, status, code, title, detail, null);
+    }
+
+    public static void writeProblem(HttpServletResponse response, int status, String code, String title, String detail, Integer step) throws IOException {
         response.setStatus(status);
         response.setContentType("application/problem+json; charset=utf-8");
         response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("Cache-Control", "no-store");
-        Map<String, Object> body = problemBody(code, title, status, detail);
+        Map<String, Object> body = problemBody(code, title, status, detail, step);
         try (PrintWriter writer = response.getWriter()) {
             writer.write(MAPPER.writeValueAsString(body));
         }
     }
 
     public static Map<String, Object> problemBody(String code, String title, int status, String detail) {
+        return problemBody(code, title, status, detail, null);
+    }
+
+    public static Map<String, Object> problemBody(String code, String title, int status, String detail, Integer step) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("type", "about:blank");
         body.put("title", title);
         body.put("status", status);
         body.put("code", code);
+        // Batch failures (contract B.2.3) name the failing step; other problems omit it.
+        if (step != null) {
+            body.put("step", step);
+        }
         if (detail != null && !detail.isBlank()) {
             body.put("detail", detail);
         }

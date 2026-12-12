@@ -55,7 +55,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         {
             var (status, code) = JaProblem.OfError(e);
             logger.Event(config, ip, "query refused: " + code, e.LogDetail);
-            return new JaV3Response(status, JaProblem.Body(status, code, e.LogDetail, config.Debug), IsProblem: true);
+            return new JaV3Response(status, JaProblem.Body(status, code, e.LogDetail, config.Debug, e.Step), IsProblem: true);
         }
         catch (Exception e)
         {
@@ -116,6 +116,23 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             var raw = await reader.ReadToEndAsync(cancellationToken);
             var body = RequestPayload.TryParseJsonObject(raw)
                 ?? throw new JaError("bad request", "request body is not a JSON object", 400, "bad_request");
+            if (body.ContainsKey("batch"))
+            {
+                // Batch write (contract B.2.3): dispatched before the single-write
+                // shape below, which keeps its existing rules unchanged.
+                if (body.ContainsKey("name") || body.ContainsKey("params"))
+                {
+                    throw new JaError("bad request", "a batch body must not also carry name or params", 400, "bad_request");
+                }
+                foreach (var key in body.Keys)
+                {
+                    if (key != "batch")
+                    {
+                        throw new JaError("bad request", $"unexpected body field {key}", 400, "bad_request");
+                    }
+                }
+                return await RunBatchAsync(http, method, body["batch"], cancellationToken);
+            }
             foreach (var key in body.Keys)
             {
                 if (key is not ("name" or "params"))
@@ -155,46 +172,9 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
 
         // Auth runs before connection and parameter work so refusals leak
-        // nothing. Without a hook, v3 writes are refused (logged) and reads
-        // run, as in v2. On allow, the hook may supply server parameter
-        // values alongside the decision (contract B.4/B.8).
-        IReadOnlyDictionary<string, object?> serverParams = new Dictionary<string, object?>();
-        if (auth is null)
-        {
-            if (kind == "write")
-            {
-                throw new JaError("forbidden", "auth hook is not configured; v3 writes are refused", 403, "forbidden");
-            }
-        }
-        else
-        {
-            JsonAdapterAuthOutcome outcome;
-            try
-            {
-                outcome = await auth.AuthorizeV3OutcomeAsync(new JsonAdapterAuthContext
-                {
-                    Method = method,
-                    IsWrite = kind == "write",
-                    Http = http,
-                    Operation = kind,
-                    Name = name,
-                }, cancellationToken);
-            }
-            catch (Exception e)
-            {
-                // A throwing hook is a refusal; the exception stays server-side.
-                throw new JaError("forbidden", $"auth hook failed: {e.GetType().Name}: {e.Message}", 403, "forbidden");
-            }
-            if (outcome.Result == JsonAdapterAuthResult.Unauthenticated)
-            {
-                throw new JaError("unauthenticated", "auth hook reports no authenticated identity", 401, "unauthenticated");
-            }
-            if (outcome.Result == JsonAdapterAuthResult.Deny)
-            {
-                throw new JaError("forbidden", "auth hook denied the request", 403, "forbidden");
-            }
-            serverParams = outcome.ServerParams ?? new Dictionary<string, object?>();
-        }
+        // nothing (contract B.8). The batch path authorizes every step through
+        // the same helper.
+        var serverParams = await AuthorizeAsync(http, method, kind, name, cancellationToken);
 
         if (!config.V3.Connections.TryGetValue(queryDef.Connection, out var connectionOptions))
         {
@@ -202,81 +182,11 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
         await using var connection = JaDatabase.OpenConnection(connectionOptions.Provider, connectionOptions.ConnectionString);
 
-        var declared = queryDef.Params ?? [];
-        var serverDeclared = queryDef.ServerParams ?? [];
-        var arrayDeclared = queryDef.ArrayParams ?? [];
-        foreach (var serverName in serverDeclared)
-        {
-            if (declared.Contains(serverName))
-            {
-                throw new JaError("server error", $"query {name} declares server parameter {serverName} also as a client parameter", 500, "server_error");
-            }
-        }
-        foreach (var arrayName in arrayDeclared)
-        {
-            if (!declared.Contains(arrayName) || serverDeclared.Contains(arrayName))
-            {
-                throw new JaError("server error", $"query {name} declares array parameter {arrayName} that is not a client parameter", 500, "server_error");
-            }
-        }
-        foreach (var key in requestParams.Keys)
-        {
-            if (serverDeclared.Contains(key))
-            {
-                throw new JaError("bad request", $"server-supplied parameter must not be sent: {key}", 400, "bad_request");
-            }
-            if (!declared.Contains(key))
-            {
-                throw new JaError("bad request", $"unknown parameter {key}", 400, "bad_request");
-            }
-        }
-        foreach (var required in declared)
-        {
-            if (!requestParams.ContainsKey(required))
-            {
-                throw new JaError("bad request", $"missing declared parameter {required}", 400, "bad_request");
-            }
-        }
-        // Array parameters take a JSON array of scalars (expanded per element
-        // at bind time); scalar parameters keep refusing arrays/objects.
-        var arrayValues = new Dictionary<string, List<object?>>();
-        var maxInValues = Math.Max(1, config.Filters.MaxInValues);
-        foreach (var (parameterName, value) in requestParams)
-        {
-            if (arrayDeclared.Contains(parameterName))
-            {
-                if (value is not List<object?> elements)
-                {
-                    throw new JaError("bad request", $"parameter {parameterName} must be an array", 400, "bad_request");
-                }
-                if (elements.Count < 1 || elements.Count > maxInValues)
-                {
-                    throw new JaError("bad request", $"parameter {parameterName} must hold 1 to {maxInValues} values", 400, "bad_request");
-                }
-                foreach (var element in elements)
-                {
-                    if (element is not (null or string or long or double or bool))
-                    {
-                        throw new JaError("bad request", $"parameter {parameterName} elements must be scalar", 400, "bad_request");
-                    }
-                }
-                arrayValues[parameterName] = elements;
-            }
-            else if (value is not (null or string or long or double or bool))
-            {
-                throw new JaError("bad request", "parameter values must be scalar", 400, "bad_request");
-            }
-        }
-
         var sql = queryDef.Sql;
-        var tokens = NamedParameterPattern().Matches(sql).Select(match => match.Value[1..]).Distinct().ToList();
-        foreach (var token in tokens)
-        {
-            if (!declared.Contains(token) && !serverDeclared.Contains(token))
-            {
-                throw new JaError("server error", $"query {name} uses undeclared parameter :{token}", 500, "server_error");
-            }
-        }
+        var fragment = "1 = 1";
+        var validated = ValidateParameters(name, queryDef, requestParams, serverParams);
+        var bindings = validated.Bindings;
+        var arrayValues = validated.ArrayValues;
         if (CountOccurrences(sql, "{filters}") > 1)
         {
             throw new JaError("server error", $"query {name} has more than one {{filters}} marker", 500, "server_error");
@@ -286,30 +196,6 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             // Writes take no client filters, so the marker could never be
             // filled; it would reach the database as literal text.
             throw new JaError("server error", $"write query {name} must not contain a {{filters}} marker", 500, "server_error");
-        }
-
-        var fragment = "1 = 1";
-        var bindings = new Dictionary<string, object?>();
-        foreach (var (parameterName, value) in requestParams)
-        {
-            if (!arrayValues.ContainsKey(parameterName))
-            {
-                bindings[parameterName] = value;
-            }
-        }
-        // Server parameters bind through the same named path as client ones,
-        // but only from the hook. A declared name with no hook-supplied
-        // scalar is refused before the query runs; a supplied value for an
-        // undeclared name is ignored, and one for a client parameter is
-        // never bound (the client's own value already won above).
-        foreach (var serverName in serverDeclared)
-        {
-            if (!serverParams.TryGetValue(serverName, out var serverValue)
-                || serverValue is not (null or string or long or double or bool or int or float or decimal or short))
-            {
-                throw new JaError("forbidden", $"missing server parameter {serverName}", 403, "forbidden");
-            }
-            bindings[serverName] = serverValue;
         }
         if (kind == "read" && rawFilters is { Count: > 0 })
         {
@@ -559,9 +445,13 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// placeholder per element, bound like any scalar (values never
     /// concatenated), so the same name used twice in one statement works.
     /// </summary>
-    private static DbCommand Prepare(DbConnection connection, string sql, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues)
+    private static DbCommand Prepare(DbConnection connection, string sql, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, DbTransaction? transaction = null)
     {
         var command = connection.CreateCommand();
+        if (transaction is not null)
+        {
+            command.Transaction = transaction;
+        }
         var occurrence = 0;
         command.CommandText = NamedParameterPattern().Replace(sql, match =>
         {
@@ -603,5 +493,396 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             index += needle.Length;
         }
         return count;
+    }
+
+    /// <summary>
+    /// The v3 auth gate (contract B.8), shared by single requests and batch
+    /// steps: without a hook, writes are refused (logged) and reads run; a
+    /// throwing hook is 403; deny is 403; unauthenticated is 401. On allow the
+    /// hook's supplied server parameter values are returned.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<string, object?>> AuthorizeAsync(HttpContext http, string method, string kind, string name, CancellationToken cancellationToken)
+    {
+        if (auth is null)
+        {
+            if (kind == "write")
+            {
+                throw new JaError("forbidden", "auth hook is not configured; v3 writes are refused", 403, "forbidden");
+            }
+            return new Dictionary<string, object?>();
+        }
+        JsonAdapterAuthOutcome outcome;
+        try
+        {
+            outcome = await auth.AuthorizeV3OutcomeAsync(new JsonAdapterAuthContext
+            {
+                Method = method,
+                IsWrite = kind == "write",
+                Http = http,
+                Operation = kind,
+                Name = name,
+            }, cancellationToken);
+        }
+        catch (Exception e)
+        {
+            // A throwing hook is a refusal; the exception stays server-side.
+            throw new JaError("forbidden", $"auth hook failed: {e.GetType().Name}: {e.Message}", 403, "forbidden");
+        }
+        if (outcome.Result == JsonAdapterAuthResult.Unauthenticated)
+        {
+            throw new JaError("unauthenticated", "auth hook reports no authenticated identity", 401, "unauthenticated");
+        }
+        if (outcome.Result == JsonAdapterAuthResult.Deny)
+        {
+            throw new JaError("forbidden", "auth hook denied the request", 403, "forbidden");
+        }
+        return outcome.ServerParams ?? new Dictionary<string, object?>();
+    }
+
+    /// <summary>One step's validated parameter bindings, ready to execute.</summary>
+    private sealed record ValidatedParams(
+        Dictionary<string, object?> Bindings,
+        Dictionary<string, List<object?>> ArrayValues,
+        Dictionary<string, int> InsertIdRefs);
+
+    /// <summary>
+    /// Validates one request's (or one batch step's) parameters against the
+    /// query definition and returns the named bindings plus array expansions:
+    /// declaration/SQL agreement, unknown/missing client names, a client-sent
+    /// server name (400), a declared server name with no hook-supplied scalar
+    /// (403), array-parameter shapes (400) and scalar requirements. In a batch
+    /// (stepIndex &gt;= 0) a `{ "$insertId": k }` object is the one object allowed
+    /// as a parameter value: it is recorded as a reference to an earlier step
+    /// and its binding is substituted at execution time; a reference to a
+    /// later step, or one for an array parameter, is 400 before anything runs.
+    /// </summary>
+    private ValidatedParams ValidateParameters(string name, JsonAdapterV3QueryOptions queryDef, Dictionary<string, object?> requestParams, IReadOnlyDictionary<string, object?> serverParams, int stepIndex = -1)
+    {
+        var declared = queryDef.Params ?? [];
+        var serverDeclared = queryDef.ServerParams ?? [];
+        var arrayDeclared = queryDef.ArrayParams ?? [];
+        foreach (var serverName in serverDeclared)
+        {
+            if (declared.Contains(serverName))
+            {
+                throw new JaError("server error", $"query {name} declares server parameter {serverName} also as a client parameter", 500, "server_error");
+            }
+        }
+        foreach (var arrayName in arrayDeclared)
+        {
+            if (!declared.Contains(arrayName) || serverDeclared.Contains(arrayName))
+            {
+                throw new JaError("server error", $"query {name} declares array parameter {arrayName} that is not a client parameter", 500, "server_error");
+            }
+        }
+        foreach (var key in requestParams.Keys)
+        {
+            if (serverDeclared.Contains(key))
+            {
+                throw new JaError("bad request", $"server-supplied parameter must not be sent: {key}", 400, "bad_request");
+            }
+            if (!declared.Contains(key))
+            {
+                throw new JaError("bad request", $"unknown parameter {key}", 400, "bad_request");
+            }
+        }
+        foreach (var required in declared)
+        {
+            if (!requestParams.ContainsKey(required))
+            {
+                throw new JaError("bad request", $"missing declared parameter {required}", 400, "bad_request");
+            }
+        }
+        // Array parameters take a JSON array of scalars (expanded per element
+        // at bind time); scalar parameters keep refusing arrays/objects.
+        var arrayValues = new Dictionary<string, List<object?>>();
+        var references = new Dictionary<string, int>();
+        var maxInValues = Math.Max(1, config.Filters.MaxInValues);
+        foreach (var (parameterName, value) in requestParams)
+        {
+            if (arrayDeclared.Contains(parameterName))
+            {
+                if (value is Dictionary<string, object?> referenceObject && stepIndex >= 0)
+                {
+                    // A $insertId reference cannot be expanded ahead of
+                    // execution; batch parameters carry it only as scalars.
+                    throw new JaError("bad request", $"parameter {parameterName} is an array parameter and cannot carry a $insertId reference", 400, "bad_request");
+                }
+                if (value is not List<object?> elements)
+                {
+                    throw new JaError("bad request", $"parameter {parameterName} must be an array", 400, "bad_request");
+                }
+                if (elements.Count < 1 || elements.Count > maxInValues)
+                {
+                    throw new JaError("bad request", $"parameter {parameterName} must hold 1 to {maxInValues} values", 400, "bad_request");
+                }
+                foreach (var element in elements)
+                {
+                    if (element is not (null or string or long or double or bool))
+                    {
+                        throw new JaError("bad request", $"parameter {parameterName} elements must be scalar", 400, "bad_request");
+                    }
+                }
+                arrayValues[parameterName] = elements;
+                continue;
+            }
+            if (stepIndex >= 0 && value is Dictionary<string, object?> reference)
+            {
+                var refIndex = InsertIdReferenceIndex(reference)
+                    ?? throw new JaError("bad request", $"parameter {parameterName} is not a valid $insertId reference", 400, "bad_request");
+                if (refIndex >= stepIndex)
+                {
+                    throw new JaError("bad request", $"parameter {parameterName} references step {refIndex}, which is not earlier", 400, "bad_request");
+                }
+                references[parameterName] = refIndex;
+                continue;
+            }
+            if (value is not (null or string or long or double or bool))
+            {
+                throw new JaError("bad request", "parameter values must be scalar", 400, "bad_request");
+            }
+        }
+
+        var sql = queryDef.Sql;
+        var tokens = NamedParameterPattern().Matches(sql).Select(match => match.Value[1..]).Distinct().ToList();
+        foreach (var token in tokens)
+        {
+            if (!declared.Contains(token) && !serverDeclared.Contains(token))
+            {
+                throw new JaError("server error", $"query {name} uses undeclared parameter :{token}", 500, "server_error");
+            }
+        }
+
+        var bindings = new Dictionary<string, object?>();
+        foreach (var (parameterName, value) in requestParams)
+        {
+            if (!arrayValues.ContainsKey(parameterName) && !references.ContainsKey(parameterName))
+            {
+                bindings[parameterName] = value;
+            }
+        }
+        // Server parameters bind through the same named path as client ones,
+        // but only from the hook. A declared name with no hook-supplied
+        // scalar is refused before the query runs; a supplied value for an
+        // undeclared name is ignored, and one for a client parameter is
+        // never bound (the client's own value already won above).
+        foreach (var serverName in serverDeclared)
+        {
+            if (!serverParams.TryGetValue(serverName, out var serverValue)
+                || serverValue is not (null or string or long or double or bool or int or float or decimal or short))
+            {
+                throw new JaError("forbidden", $"missing server parameter {serverName}", 403, "forbidden");
+            }
+            bindings[serverName] = serverValue;
+        }
+        return new ValidatedParams(bindings, arrayValues, references);
+    }
+
+    /// <summary>The step index of a `{ "$insertId": k }` object, or null when it is not exactly that shape.</summary>
+    private static int? InsertIdReferenceIndex(Dictionary<string, object?> value)
+    {
+        if (value.Count != 1 || !value.TryGetValue("$insertId", out var indexValue))
+        {
+            return null;
+        }
+        return indexValue switch
+        {
+            long index when index >= 0 && index <= int.MaxValue => (int)index,
+            int index when index >= 0 => index,
+            _ => null,
+        };
+    }
+
+    /// <summary>One prepared batch step: everything needed to execute it in the transaction.</summary>
+    private sealed record PreparedBatchStep(
+        string Sql,
+        Dictionary<string, object?> Bindings,
+        Dictionary<string, List<object?>> ArrayValues,
+        Dictionary<string, int> InsertIdRefs,
+        long? ExpectedAffected);
+
+    /// <summary>
+    /// Batch write (contract B.2.3): 1 to 50 write steps in one database
+    /// transaction, all or nothing. The auth hook runs for every step and
+    /// every step's parameters are validated before the transaction starts;
+    /// then the steps run in order on one connection. Any database error, a
+    /// failed expect.affected, or a missing referenced insert id rolls the
+    /// whole batch back; refusals carry the failing step index.
+    /// </summary>
+    private async Task<JaV3Response> RunBatchAsync(HttpContext http, string method, object? batchValue, CancellationToken cancellationToken)
+    {
+        if (batchValue is not List<object?> steps)
+        {
+            throw new JaError("bad request", "batch must be a JSON array", 400, "bad_request");
+        }
+        if (steps.Count < 1 || steps.Count > 50)
+        {
+            throw new JaError("bad request", "batch must hold 1 to 50 steps", 400, "bad_request");
+        }
+
+        // Phase 1 (before any statement runs): resolve and validate every
+        // step, authorize it, and bind its parameters.
+        var prepared = new List<PreparedBatchStep>(steps.Count);
+        string? connectionName = null;
+        JsonAdapterConnectionOptions? connectionOptions = null;
+        for (var index = 0; index < steps.Count; index++)
+        {
+            try
+            {
+                prepared.Add(await PrepareBatchStepAsync(http, method, steps[index], index, cancellationToken, ref connectionName, ref connectionOptions));
+            }
+            catch (JaError e) when (e.Step is null)
+            {
+                throw new JaError(e.ClientMessage, e.LogDetail, e.Status, e.ProblemCode, e.ProblemStatus, index);
+            }
+        }
+
+        // Phase 2: one transaction on the shared connection. Every failure
+        // rolls back; the transaction never stays open.
+        await using var connection = JaDatabase.OpenConnection(connectionOptions!.Provider, connectionOptions.ConnectionString);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var results = new List<Dictionary<string, object?>>(prepared.Count);
+        var committed = false;
+        try
+        {
+            for (var index = 0; index < prepared.Count; index++)
+            {
+                var step = prepared[index];
+                var bindings = new Dictionary<string, object?>(step.Bindings);
+                foreach (var (parameterName, refIndex) in step.InsertIdRefs)
+                {
+                    if (refIndex >= results.Count || !results[refIndex].TryGetValue("insertId", out var insertId))
+                    {
+                        throw new JaError("batch failed", $"parameter {parameterName} references step {refIndex}, which reported no insert id", 409, "batch_failed", 409, index);
+                    }
+                    bindings[parameterName] = insertId;
+                }
+                Dictionary<string, object?> result;
+                try
+                {
+                    await using var command = Prepare(connection, step.Sql, bindings, step.ArrayValues, transaction);
+                    var affected = await command.ExecuteNonQueryAsync(cancellationToken);
+                    result = new Dictionary<string, object?> { ["affected"] = affected };
+                    var insertId = await JaDatabase.GetInsertIdAsync(connection, cancellationToken);
+                    if (insertId is not null)
+                    {
+                        result["insertId"] = insertId.Value;
+                    }
+                }
+                catch (JaError)
+                {
+                    throw;
+                }
+                catch (Exception e)
+                {
+                    throw new JaError("server error", $"database error at step {index}: {e.GetType().Name}: {e.Message}", 500, "server_error", 500, index);
+                }
+                if (step.ExpectedAffected is not null && (long)result["affected"]! != step.ExpectedAffected.Value)
+                {
+                    throw new JaError("batch failed", $"step {index} affected {result["affected"]} rows, expected {step.ExpectedAffected.Value}", 409, "batch_failed", 409, index);
+                }
+                results.Add(result);
+            }
+            await transaction.CommitAsync(cancellationToken);
+            committed = true;
+        }
+        catch
+        {
+            if (!committed)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+            throw;
+        }
+
+        return new JaV3Response(200, new Dictionary<string, object?> { ["results"] = results }, IsProblem: false);
+    }
+
+    /// <summary>
+    /// Phase 1 of one batch step: shape checks, allowlist/kind/{filters}
+    /// resolution, the shared-connection rule, the per-step auth hook and
+    /// parameter validation (with $insertId references recorded).
+    /// </summary>
+    private async Task<PreparedBatchStep> PrepareBatchStepAsync(HttpContext http, string method, object? stepValue, int index, CancellationToken cancellationToken, ref string? connectionName, ref JsonAdapterConnectionOptions? connectionOptions)
+    {
+        if (stepValue is not Dictionary<string, object?> step)
+        {
+            throw new JaError("bad request", "batch step must be a JSON object", 400, "bad_request");
+        }
+        foreach (var key in step.Keys)
+        {
+            if (key is not ("name" or "params" or "expect"))
+            {
+                throw new JaError("bad request", $"unexpected step field {key}", 400, "bad_request");
+            }
+        }
+        if (!step.TryGetValue("name", out var nameValue) || nameValue is not string name)
+        {
+            throw new JaError("bad request", "step name is missing or not a string", 400, "bad_request");
+        }
+        if (name.Length == 0 || !config.V3.Queries.TryGetValue(name, out var queryDef))
+        {
+            throw new JaError("unknown query", $"query name {name}", 404, "unknown_query");
+        }
+        var kind = queryDef.Kind;
+        if (kind is not ("read" or "write"))
+        {
+            throw new JaError("server error", $"query {name} declares no valid kind", 500, "server_error");
+        }
+        if (kind != "write")
+        {
+            throw new JaError("bad request", $"query {name} is a read", 400, "bad_request");
+        }
+        if (string.IsNullOrEmpty(queryDef.Sql))
+        {
+            throw new JaError("server error", $"query {name} has no sql", 500, "server_error");
+        }
+        if (queryDef.Sql.Contains("{filters}", StringComparison.Ordinal))
+        {
+            // Writes take no client filters; the marker would reach the
+            // database as literal text. Refuse it as the configuration error it is.
+            throw new JaError("server error", $"write query {name} must not contain a {{filters}} marker", 500, "server_error");
+        }
+        if (connectionName is null)
+        {
+            connectionName = queryDef.Connection;
+            if (!config.V3.Connections.TryGetValue(connectionName, out connectionOptions))
+            {
+                throw new JaError("server error", $"query {name} names no configured connection", 500, "server_error");
+            }
+        }
+        else if (queryDef.Connection != connectionName)
+        {
+            throw new JaError("bad request", "all batch steps must use the same connection", 400, "bad_request");
+        }
+
+        var serverParams = await AuthorizeAsync(http, method, "write", name, cancellationToken);
+
+        Dictionary<string, object?> requestParams = [];
+        if (step.TryGetValue("params", out var paramsValue))
+        {
+            requestParams = paramsValue as Dictionary<string, object?>
+                ?? throw new JaError("bad request", "params is not an object", 400, "bad_request");
+        }
+
+        long? expectedAffected = null;
+        if (step.TryGetValue("expect", out var expectValue))
+        {
+            if (expectValue is not Dictionary<string, object?> expect
+                || !expect.TryGetValue("affected", out var affectedValue)
+                || expect.Count != 1)
+            {
+                throw new JaError("bad request", "expect must be an object with affected", 400, "bad_request");
+            }
+            expectedAffected = affectedValue switch
+            {
+                long count when count >= 0 => count,
+                int count when count >= 0 => count,
+                _ => throw new JaError("bad request", "expect.affected must be a non-negative integer", 400, "bad_request"),
+            };
+        }
+
+        var validated = ValidateParameters(name, queryDef, requestParams, serverParams, index);
+        return new PreparedBatchStep(queryDef.Sql, validated.Bindings, validated.ArrayValues, validated.InsertIdRefs, expectedAffected);
     }
 }

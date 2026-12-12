@@ -111,6 +111,21 @@ public final class V3Engine {
         if (body == null || !body.isObject()) {
             throw problem(400, "bad_request", "Bad request", "write body must be a JSON object");
         }
+        if (body.has("batch")) {
+            // Batch write (contract B.2.3): dispatched before the single-write
+            // shape below, which keeps its existing rules unchanged.
+            if (body.has("name") || body.has("params")) {
+                throw problem(400, "bad_request", "Bad request", "a batch body must not also carry name or params");
+            }
+            var fields = body.fieldNames();
+            while (fields.hasNext()) {
+                String key = fields.next();
+                if (!"batch".equals(key)) {
+                    throw problem(400, "bad_request", "Bad request", "unexpected body field " + key);
+                }
+            }
+            return batch(request, body.get("batch"));
+        }
         String name = textField(body.has("name") ? body.get("name") : null, "name");
         Map<String, Object> serverParams = authorize(request, "write", name, true);
         AdapterConfig.QueryConfig query = lookup(name);
@@ -263,6 +278,19 @@ public final class V3Engine {
     }
 
     private Map<String, Object> validateParams(JsonNode node, List<String> declared, List<String> arrayDeclared, List<String> serverDeclared, String label, Map<String, Object> serverValues) {
+        return validateParams(node, declared, arrayDeclared, serverDeclared, label, serverValues, null, -1).values;
+    }
+
+    /**
+     * Batch-step parameter validation (contract B.2.3): like validateParams, but a
+     * {@code { "$insertId": k }} object is the one object allowed as a value. The
+     * reference is recorded (parameter name -> earlier step index) instead of a
+     * bound value and substituted at execution time; a reference to a later step,
+     * or one for an array parameter, is 400 before anything runs. Pass
+     * {@code refs == null} (stepIndex -1) for a plain single write, where objects
+     * keep refusing as before.
+     */
+    private BatchParams validateParams(JsonNode node, List<String> declared, List<String> arrayDeclared, List<String> serverDeclared, String label, Map<String, Object> serverValues, Map<String, Integer> refs, int stepIndex) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             if (declared.isEmpty()) {
                 Map<String, Object> empty = new LinkedHashMap<>();
@@ -272,7 +300,7 @@ public final class V3Engine {
                     }
                     empty.put(name, serverValues.get(name));
                 }
-                return empty;
+                return new BatchParams(empty, new LinkedHashMap<>());
             }
             throw problem(400, "bad_request", "Bad request", "missing declared parameter: " + declared.get(0));
         }
@@ -295,6 +323,10 @@ public final class V3Engine {
                 // An array parameter takes a JSON array of scalars (bounded
                 // by the same filters.maxInValues as in/notin filters);
                 // buildSql expands it into one bound placeholder per element.
+                // A $insertId reference is valid only for scalar parameters.
+                if (refs != null && value.isObject()) {
+                    throw problem(400, "bad_request", "Bad request", "parameter " + key + " is an array parameter and cannot carry a $insertId reference");
+                }
                 if (!value.isArray()) {
                     throw problem(400, "bad_request", "Bad request", "parameter " + key + " must be an array");
                 }
@@ -312,13 +344,24 @@ public final class V3Engine {
                 values.put(key, elements);
                 continue;
             }
+            if (refs != null && value.isObject()) {
+                Integer refIndex = insertIdRefIndex(value);
+                if (refIndex == null) {
+                    throw problem(400, "bad_request", "Bad request", "parameter " + key + " is not a valid $insertId reference");
+                }
+                if (refIndex >= stepIndex) {
+                    throw problem(400, "bad_request", "Bad request", "parameter " + key + " references step " + refIndex + ", which is not earlier");
+                }
+                refs.put(key, refIndex);
+                continue;
+            }
             if (!value.isValueNode()) {
                 throw problem(400, "bad_request", "Bad request", "parameter " + key + " must be a scalar");
             }
             values.put(key, HttpSupport.toPlainValue(value));
         }
         for (String name : declared) {
-            if (!values.containsKey(name)) {
+            if (!values.containsKey(name) && (refs == null || !refs.containsKey(name))) {
                 throw problem(400, "bad_request", "Bad request", "missing declared parameter: " + name);
             }
         }
@@ -330,7 +373,19 @@ public final class V3Engine {
             }
             values.put(name, serverValues.get(name));
         }
-        return values;
+        return new BatchParams(values, refs == null ? Map.of() : refs);
+    }
+
+    /** The step index of a {@code { "$insertId": k }} object, or null when it is not exactly that shape. */
+    private static Integer insertIdRefIndex(JsonNode value) {
+        if (value == null || !value.isObject() || value.size() != 1) {
+            return null;
+        }
+        JsonNode ref = value.get("$insertId");
+        if (ref == null || !ref.isIntegralNumber() || ref.longValue() < 0 || ref.longValue() > Integer.MAX_VALUE) {
+            return null;
+        }
+        return ref.intValue();
     }
 
     private static boolean isServerScalar(Object value) {
@@ -736,9 +791,222 @@ public final class V3Engine {
         return JaException.v3(status, code, title, detail);
     }
 
+    private static JaException problem(int status, String code, String title, String detail, Integer step) {
+        return JaException.v3(status, code, title, detail, step);
+    }
+
     private record SqlBinds(String sql, List<Object> bindings) {
     }
 
     private record FilterBuild(String fragment, List<Object> values) {
+    }
+
+    /** One step's validated parameters plus any $insertId references to substitute at execution. */
+    private record BatchParams(Map<String, Object> values, Map<String, Integer> refs) {
+    }
+
+    /**
+     * One prepared batch step. values is the validated name->value map (array
+     * parameters hold their element lists; $insertId reference parameters are
+     * absent and named in refs). At execution the SQL and positional bindings
+     * are rebuilt from values with each reference substituted by the earlier
+     * step's reported insert id, so placeholder order can never drift.
+     */
+    private record PreparedStep(AdapterConfig.QueryConfig query, String name, Map<String, Object> values,
+                                Map<String, Integer> refs, Long expect) {
+    }
+
+    /**
+     * Batch write (contract B.2.3): 1 to 50 write steps in one database
+     * transaction, all or nothing. The auth hook runs for every step and every
+     * step's parameters are validated before the transaction starts; then the
+     * steps run in order on one connection. Any database error, a failed
+     * expect.affected, or a missing referenced insert id rolls the whole batch
+     * back; refusals carry the failing step index.
+     */
+    private Map<String, Object> batch(HttpServletRequest request, JsonNode batchNode) {
+        if (batchNode == null || !batchNode.isArray()) {
+            throw problem(400, "bad_request", "Bad request", "batch must be a JSON array");
+        }
+        if (batchNode.isEmpty() || batchNode.size() > 50) {
+            throw problem(400, "bad_request", "Bad request", "batch must hold 1 to 50 steps");
+        }
+
+        // Phase 1 (before any statement runs): resolve and validate every
+        // step, authorize it, and bind its parameters.
+        List<PreparedStep> prepared = new ArrayList<>();
+        AdapterConfig.HostConfig sharedHost = null;
+        String sharedConnection = null;
+        for (int index = 0; index < batchNode.size(); index++) {
+            try {
+                JsonNode step = batchNode.get(index);
+                if (step == null || !step.isObject()) {
+                    throw problem(400, "bad_request", "Bad request", "batch step must be a JSON object");
+                }
+                var stepFields = step.fieldNames();
+                while (stepFields.hasNext()) {
+                    String key = stepFields.next();
+                    if (!"name".equals(key) && !"params".equals(key) && !"expect".equals(key)) {
+                        throw problem(400, "bad_request", "Bad request", "unexpected step field " + key);
+                    }
+                }
+                String name = textField(step.has("name") ? step.get("name") : null, "name");
+                AdapterConfig.QueryConfig query = lookup(name);
+                if (!query.isV3Write()) {
+                    throw problem(400, "bad_request", "Bad request", "query " + name + " is not a write query");
+                }
+                if (query.sql != null && query.sql.contains("{filters}")) {
+                    // Writes take no client filters; the marker would reach the
+                    // database as literal text. Refuse it as the configuration error it is.
+                    throw problem(500, "server_error", "Server error", "write query " + name + " must not contain a {filters} marker");
+                }
+                AdapterConfig.HostConfig host = connectionFor(query);
+                String connectionName = query.connection == null || query.connection.isBlank() ? config.defaultHost : query.connection;
+                if (sharedHost == null) {
+                    sharedHost = host;
+                    sharedConnection = connectionName;
+                } else if (!sharedConnection.equals(connectionName)) {
+                    throw problem(400, "bad_request", "Bad request", "all batch steps must use the same connection");
+                }
+
+                Map<String, Object> serverParams = authorize(request, "write", name, true);
+                Map<String, Integer> refs = new LinkedHashMap<>();
+                BatchParams params = validateStepParams(step.get("params"), query, serverParams, refs, index);
+                // Validate the SQL/placeholder agreement now (before anything
+                // runs) by building once over the values with reference slots
+                // bound to a placeholder null; execution rebuilds with the
+                // real insert ids substituted.
+                Map<String, Object> buildValues = new LinkedHashMap<>(params.values);
+                for (String refName : refs.keySet()) {
+                    buildValues.put(refName, null);
+                }
+                buildStepSql(query, name, buildValues);
+                Long expect = expectOf(step);
+
+                prepared.add(new PreparedStep(query, name, params.values, refs, expect));
+            } catch (JaException e) {
+                throw e.getStep() != null ? e : problem(e.getStatus(), e.getProblemCode(), e.getProblemTitle(), e.getLogDetail(), index);
+            }
+        }
+
+        // Phase 2: one transaction on the shared connection. Every failure
+        // rolls back; the transaction never stays open.
+        try (Connection conn = openConnection(sharedHost)) {
+            boolean previousAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            List<Map<String, Object>> results = new ArrayList<>();
+            try {
+                for (int index = 0; index < prepared.size(); index++) {
+                    PreparedStep step = prepared.get(index);
+                    SqlBinds built = bindStepAtExecution(step, results, index);
+                    Map<String, Object> result;
+                    try {
+                        result = runWrite(conn, built.sql, built.bindings);
+                    } catch (SQLException e) {
+                        throw problem(500, "server_error", "Server error", "database error at step " + index + ": " + e.getMessage(), index);
+                    }
+                    if (step.expect() != null) {
+                        Object affected = result.get("affected");
+                        long actual = affected instanceof Number number ? number.longValue() : -1;
+                        if (actual != step.expect()) {
+                            throw problem(409, "batch_failed", "Batch failed",
+                                    "step " + index + " affected " + actual + " rows, expected " + step.expect(), index);
+                        }
+                    }
+                    results.add(result);
+                }
+                conn.commit();
+            } catch (JaException | SQLException e) {
+                try {
+                    conn.rollback();
+                } catch (SQLException rollbackFailure) {
+                    HttpSupport.log(config, "batch rollback failed", rollbackFailure.getMessage());
+                }
+                if (e instanceof JaException jae) {
+                    throw jae.getStep() != null ? jae
+                            : problem(jae.getStatus(), jae.getProblemCode(), jae.getProblemTitle(), jae.getLogDetail(), results.size());
+                }
+                throw problem(500, "server_error", "Server error", "database error: " + e.getMessage(), results.size());
+            } finally {
+                // Restore the borrowed connection's mode on every path, so a
+                // pooled connection never inherits manual-transaction mode.
+                try {
+                    conn.setAutoCommit(previousAutoCommit);
+                } catch (SQLException ignored) {
+                    // The close() below returns pooled connections regardless.
+                }
+            }
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("results", results);
+            return out;
+        } catch (JaException e) {
+            throw e;
+        } catch (SQLException e) {
+            throw problem(500, "server_error", "Server error", "database error: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Validates one step's params node (contract B.2.3): the config-record checks
+     * of parseParams, then the refs-aware validation. A missing params node means
+     * an empty object, exactly as a single write treats an absent params field.
+     */
+    private BatchParams validateStepParams(JsonNode paramsNode, AdapterConfig.QueryConfig query, Map<String, Object> serverValues, Map<String, Integer> refs, int stepIndex) {
+        for (String serverName : query.serverParams) {
+            if (query.params.contains(serverName)) {
+                throw problem(500, "server_error", "Server error", "server parameter " + serverName + " is also declared as a client parameter");
+            }
+        }
+        for (String arrayName : query.arrayParams) {
+            if (!query.params.contains(arrayName) || query.serverParams.contains(arrayName)) {
+                throw problem(500, "server_error", "Server error", "array parameter " + arrayName + " is not a declared client parameter");
+            }
+        }
+        if (paramsNode == null || paramsNode.isNull() || paramsNode.isMissingNode()) {
+            return validateParams(MAPPER.createObjectNode(), query.params, query.arrayParams, query.serverParams, "params", serverValues, refs, stepIndex);
+        }
+        return validateParams(paramsNode, query.params, query.arrayParams, query.serverParams, "params", serverValues, refs, stepIndex);
+    }
+
+    /** Builds one step's SQL and positional bindings, like a single write's buildSql. */
+    private SqlBinds buildStepSql(AdapterConfig.QueryConfig query, String name, Map<String, Object> params) {
+        SqlBinds built = buildSql(query, name, params, new FilterBuild("1 = 1", new ArrayList<>()));
+        return built;
+    }
+
+    /** The parsed expect.affected of a step, or null when the step declares none. */
+    private static Long expectOf(JsonNode step) {
+        if (!step.has("expect") || step.get("expect") == null || step.get("expect").isNull()) {
+            return null;
+        }
+        JsonNode expect = step.get("expect");
+        if (!expect.isObject() || expect.size() != 1 || !expect.has("affected")) {
+            throw problem(400, "bad_request", "Bad request", "expect must be an object with affected");
+        }
+        JsonNode affected = expect.get("affected");
+        if (!affected.isIntegralNumber() || affected.longValue() < 0) {
+            throw problem(400, "bad_request", "Bad request", "expect.affected must be a non-negative integer");
+        }
+        return affected.longValue();
+    }
+
+    /**
+     * Rebuilds one step's SQL and bindings at execution time with every
+     * $insertId reference substituted by the referenced step's reported insert
+     * id. Rebuilding (instead of patching positional bindings) keeps placeholder
+     * order exact when array parameters expand inline. A referenced step that
+     * reported no insert id rolls the batch back with 409 batch_failed.
+     */
+    private SqlBinds bindStepAtExecution(PreparedStep step, List<Map<String, Object>> results, int index) {
+        Map<String, Object> values = new LinkedHashMap<>(step.values());
+        for (Map.Entry<String, Integer> ref : step.refs().entrySet()) {
+            int refIndex = ref.getValue();
+            if (refIndex >= results.size() || !results.get(refIndex).containsKey("insertId")) {
+                throw problem(409, "batch_failed", "Batch failed",
+                        "parameter " + ref.getKey() + " references step " + refIndex + ", which reported no insert id", index);
+            }
+            values.put(ref.getKey(), results.get(refIndex).get("insertId"));
+        }
+        return buildStepSql(step.query(), step.name(), values);
     }
 }

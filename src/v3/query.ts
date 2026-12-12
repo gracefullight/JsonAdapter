@@ -113,3 +113,63 @@ export async function mutate(
     timeout: opts.timeout,
   });
 }
+
+/**
+ * An insert-id reference, valid only as a batch step parameter value: the
+ * adapter binds the referenced earlier step's insertId in its place.
+ */
+export interface InsertIdRef {
+  $insertId: number;
+}
+
+/**
+ * One batch step parameter value: a scalar, an array of scalars for an array
+ * parameter, or an {@link InsertIdRef} to an earlier step's insert id.
+ */
+export type BatchParamValue = QueryParamValue | InsertIdRef;
+
+/** Named parameter values of one batch step. */
+export type BatchParams = Record<string, BatchParamValue>;
+
+/** What a batch step must achieve, or the whole batch rolls back. */
+export interface BatchExpect {
+  /** the exact affected row count the step must report */
+  affected: number;
+}
+
+/** One write step of a {@link batch} call. */
+export interface BatchStep {
+  /** write query name from the server allowlist */
+  name: string;
+  /** named client parameter values bound to :name placeholders */
+  params?: BatchParams;
+  /** optional expectation; a mismatch rolls the whole batch back (409 batch_failed) */
+  expect?: BatchExpect;
+}
+
+/** Options for a batch call. */
+export type BatchOptions = MutateOptions;
+
+/**
+ * batch runs 1 to 50 write steps in ONE database transaction: either every
+ * step applies or none does (contract B.2.3). Every step must be a write query
+ * on the same connection; the auth hook runs for every step before anything
+ * executes. Resolves with one result per step, in order. A failure rejects
+ * with a JsonAdapterError whose `step` names the failing step when the failure
+ * is tied to one, and the transaction is rolled back.
+ */
+export async function batch(
+  steps: BatchStep[],
+  options?: BatchOptions,
+): Promise<MutateResult[]> {
+  const opts = options || {};
+  const body = await send<{ results: MutateResult[] }>({
+    method: 'POST',
+    url: queryEndpoint(),
+    body: JSON.stringify({ batch: steps }),
+    contentType: 'application/json; charset=utf-8',
+    signal: opts.signal,
+    timeout: opts.timeout,
+  });
+  return body.results;
+}

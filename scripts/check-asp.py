@@ -117,12 +117,12 @@ v3_text = read_text(v3_path)
 check(v3_path, "array_params", "array parameter declaration read from the query definition")
 check(v3_path, "__array_", "array elements dictionary keyed by __array_<name>")
 check(v3_path, "JaV3ArrayPlaceholders", "per-occurrence placeholder expansion helper")
-for fn in ("JaV3BindParams", "JaV3BuildCommand"):
+for fn in ("JaV3BindParams2", "JaV3BuildCommand"):
     match = re.search(r"(?:Function|Sub) " + fn + r".*?End (?:Function|Sub)", v3_text, re.S)
     if not match:
         BAD.append(v3_path + ": " + fn + " not found")
-    elif fn == "JaV3BindParams" and "JaCollectScalarArray" not in match.group(0):
-        BAD.append(v3_path + ": JaV3BindParams must collect array elements with JaCollectScalarArray (scalar check)")
+    elif fn == "JaV3BindParams2" and "JaCollectScalarArray" not in match.group(0):
+        BAD.append(v3_path + ": JaV3BindParams2 must collect array elements with JaCollectScalarArray (scalar check)")
     elif fn == "JaV3BuildCommand" and "JaV3ArrayPlaceholders(paramBindings" not in match.group(0):
         BAD.append(v3_path + ": JaV3BuildCommand must expand :name through JaV3ArrayPlaceholders (one ? per element)")
 
@@ -130,6 +130,57 @@ for fn in ("JaV3BindParams", "JaV3BuildCommand"):
 config_path = os.path.join(ROOT, "config.example.asp")
 check(config_path, "Function JaV3ArrayParams", "JaV3ArrayParams config helper")
 check(config_path, "getUsersByIdsV3", "example array-parameter query")
+
+# Batch writes (contract B.2.3): every BeginTrans must have a matching
+# CommitTrans and RollbackTrans in the SAME function, and the batch engine
+# must refuse pre-execution (auth/validation), roll back on a step failure,
+# and never leave the transaction open. VBScript has no short-circuit, so the
+# batch code must also keep the JaIsDict/member-call trap out of And/Or lines
+# (checked above for the whole tree).
+for base, _, names in os.walk(ROOT):
+    for name in sorted(names):
+        if not name.endswith(".asp"):
+            continue
+        path = os.path.join(base, name)
+        text = read_text(path)
+        for match in re.finditer(r"(?:Function|Sub)\s+(\w+).*?End (?:Function|Sub)", text, re.S):
+            body = match.group(0)
+            if "BeginTrans" in body:
+                if "CommitTrans" not in body:
+                    BAD.append(path + ": " + match.group(1) + " calls BeginTrans without CommitTrans in the same function")
+                if "RollbackTrans" not in body:
+                    BAD.append(path + ": " + match.group(1) + " calls BeginTrans without RollbackTrans in the same function")
+
+batch_match = re.search(r"Function JaV3RunBatch.*?End Function", v3_text, re.S)
+if not batch_match:
+    BAD.append(v3_path + ": JaV3RunBatch not found")
+else:
+    batch_body = batch_match.group(0)
+    for needle, why in (
+        ("BeginTrans", "the batch transaction must begin with BeginTrans"),
+        ("CommitTrans", "the batch transaction must commit with CommitTrans"),
+        ("RollbackTrans", "the batch transaction must roll back with RollbackTrans"),
+        ("JaAuthCheckV3", "the auth hook must run for every batch step in phase 1"),
+        ("JaV3BindParamsBatch", "every batch step's parameters must validate before the transaction starts"),
+        ("JaV3ExecuteBatchStep", "steps must execute through the batch step executor"),
+    ):
+        if needle not in batch_body:
+            BAD.append(v3_path + ": " + why + ": " + needle)
+    if "JaProblemBodyWithStep" not in batch_body:
+        BAD.append(v3_path + ": batch refusals must carry the failing step index (JaProblemBodyWithStep)")
+
+step_match = re.search(r"Function JaV3ExecuteBatchStep.*?End Function", v3_text, re.S)
+if not step_match:
+    BAD.append(v3_path + ": JaV3ExecuteBatchStep not found")
+else:
+    step_body = step_match.group(0)
+    for needle, why in (
+        ("batch_failed", "failed expectations and missing insert ids must answer 409 batch_failed"),
+        ("JaV3ExecuteWrite", "batch steps must reuse the single-write executor (SCOPE_IDENTITY handling)"),
+        ("expectAffected", "expect.affected must be checked inside the transaction"),
+    ):
+        if needle not in step_body:
+            BAD.append(v3_path + ": " + why + ": " + needle)
 
 if BAD:
     print("\n".join(BAD))

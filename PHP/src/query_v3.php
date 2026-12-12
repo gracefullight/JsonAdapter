@@ -53,7 +53,7 @@ function ja_handle_query_v3(array $config, string $method, array $query, ?string
         ja_log($config, 'v3 refused: ' . $e->errorCode, $e->getMessage());
         return [
             $e->status,
-            ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage()),
+            ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage(), $e->step),
             'application/problem+json; charset=utf-8',
         ];
     } catch (Throwable $e) {
@@ -136,7 +136,8 @@ function ja_v3_read(array $config, array $query): array
 }
 
 /**
- * POST write: JSON body {name, params}. No client filters.
+ * POST write: JSON body {name, params}, or {batch: [step, ...]} for a batch
+ * (contract B.2.3). No client filters.
  */
 function ja_v3_write(array $config, ?string $rawBody, ?string $contentType): array
 {
@@ -147,6 +148,14 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType): arr
     if (!is_array($body) || (array_is_list($body) && $body !== [])) {
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'request body is not a JSON object');
     }
+
+    if (array_key_exists('batch', $body)) {
+        if (array_key_exists('name', $body) || array_key_exists('params', $body)) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'a batch body must not also carry name or params');
+        }
+        return ja_v3_batch_write($config, $body['batch']);
+    }
+
     $name = $body['name'] ?? null;
     if (!is_string($name) || $name === '') {
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'name is required');
@@ -174,12 +183,214 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType): arr
     $statement = $pdo->prepare($sql);
     ja_v3_execute($statement, $bindings);
 
+    return [200, ja_v3_write_result($pdo, $statement)];
+}
+
+/**
+ * The write result of one executed statement: the affected count plus the
+ * insert id when the driver reports one. Shared by single writes and batches.
+ *
+ * @return array{affected: int, insertId?: int|string}
+ */
+function ja_v3_write_result(PDO $pdo, PDOStatement $statement): array
+{
     $data = ['affected' => $statement->rowCount()];
     $insertId = $pdo->lastInsertId();
     if ($insertId !== '' && $insertId !== '0') {
         $data['insertId'] = ctype_digit($insertId) && strlen($insertId) <= 18 ? (int) $insertId : $insertId;
     }
-    return [200, $data];
+    return $data;
+}
+
+/**
+ * POST batch write (contract B.2.3): 1 to 50 write steps in one database
+ * transaction, all or nothing. The auth hook runs for every step and every
+ * step's parameters are validated before the transaction starts; then the
+ * steps run in order on one connection. Any database error, a failed
+ * `expect.affected`, or a missing referenced insert id rolls the whole batch
+ * back and is refused with the failing step index.
+ *
+ * @param mixed $batch the decoded `batch` value (must be a list of steps)
+ * @return array{0: int, 1: array{results: list<array{affected: int, insertId?: int|string}>}}
+ */
+function ja_v3_batch_write(array $config, mixed $batch): array
+{
+    if (!is_array($batch) || !array_is_list($batch)) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'batch must be a JSON array');
+    }
+    if (count($batch) < 1 || count($batch) > 50) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'batch must hold 1 to 50 steps');
+    }
+
+    // Phase 1 (before any statement runs): resolve and validate every step,
+    // authorize it, and bind its parameters. A $insertId reference is recorded
+    // in place of the bound value and substituted at execution time, once the
+    // referenced step has reported its insert id. Refusals carry the step index.
+    $prepared = [];
+    $connection = null;
+    $host = null;
+    foreach ($batch as $index => $step) {
+        try {
+            if (!is_array($step) || (array_is_list($step) && $step !== [])) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', 'batch step must be a JSON object');
+            }
+            $name = $step['name'] ?? null;
+            if (!is_string($name) || $name === '') {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', 'name is required');
+            }
+            [$stepConnection, $stepHost, $queryDef] = ja_v3_query_definition($config, $name);
+            if ($queryDef['kind'] !== 'write') {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', "query $name is a read");
+            }
+            if (str_contains((string) $queryDef['sql'], '{filters}')) {
+                throw new JaV3Problem('Server error', 500, 'server_error', "write query $name must not contain a {filters} marker");
+            }
+            if ($connection === null) {
+                $connection = $stepConnection;
+                $host = $stepHost;
+            } elseif ($stepConnection !== $connection) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', 'all batch steps must use the same connection');
+            }
+
+            $serverParams = ja_v3_authorize($config, 'write', $name);
+
+            $params = $step['params'] ?? [];
+            if (!is_array($params) || (array_is_list($params) && $params !== [])) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', 'params must be a JSON object');
+            }
+
+            $expect = null;
+            if (array_key_exists('expect', $step)) {
+                $expectValue = $step['expect'];
+                if (!is_array($expectValue) || (array_is_list($expectValue) && $expectValue !== []) || !array_key_exists('affected', $expectValue)) {
+                    throw new JaV3Problem('Bad request', 400, 'bad_request', 'expect must be an object with affected');
+                }
+                foreach ($expectValue as $expectKey => $_) {
+                    if ($expectKey !== 'affected') {
+                        throw new JaV3Problem('Bad request', 400, 'bad_request', "unknown expect field: $expectKey");
+                    }
+                }
+                $expect = $expectValue['affected'];
+                if (!is_int($expect) || $expect < 0) {
+                    throw new JaV3Problem('Bad request', 400, 'bad_request', 'expect.affected must be a non-negative integer');
+                }
+            }
+
+            // Extract $insertId references from the scalar params first: the
+            // reference object is the only object allowed as a value, and it
+            // may only name an earlier step. The placeholder value bound now is
+            // replaced with the referenced insert id at execution time.
+            $references = [];
+            $refParams = $params;
+            foreach ($params as $paramName => $value) {
+                if (is_array($value) && !array_is_list($value)) {
+                    $refIndex = ja_v3_insert_ref_index($value);
+                    if ($refIndex === null) {
+                        throw new JaV3Problem('Bad request', 400, 'bad_request', "parameter $paramName is not a valid \$insertId reference");
+                    }
+                    if ($refIndex >= $index) {
+                        throw new JaV3Problem('Bad request', 400, 'bad_request', "parameter $paramName references step $refIndex, which is not earlier");
+                    }
+                    $references[$paramName] = $refIndex;
+                    $refParams[$paramName] = 0;
+                }
+            }
+
+            [$sql, $bindings] = ja_v3_bind_params($config, $queryDef, $refParams, $serverParams);
+
+            // A reference for an array parameter cannot be expanded ahead of
+            // execution; refuse it before anything runs.
+            $arrayDeclared = is_array($queryDef['array_params'] ?? null) ? $queryDef['array_params'] : [];
+            foreach ($references as $paramName => $refIndex) {
+                if (in_array($paramName, $arrayDeclared, true)) {
+                    throw new JaV3Problem('Bad request', 400, 'bad_request', "parameter $paramName is an array parameter and cannot carry a \$insertId reference");
+                }
+            }
+
+            $prepared[] = [
+                'sql' => $sql,
+                'bindings' => $bindings,
+                'references' => $references,
+                'expect' => $expect,
+            ];
+        } catch (JaV3Problem $e) {
+            throw new JaV3Problem($e->title, $e->status, $e->errorCode, $e->getMessage(), $index);
+        }
+    }
+
+    // Phase 2: one transaction on the shared connection. Every failure rolls
+    // back; the transaction never stays open.
+    $pdo = ja_open_database($host);
+    $results = [];
+    $inTransaction = false;
+    try {
+        try {
+            $pdo->beginTransaction();
+            $inTransaction = true;
+        } catch (PDOException $e) {
+            throw new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $e->getMessage());
+        }
+        foreach ($prepared as $index => $step) {
+            try {
+                $bindings = $step['bindings'];
+                foreach ($step['references'] as $paramName => $refIndex) {
+                    $referenced = $results[$refIndex] ?? null;
+                    if ($referenced === null || !array_key_exists('insertId', $referenced)) {
+                        throw new JaV3Problem('Batch failed', 409, 'batch_failed', "parameter $paramName references step $refIndex, which reported no insert id", $index);
+                    }
+                    $bindings[$paramName] = $results[$refIndex]['insertId'];
+                }
+                $statement = $pdo->prepare($step['sql']);
+                ja_v3_execute($statement, $bindings);
+                $result = ja_v3_write_result($pdo, $statement);
+            } catch (JaV3Problem $e) {
+                throw new JaV3Problem($e->title, $e->status, $e->errorCode, $e->getMessage(), $e->step ?? $index);
+            }
+            if ($step['expect'] !== null && $result['affected'] !== $step['expect']) {
+                throw new JaV3Problem('Batch failed', 409, 'batch_failed', "step $index affected {$result['affected']} rows, expected {$step['expect']}", $index);
+            }
+            $results[] = $result;
+        }
+        try {
+            $pdo->commit();
+            $inTransaction = false;
+        } catch (PDOException $e) {
+            throw new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $e->getMessage());
+        }
+    } catch (Throwable $e) {
+        if ($inTransaction && $pdo->inTransaction()) {
+            try {
+                $pdo->rollBack();
+            } catch (Throwable) {
+                // Nothing sensible remains: the connection is discarded.
+            }
+        }
+        if ($e instanceof JaV3Problem) {
+            // A database failure mid-batch keeps the step index like every
+            // other batch failure; a begin/commit failure has no step.
+            if ($e->errorCode === 'server_error' && $e->step === null && $results !== []) {
+                $e = new JaV3Problem($e->title, $e->status, $e->errorCode, $e->getMessage(), count($results));
+            }
+            throw $e;
+        }
+        throw new JaV3Problem('Server error', 500, 'server_error', get_class($e) . ': ' . $e->getMessage(), count($results) < count($prepared) ? count($results) : null);
+    }
+
+    return [200, ['results' => $results]];
+}
+
+/**
+ * The step index of a `{ "$insertId": k }` parameter value, or null when the
+ * object is not exactly that shape (the one object a batch step parameter may
+ * carry; contract B.2.3).
+ */
+function ja_v3_insert_ref_index(array $value): ?int
+{
+    if (count($value) !== 1 || !array_key_exists('$insertId', $value)) {
+        return null;
+    }
+    $k = $value['$insertId'];
+    return is_int($k) && $k >= 0 ? $k : null;
 }
 
 /**

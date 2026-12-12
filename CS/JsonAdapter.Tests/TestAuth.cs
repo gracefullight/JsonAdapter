@@ -24,6 +24,20 @@ public sealed class DenyAllAuth : IJsonAdapterAuth
 }
 
 /// <summary>
+/// v3 hook that denies one named query and allows everything else, so a batch
+/// step denial can be exercised against an otherwise-allowed batch. The v2
+/// boolean form denies the same name.
+/// </summary>
+public sealed class DenyNamedAuth(string deniedName) : IJsonAdapterAuth
+{
+    public Task<bool> AuthorizeAsync(JsonAdapterAuthContext context, CancellationToken cancellationToken = default)
+        => Task.FromResult(context.Name != deniedName);
+
+    public Task<JsonAdapterAuthResult> AuthorizeV3Async(JsonAdapterAuthContext context, CancellationToken cancellationToken = default)
+        => Task.FromResult(context.Name == deniedName ? JsonAdapterAuthResult.Deny : JsonAdapterAuthResult.Allow);
+}
+
+/// <summary>
 /// v3 hook returning a configured three-value result and recording the last
 /// v3 context. AuthorizeAsync is never called by v3 paths; it exists so the
 /// default mapping can be tested on other hooks.

@@ -21,6 +21,7 @@ public static class JaProblem
         ["forbidden"] = "Forbidden",
         ["unknown_query"] = "Unknown query",
         ["wrong_method"] = "Wrong method",
+        ["batch_failed"] = "Batch failed",
         ["too_large"] = "Upload too large",
         ["unsupported_type"] = "Unsupported upload type",
         ["server_error"] = "Server error",
@@ -29,7 +30,7 @@ public static class JaProblem
     public static string TitleFor(string code) =>
         Titles.TryGetValue(code, out var title) ? title : "Error";
 
-    public static Dictionary<string, object?> Body(int status, string code, string detail = "", bool debug = false)
+    public static Dictionary<string, object?> Body(int status, string code, string detail = "", bool debug = false, int? step = null)
     {
         var body = new Dictionary<string, object?>
         {
@@ -38,6 +39,11 @@ public static class JaProblem
             ["status"] = status,
             ["code"] = code,
         };
+        // Batch failures (contract B.2.3) name the failing step; other problems omit it.
+        if (step is not null)
+        {
+            body["step"] = step.Value;
+        }
         if (debug && detail.Length > 0)
         {
             body["detail"] = detail;

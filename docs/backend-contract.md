@@ -531,6 +531,81 @@ When the database reports an inserted identity, the adapter includes it:
 `insertId` is a number when the driver reports a numeric identity; adapters MAY
 return a string when the underlying driver reports a non-numeric identity.
 
+#### B.2.3 Batch write
+
+A batch runs a list of named writes in **one database transaction**: either
+every step applies or none does. It is not a unit-of-work layer — there is no
+entity tracking; the client sends plain write steps, in order.
+
+- Method: `POST` (same endpoint and JSON content type as a single write)
+- Request body: `{ "batch": [ step, ... ] }`, where each step is
+  `{ "name": "...", "params": { ... }, "expect": { "affected": n } }`
+  (`params` and `expect` are optional; a step with no `expect` accepts any
+  affected count). A body that carries `batch` MUST NOT also carry `name` or
+  `params` at the top level — that is `400 bad_request`.
+- The batch holds **1 to 50 steps**. The bound is fixed by this contract; there
+  is no setting for it. Zero steps or more than 50 is `400 bad_request`.
+
+Example (an order and its lines in one transaction):
+
+```json
+{
+  "batch": [
+    { "name": "insertOrder", "params": { "customer": "Ada", "total": 42 } },
+    { "name": "insertLine", "params": { "orderId": { "$insertId": 0 }, "sku": "A1", "qty": 2 }, "expect": { "affected": 1 } }
+  ]
+}
+```
+
+Rules:
+
+- Every step MUST name a configured `kind: write` query, and all steps MUST use
+  the same connection. A read query in a batch, or steps on different
+  connections, is `400 bad_request` and nothing runs.
+- Authorization: the auth hook runs for **every** step (operation `write`, that
+  step's name) before anything executes. One refusal refuses the whole batch
+  with that step's `401`/`403`, and nothing runs. A step that declares server
+  parameters binds them from that step's hook allow exactly as a single write
+  does (B.4/B.8); array parameters (B.4) likewise work per step.
+- Parameter validation for **all** steps happens before the transaction starts
+  wherever possible: declared/missing/unknown/server-parameter checks, array
+  shape checks, and `$insertId` reference checks (below). A step that fails
+  validation refuses the whole batch with that step's error (`400`, `403`,
+  `500` as in B.4/B.7) and the failing step index (see Errors), before any
+  statement runs.
+- Execution then runs the steps in order inside one transaction. Any database
+  error, a failed `expect`, or a missing referenced insert id rolls the whole
+  transaction back — a failure in the middle leaves nothing saved. The adapter
+  MUST commit or roll back on every path, including errors thrown while reading
+  results; a transaction is never left open.
+- `expect.affected` (optional, a non-negative integer; anything else is
+  `400 bad_request`): when present, the step's actual affected count MUST equal
+  it, or the transaction rolls back and the batch is refused with
+  `409 batch_failed` (title `Batch failed`).
+- Insert id references: a step parameter value may be `{ "$insertId": k }`
+  where `k` is the zero-based index of an **earlier** step. At execution the
+  adapter binds that step's reported `insertId` in place of the object. A
+  reference to a later step, to the step itself, or beyond the batch is
+  `400 bad_request` before anything runs. If the referenced step reported no
+  insert id, the transaction rolls back with the same `409 batch_failed` shape
+  as a failed expectation. `{ "$insertId": k }` is the **only** object allowed
+  as a parameter value, and only in a batch; every other object value is
+  refused exactly as in B.4 (`400 bad_request`). A reference is valid only for a
+  scalar parameter: sending one for an array parameter is `400 bad_request`
+  (before anything runs, in every adapter).
+- Every batch failure — validation, authorization, database error, failed
+  expectation, missing insert id — carries the zero-based failing step index in
+  the problem body's `step` field (B.7). Failures that are not tied to one step
+  (a malformed body, a step count outside 1…50, mixed connections, `name`/`params`
+  beside `batch`) carry no `step`.
+- Success: HTTP `200` `{ "results": [ { "affected": 1, "insertId": 42 }, ... ] }`,
+  one entry per step in order, with the same fields as a single write (B.2.2).
+
+Statements that commit implicitly (for example MySQL DDL such as `CREATE TABLE`)
+cannot be rolled back: a batch containing one can commit its earlier steps even
+when a later step fails. Sites MUST NOT put implicitly-committing statements in
+a batch when atomicity matters.
+
 ### B.3. Query configuration
 
 Each v3 query is defined in server-side configuration. The client supplies only
@@ -782,6 +857,7 @@ v3 errors use RFC 9457 Problem Details.
 | `title` | short stable human-readable summary |
 | `status` | HTTP status code |
 | `code` | stable machine-readable JsonAdapter error code |
+| `step` | batch failures only (B.2.3): the zero-based index of the failing step; present on every batch failure tied to one step, omitted otherwise |
 | `detail` | optional diagnostic detail; present only when the adapter's debug setting is on |
 
 The adapter MUST NOT leak SQL, stack traces, configuration, internal paths, or
@@ -797,6 +873,7 @@ Error mapping:
 | 403 | `forbidden` | auth hook refused the request (including a hook that throws), no hook is configured for a write/upload, or a declared server parameter has no hook-supplied value (B.4) |
 | 404 | `unknown_query` | query name is not in the server allowlist |
 | 405 | `wrong_method` | read query called with POST, or write query called with GET; also unsupported HTTP methods for the endpoint |
+| 409 | `batch_failed` | a batch step's `expect.affected` differed from the actual affected count, or a step referenced the insert id of a step that reported none; the whole transaction was rolled back (B.2.3) |
 | 413 | `too_large` | upload exceeds configured size limit |
 | 415 | `unsupported_type` | non-JSON `Content-Type` for a v3 write body, or upload content type/extension not allowed / content sniffing rejects the file |
 | 500 | `server_error` | unexpected/internal failure |
@@ -899,6 +976,21 @@ Cache-Control: no-store
   "title": "Server error",
   "status": 500,
   "code": "server_error"
+}
+```
+
+Example (batch failure, debug disabled; `step` is the zero-based failing step):
+
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/problem+json; charset=utf-8
+
+{
+  "type": "about:blank",
+  "title": "Batch failed",
+  "status": 409,
+  "code": "batch_failed",
+  "step": 1
 }
 ```
 
@@ -1123,3 +1215,4 @@ Cache-Control: no-store
 8. Enforce auth hook result mapping (`allow`/`deny`/`unauthenticated`; PHP `true`/`false`/`null`; .NET/Java/ASP equivalent) and return RFC 9457 errors; no hook configured means writes/uploads `403` (logged) and reads run.
 9. Apply v2-equivalent upload safety rules and return the v3 upload success/error shapes.
 10. Emit `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response.
+11. Batch writes (B.2.3): accept `{ "batch": [...] }` with 1–50 steps and no top-level `name`/`params`; every step must be a `kind: write` query on one shared connection; run the auth hook per step and validate every step's parameters (server/array parameters and `$insertId` references included) before the transaction starts; then run all steps in order in one transaction, bind each `$insertId` reference to the earlier step's insert id, roll back on any database error, failed `expect.affected`, or missing referenced insert id, and commit or roll back on every path — never leaving a transaction open. Failed expectations answer `409 batch_failed`; every batch failure tied to one step carries its zero-based `step` index.

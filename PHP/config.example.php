@@ -131,8 +131,10 @@ return [
     // allowed parameter names and allowed filter columns. SQL uses named
     // placeholders (:name); every value is bound, never concatenated.
     // Reads are GET (params/filter/page/size in the query string); writes
-    // are POST with a JSON body {name, params}. See ../docs/backend-contract.md
-    // Part B.
+    // are POST with a JSON body {name, params}. A {batch: [...]} body runs
+    // 1 to 50 write steps — each a query below with kind write, all on one
+    // connection — in ONE transaction (all or nothing; contract B.2.3).
+    // See ../docs/backend-contract.md Part B.
     'v3' => [
         'queries' => [
             // read with named params and filters. contains the {filters}

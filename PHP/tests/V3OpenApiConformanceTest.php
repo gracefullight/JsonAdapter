@@ -74,6 +74,31 @@ final class V3OpenApiConformanceTest extends TestCase
         $this->assertConformsToSchema('V3WriteSuccess', $body);
     }
 
+    public function testBatchResponseConformsToTheSpec(): void
+    {
+        [$status, $body] = $this->write('{"batch":['
+            . '{"name":"insertUser","params":{"name":"dave","age":50}},'
+            . '{"name":"insertUser","params":{"name":"eve","age":51}}'
+            . ']}');
+
+        self::assertSame(200, $status);
+        $this->assertConformsToOperation('post', 200, 'application/json', $body);
+        $this->assertConformsToSchema('V3BatchSuccess', $body);
+    }
+
+    public function testBatchFailedErrorConformsToTheSpec(): void
+    {
+        [$status, $body] = $this->write('{"batch":['
+            . '{"name":"insertUser","params":{"name":"dave","age":50}},'
+            . '{"name":"insertUser","params":{"name":"eve","age":51},"expect":{"affected":9}}'
+            . ']}');
+
+        self::assertSame(409, $status);
+        $this->assertConformsToResponse('409', $body, 'post');
+        $this->assertConformsToSchema('V3ProblemDetails', $body);
+        self::assertSame(1, $body['step']);
+    }
+
     public function testUnknownQueryErrorConformsToTheSpec(): void
     {
         [$status, $body] = $this->read(['name' => 'missing']);

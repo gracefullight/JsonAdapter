@@ -19,6 +19,11 @@ export class JsonAdapterError extends Error {
   readonly title: string;
   /** optional diagnostic detail */
   readonly detail?: string;
+  /**
+   * Batch failures only: the zero-based index of the failing step, from the
+   * problem body's `step` field. Undefined for every other failure.
+   */
+  readonly step?: number;
   /** the response for HTTP errors; undefined for transport failures */
   readonly response?: Response;
 
@@ -29,6 +34,7 @@ export class JsonAdapterError extends Error {
       code?: string;
       title?: string;
       detail?: string;
+      step?: number;
       response?: Response;
     },
   ) {
@@ -38,6 +44,7 @@ export class JsonAdapterError extends Error {
     this.code = init.code ?? 'network_error';
     this.title = init.title ?? message;
     this.detail = init.detail;
+    this.step = init.step;
     this.response = init.response;
   }
 }
@@ -48,6 +55,8 @@ export interface ProblemDetails {
   status?: number;
   code?: string;
   detail?: string;
+  /** Batch failures only: the zero-based failing step index. */
+  step?: number;
 }
 
 /**
@@ -66,6 +75,7 @@ export function problemError(
     code,
     title,
     detail: problem?.detail,
+    step: problem?.step,
     response,
   });
 }

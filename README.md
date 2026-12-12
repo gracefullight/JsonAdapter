@@ -128,6 +128,18 @@ const { data, page } = await db.query(
 // write
 const { affected, insertId } = await db.mutate('updateUser', { id: 7, name: 'Grace' });
 
+// batch: several writes in ONE database transaction — all or nothing
+const [order, line] = await db.batch([
+  { name: 'insertOrder', params: { customer: 'Ada', total: 42 } },
+  {
+    name: 'insertLine',
+    // $insertId binds the earlier step's insert id; expect rolls the whole
+    // batch back when the affected count differs
+    params: { orderId: { $insertId: 0 }, sku: 'A1', qty: 2 },
+    expect: { affected: 1 },
+  },
+]);
+
 // upload a File, Blob or <input type="file"> element
 const stored = await db.upload(fileInput, {
   folder: 'images',
@@ -150,6 +162,7 @@ try {
 | `db.configure(options)` | merge settings and return them: `endpoint`, `uploadEndpoint`, `headers` (object or per-request function), `credentials`, `timeout`, `logLevel`, `fetch` |
 | `db.query<T>(name, params?, options?)` | read; `options`: `filter`, `page`, `size`, `signal`, `timeout` |
 | `db.mutate(name, params?, options?)` | write; `options`: `signal`, `timeout` |
+| `db.batch(steps, options?)` | 1–50 write steps in one transaction; resolves with one result per step. Step: `{ name, params?, expect? }`; a param value may be `{ $insertId: k }` |
 | `db.upload(file, { folder, type?, signal?, onProgress? })` | multipart upload |
 | `db.where(column, op, value)` | build one filter object |
 | `db.JsonAdapterError` | the rejection type of every v3 call |
@@ -157,7 +170,7 @@ try {
 Without a `configure` call the endpoint comes from the directory the script was
 served from, so the IIFE build keeps working as before. In ESM/CJS bundles there
 is no script directory to detect: configure an endpoint first, or `query`,
-`mutate` and `upload` reject with a `JsonAdapterError` explaining it.
+`mutate`, `batch` and `upload` reject with a `JsonAdapterError` explaining it.
 
 `JsonAdapterError` has `status`, `code`, `title`, `detail` and `response`. A
 non-2xx response fills them from the RFC 9457 problem details body; transport
@@ -196,6 +209,17 @@ pass a JSON array of scalars for it and the adapter expands the single
 `WHERE id IN (:ids)`. An empty array, more elements than the adapter's
 `filters.max_in_values` bound, or a non-scalar element is refused with
 `400 bad_request`.
+
+`db.batch(steps)` runs 1 to 50 write steps in one database transaction: every
+step must be a write query on the same connection, the auth hook runs for every
+step before anything executes, and a failure in the middle rolls everything
+back — the rejection's `step` field names the failing step. A step may declare
+`expect: { affected: n }` (a mismatch rolls the batch back with
+`409 batch_failed`), and a parameter value may be `{ $insertId: k }` to bind an
+earlier step's insert id (the only object allowed as a parameter value, and only
+inside a batch). Statements that commit implicitly (for example MySQL DDL)
+cannot be rolled back and must not be batched when atomicity matters. See
+contract B.2.3 in [docs/backend-contract.md](docs/backend-contract.md).
 
 ## Quick start
 

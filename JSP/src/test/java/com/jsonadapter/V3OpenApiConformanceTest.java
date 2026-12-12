@@ -130,6 +130,28 @@ public class V3OpenApiConformanceTest {
     }
 
     @Test
+    void batchSuccessConforms() throws Exception {
+        JsonNode body = query("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":99}},"
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"frank\",\"age\":98}}"
+                        + "]}");
+        assertConformsToResponse("/json_adapter", "post", "200", body);
+        assertConformsToSchema("V3BatchSuccess", body);
+    }
+
+    @Test
+    void batchFailedProblemConforms() throws Exception {
+        JsonNode body = query("POST", null,
+                "{\"batch\":[{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":99},\"expect\":{\"affected\":9}}]}");
+        assertEquals(409, body.get("status").asInt());
+        assertEquals("batch_failed", body.get("code").asText());
+        assertEquals(0, body.get("step").asInt());
+        assertConformsToResponse("/json_adapter", "post", "409", body);
+        assertConformsToSchema("V3ProblemDetails", body);
+    }
+
+    @Test
     void unknownQueryProblemConforms() throws Exception {
         JsonNode body = query("GET", "name=nope&params=" + enc("{}"), null);
         assertEquals(404, body.get("status").asInt());

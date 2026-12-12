@@ -56,12 +56,21 @@ Function JaErrorBody(config, message, detail)
 End Function
 
 Function JaProblemBody(config, statusCode, code, title, detail)
+    Set JaProblemBody = JaProblemBodyWithStep(config, statusCode, code, title, detail, Empty)
+End Function
+
+' Batch failures (contract B.2.3) name the failing step in "step"; every other
+' problem omits it. stepValue is the zero-based index, or Empty for none.
+Function JaProblemBodyWithStep(config, statusCode, code, title, detail, stepValue)
     Dim body
     Set body = Server.CreateObject("Scripting.Dictionary")
     body.Add "type", "about:blank"
     body.Add "title", CStr(title)
     body.Add "status", CInt(statusCode)
     body.Add "code", CStr(code)
+    If Not IsEmpty(stepValue) Then
+        body.Add "step", CInt(stepValue)
+    End If
     If Not config Is Nothing Then
         If config.Exists("debug") Then
             If config("debug") = True And CStr(detail) <> "" Then
@@ -69,7 +78,7 @@ Function JaProblemBody(config, statusCode, code, title, detail)
             End If
         End If
     End If
-    Set JaProblemBody = body
+    Set JaProblemBodyWithStep = body
 End Function
 
 Function JaRequestVersion()

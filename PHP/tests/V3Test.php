@@ -15,6 +15,8 @@ final class V3Test extends TestCase
 {
     private string $dbFile;
 
+    private string $otherDbFile;
+
     private string $uploadDir;
 
     /** @var list<string> */
@@ -23,6 +25,7 @@ final class V3Test extends TestCase
     protected function setUp(): void
     {
         $this->dbFile = (string) tempnam(sys_get_temp_dir(), 'ja_v3_db_');
+        $this->otherDbFile = (string) tempnam(sys_get_temp_dir(), 'ja_v3_other_db_');
         $pdo = new PDO('sqlite:' . $this->dbFile);
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $pdo->exec('CREATE TABLE users (
@@ -47,6 +50,9 @@ final class V3Test extends TestCase
         if (is_file($this->dbFile)) {
             @unlink($this->dbFile);
         }
+        if (is_file($this->otherDbFile)) {
+            @unlink($this->otherDbFile);
+        }
         foreach ($this->tempFiles as $file) {
             if (is_file($file)) {
                 @unlink($file);
@@ -68,6 +74,11 @@ final class V3Test extends TestCase
             'hosts' => [
                 'main' => [
                     'dsn' => 'sqlite:' . $this->dbFile,
+                ],
+                // A second connection onto its own (empty) database file, so the
+                // mixed-connection refusal test can prove neither side ran.
+                'other' => [
+                    'dsn' => 'sqlite:' . $this->otherDbFile,
                 ],
             ],
             'v3' => [
@@ -138,6 +149,12 @@ final class V3Test extends TestCase
                         'sql' => 'UPDATE users SET name = :name WHERE id = :userId',
                         'params' => ['name'],
                         'server_params' => ['userId'],
+                    ],
+                    'insertUserOther' => [
+                        'kind' => 'write',
+                        'connection' => 'other',
+                        'sql' => 'INSERT INTO users (name, age, status) VALUES (:name, :age, :status)',
+                        'params' => ['name', 'age', 'status'],
                     ],
                 ],
             ],
@@ -744,6 +761,199 @@ final class V3Test extends TestCase
         [$status, $body] = $this->read($this->config(['auth' => ['hook' => $hook]]), ['name' => 'getUser', 'params' => '{}']);
         self::assertSame(400, $status);
         self::assertSame('bad_request', $body['code']);
+    }
+
+    // -- batch writes (contract B.2.3) --------------------------------------
+
+    public function testBatchTwoStepsCommitInOneTransaction(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}},'
+            . '{"name":"insertUser","params":{"name":"frank","age":23,"status":"active"}}'
+            . ']}');
+        self::assertSame(200, $status);
+        self::assertSame([['affected' => 1, 'insertId' => 5], ['affected' => 1, 'insertId' => 6]], $body['results']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":5}']);
+        self::assertSame('eve', $read['data'][0]['name']);
+    }
+
+    public function testBatchRollsBackWhenAStepFails(): void
+    {
+        // Step 2 fails at the database (NOT NULL name); step 1 must be gone.
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}},'
+            . '{"name":"insertUser","params":{"name":null,"age":23,"status":"active"}}'
+            . ']}');
+        self::assertSame(500, $status);
+        self::assertSame('server_error', $body['code']);
+        self::assertSame(1, $body['step']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":5}']);
+        self::assertSame([], $read['data']);
+    }
+
+    public function testBatchFailedExpectationRollsBackWith409(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}},'
+            . '{"name":"renameUser","params":{"name":"robert","id":2},"expect":{"affected":9}}'
+            . ']}');
+        self::assertSame(409, $status);
+        self::assertSame('batch_failed', $body['code']);
+        self::assertSame(1, $body['step']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":5}']);
+        self::assertSame([], $read['data']);
+        [, $bob] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":2}']);
+        self::assertSame('bob', $bob['data'][0]['name']);
+    }
+
+    public function testBatchInsertIdReferenceBindsTheEarlierId(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}},'
+            . '{"name":"renameUser","params":{"name":"evie","id":{"$insertId":0}}}'
+            . ']}');
+        self::assertSame(200, $status);
+        self::assertSame(5, $body['results'][0]['insertId']);
+        self::assertSame(1, $body['results'][1]['affected']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":5}']);
+        self::assertSame('evie', $read['data'][0]['name']);
+    }
+
+    public function testBatchMissingReferencedInsertIdRollsBackWith409(): void
+    {
+        // Step 0 is an UPDATE: it reports no insert id, so step 1's reference
+        // cannot bind and the batch rolls back.
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"renameUser","params":{"name":"robert","id":2}},'
+            . '{"name":"renameUser","params":{"name":"x","id":{"$insertId":0}}}'
+            . ']}');
+        self::assertSame(409, $status);
+        self::assertSame('batch_failed', $body['code']);
+        self::assertSame(1, $body['step']);
+
+        [, $bob] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":2}']);
+        self::assertSame('bob', $bob['data'][0]['name']);
+    }
+
+    public function testBatchForwardInsertIdReferenceIs400BeforeAnythingRuns(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"renameUser","params":{"name":"x","id":{"$insertId":1}}},'
+            . '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}'
+            . ']}');
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+        self::assertSame(0, $body['step']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":5}']);
+        self::assertSame([], $read['data']);
+    }
+
+    public function testBatchMixedConnectionsAre400AndNothingRuns(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}},'
+            . '{"name":"insertUserOther","params":{"name":"frank","age":23,"status":"active"}}'
+            . ']}');
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+        self::assertSame(1, $body['step']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":5}']);
+        self::assertSame([], $read['data']);
+    }
+
+    public function testBatchReadStepIs400AndNothingRuns(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}},'
+            . '{"name":"getUser","params":{"id":1}}'
+            . ']}');
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+        self::assertSame(1, $body['step']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":5}']);
+        self::assertSame([], $read['data']);
+    }
+
+    public function testBatchStepDeniedByTheHookRefusesTheWholeBatch(): void
+    {
+        $hook = static fn (array $context): bool => ($context['name'] ?? null) !== 'renameUser';
+        $config = $this->config(['auth' => ['hook' => $hook]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}},'
+            . '{"name":"renameUser","params":{"name":"robert","id":2}}'
+            . ']}');
+        self::assertSame(403, $status);
+        self::assertSame('forbidden', $body['code']);
+        self::assertSame(1, $body['step']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":5}']);
+        self::assertSame([], $read['data']);
+    }
+
+    public function testBatchOverFiftyStepsIs400(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        $steps = implode(',', array_fill(0, 51, '{"name":"insertUser","params":{"name":"x","age":1,"status":"active"}}'));
+        [$status, $body] = $this->write($config, '{"batch":[' . $steps . ']}');
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+        self::assertArrayNotHasKey('step', $body);
+    }
+
+    public function testBatchEmptyIs400(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":[]}');
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testBatchBodyWithNameOrParamsIs400(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"batch":[{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}],"name":"insertUser"}');
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testBatchWithServerAndArrayParametersPerStep(): void
+    {
+        $hook = static fn (): array => ['allow' => true, 'params' => ['userId' => 2]];
+        $config = $this->config(['auth' => ['hook' => $hook]]);
+        [$status, $body] = $this->write($config, '{"batch":['
+            . '{"name":"deactivateUsers","params":{"ids":[3]},'
+            . '{"name":"renameOwnUser","params":{"name":"robert"}}'
+            . ']}');
+        self::assertSame(200, $status);
+        self::assertSame([1, 1], array_column($body['results'], 'affected'));
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":2}']);
+        self::assertSame('robert', $read['data'][0]['name']);
+    }
+
+    public function testSingleWriteWithABatchShapedParamObjectIsStill400(): void
+    {
+        // The $insertId object is only valid inside a batch.
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"name":"renameUser","params":{"name":"x","id":{"$insertId":0}}}');
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+        self::assertArrayNotHasKey('step', $body);
     }
 
     // -- uploads -----------------------------------------------------------

@@ -90,6 +90,16 @@ public class V3ServletTest {
 
         cfg.hosts.put("main", host);
 
+        // A second host/connection onto the same in-memory database, so a
+        // mixed-connection batch can be refused.
+        AdapterConfig.HostConfig other = new AdapterConfig.HostConfig();
+        other.dsn = "jdbc:h2:mem:v3test;DB_CLOSE_DELAY=-1";
+        other.user = "sa";
+        other.password = "";
+        other.queries.put("insertUserOther", v3Query("write", "INSERT INTO users (name, age) VALUES (:name, :age)", List.of("name", "age"), List.of()));
+        other.queries.get("insertUserOther").connection = "other";
+        cfg.hosts.put("other", other);
+
         AdapterConfig.UploadFolder folder = new AdapterConfig.UploadFolder();
         folder.dir = uploadDir.toString();
         folder.url = "/storage/doc";
@@ -533,6 +543,195 @@ public class V3ServletTest {
         config.hosts.get("main").queries.put("badWrite", bad);
         JsonNode body = invoke("POST", null, "{\"name\":\"badWrite\",\"params\":{\"name\":\"x\"}}");
         assertProblem(body, 500, "server_error");
+    }
+
+    // --- batch writes (contract B.2.3) ---------------------------------------
+
+    private int userCount() throws Exception {
+        JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}"), null);
+        return body.get("data").size();
+    }
+
+    @Test
+    void batchTwoStepsCommitInOneTransaction() throws Exception {
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"frank\",\"age\":23}}"
+                        + "]}");
+        assertEquals(2, body.get("results").size());
+        assertEquals(1, body.get("results").get(0).get("affected").asInt());
+        assertTrue(body.get("results").get(0).get("insertId").isNumber());
+        assertEquals(6, userCount());
+    }
+
+    @Test
+    void batchRollsBackWhenAStepFails() throws Exception {
+        // Step 1 (index 1) violates NOT NULL on name; step 0's row must be gone.
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":null,\"age\":23}}"
+                        + "]}");
+        assertProblem(body, 500, "server_error");
+        assertEquals(1, body.get("step").asInt());
+        assertEquals(4, userCount());
+    }
+
+    @Test
+    void batchFailedExpectationRollsBackWith409() throws Exception {
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                        + "{\"name\":\"renameUser\",\"params\":{\"name\":\"robert\",\"id\":2},\"expect\":{\"affected\":9}}"
+                        + "]}");
+        assertProblem(body, 409, "batch_failed");
+        assertEquals(1, body.get("step").asInt());
+        assertEquals(4, userCount());
+        JsonNode bob = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":2}"), null);
+        assertEquals("bob", field(bob.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void batchInsertIdReferenceBindsTheEarlierId() throws Exception {
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                        + "{\"name\":\"renameUser\",\"params\":{\"name\":\"evie\",\"id\":{\"$insertId\":0}}}"
+                        + "]}");
+        assertEquals(1, body.get("results").get(1).get("affected").asInt());
+        JsonNode eve = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":5}"), null);
+        assertEquals("evie", field(eve.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void batchMissingReferencedInsertIdRollsBackWith409() throws Exception {
+        // Step 0 is an UPDATE: it reports no insert id, so step 1's reference
+        // cannot bind and the batch rolls back.
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"renameUser\",\"params\":{\"name\":\"robert\",\"id\":2}},"
+                        + "{\"name\":\"renameUser\",\"params\":{\"name\":\"x\",\"id\":{\"$insertId\":0}}}"
+                        + "]}");
+        assertProblem(body, 409, "batch_failed");
+        assertEquals(1, body.get("step").asInt());
+        JsonNode bob = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":2}"), null);
+        assertEquals("bob", field(bob.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void batchForwardInsertIdReferenceIs400BeforeAnythingRuns() throws Exception {
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"renameUser\",\"params\":{\"name\":\"x\",\"id\":{\"$insertId\":1}}},"
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}"
+                        + "]}");
+        assertProblem(body, 400, "bad_request");
+        assertEquals(0, body.get("step").asInt());
+        assertEquals(4, userCount());
+    }
+
+    @Test
+    void batchMixedConnectionsAre400AndNothingRuns() throws Exception {
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                        + "{\"name\":\"insertUserOther\",\"params\":{\"name\":\"frank\",\"age\":23}}"
+                        + "]}");
+        assertProblem(body, 400, "bad_request");
+        assertEquals(1, body.get("step").asInt());
+        assertEquals(4, userCount());
+    }
+
+    @Test
+    void batchReadStepIs400AndNothingRuns() throws Exception {
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                        + "{\"name\":\"getUser\",\"params\":{\"id\":1}}"
+                        + "]}");
+        assertProblem(body, 400, "bad_request");
+        assertEquals(1, body.get("step").asInt());
+        assertEquals(4, userCount());
+    }
+
+    @Test
+    void batchStepDeniedByTheHookRefusesTheWholeBatch() throws Exception {
+        servlet.initForTestAuthorizer(config, (ctx, req) ->
+                "renameUser".equals(ctx.get("name")) ? AuthResult.DENY : AuthResult.ALLOW);
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                        + "{\"name\":\"renameUser\",\"params\":{\"name\":\"robert\",\"id\":2}}"
+                        + "]}");
+        assertProblem(body, 403, "forbidden");
+        assertEquals(1, body.get("step").asInt());
+        assertEquals(4, userCount());
+    }
+
+    @Test
+    void batchOverFiftyStepsIs400() throws Exception {
+        StringBuilder sb = new StringBuilder("{\"batch\":[");
+        for (int i = 0; i < 51; i++) {
+            if (i > 0) {
+                sb.append(",");
+            }
+            sb.append("{\"name\":\"insertUser\",\"params\":{\"name\":\"x\",\"age\":1}}");
+        }
+        sb.append("]}");
+        JsonNode body = invoke("POST", null, sb.toString());
+        assertProblem(body, 400, "bad_request");
+        assertFalse(body.has("step"));
+    }
+
+    @Test
+    void batchEmptyIs400() throws Exception {
+        JsonNode body = invoke("POST", null, "{\"batch\":[]}");
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void batchBodyWithNameIs400() throws Exception {
+        JsonNode body = invoke("POST", null,
+                "{\"name\":\"insertUser\",\"batch\":[{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}]}");
+        assertProblem(body, 400, "bad_request");
+        assertEquals(4, userCount());
+    }
+
+    @Test
+    void batchStepsBindServerAndArrayParameters() throws Exception {
+        servlet.initForTestAuthorizer(config, new SupplyingAuth(Map.of("userId", 2)));
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"deactivateUsers\",\"params\":{\"ids\":[3]}},"
+                        + "{\"name\":\"renameOwnUser\",\"params\":{\"name\":\"robert\"}}"
+                        + "]}");
+        assertEquals(1, body.get("results").get(0).get("affected").asInt());
+        assertEquals(1, body.get("results").get(1).get("affected").asInt());
+        JsonNode bob = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":2}"), null);
+        assertEquals("robert", field(bob.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void batchRefusalsCarryTheStepIndex() throws Exception {
+        // A parameter refusal in step 1 names step 1; nothing ran.
+        JsonNode body = invoke("POST", null,
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"frank\"}}"
+                        + "]}");
+        assertProblem(body, 400, "bad_request");
+        assertEquals(1, body.get("step").asInt());
+        assertEquals(4, userCount());
+    }
+
+    @Test
+    void singleWriteWithAnInsertIdObjectIsStill400() throws Exception {
+        // The $insertId object is only valid inside a batch.
+        JsonNode body = invoke("POST", null,
+                "{\"name\":\"renameUser\",\"params\":{\"name\":\"x\",\"id\":{\"$insertId\":0}}}");
+        assertProblem(body, 400, "bad_request");
+        assertFalse(body.has("step"));
     }
 
     // --- auth ----------------------------------------------------------------

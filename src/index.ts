@@ -32,8 +32,16 @@ export { promise } from './promise';
 export type { JaDeferred, JaFilter, JaParams, JaUploadOptions } from './types';
 export type { ProblemDetails } from './v3/error';
 export { JsonAdapterError } from './v3/error';
-export type { QueryParams } from './v3/query';
-export { mutate, query, where } from './v3/query';
+export type {
+  BatchExpect,
+  BatchOptions,
+  BatchParamValue,
+  BatchParams,
+  BatchStep,
+  InsertIdRef,
+  QueryParams,
+} from './v3/query';
+export { batch, mutate, query, where } from './v3/query';
 export { configure } from './v3/settings';
 export type {
   Filter,

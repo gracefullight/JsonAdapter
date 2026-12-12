@@ -34,6 +34,9 @@ final class JaV3Problem extends RuntimeException
         public readonly int $status,
         public readonly string $errorCode,
         string $detail = '',
+        // Batch failures only (contract B.2.3): the zero-based failing step
+        // index, emitted as the problem body's `step` field when set.
+        public readonly ?int $step = null,
     ) {
         parent::__construct($detail);
     }
@@ -100,7 +103,7 @@ function ja_send_problem(int $status, array $body): void
     ja_send_json($status, $body, 'application/problem+json; charset=utf-8');
 }
 
-function ja_v3_error_body(?array $config, string $title, int $status, string $code, string $detail = ''): array
+function ja_v3_error_body(?array $config, string $title, int $status, string $code, string $detail = '', ?int $step = null): array
 {
     $body = [
         'type' => 'about:blank',
@@ -108,6 +111,11 @@ function ja_v3_error_body(?array $config, string $title, int $status, string $co
         'status' => $status,
         'code' => $code,
     ];
+    // Batch failures (contract B.2.3) name the failing step; every other
+    // problem omits the field.
+    if ($step !== null) {
+        $body['step'] = $step;
+    }
     if (is_array($config) && !empty($config['debug']) && $detail !== '') {
         $body['detail'] = $detail;
     }
@@ -347,7 +355,7 @@ function ja_run_endpoint(callable $handler, string $dir): void
         return;
     } catch (JaV3Problem $e) {
         ja_log($config, 'v3 refused: ' . $e->errorCode, $e->getMessage());
-        ja_send_problem($e->status, ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage()));
+        ja_send_problem($e->status, ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage(), $e->step));
         return;
     } catch (JaError $e) {
         ja_log($config, 'refused: ' . $e->clientMessage, $e->logDetail);
