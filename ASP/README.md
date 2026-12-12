@@ -128,7 +128,7 @@ Paging happens only when `page` is present;
 `paging.default_size`. The optional `total` field (`"true"` by default, or
 `"false"`) controls the COUNT: with a total requested the COUNT and the page
 query run on one connection in one ADO transaction, committed or rolled back
-on every path (at ADO `IsolatedCommitted` where the connection's
+on every path (at ADO `adXactRepeatableRead` where the connection's
 `"DBMS Name"` property says MySQL/MariaDB, PostgreSQL or SQLite; every other
 database, SQL Server included, keeps its default isolation level, never
 raised, so `total` can still drift under concurrent writes there — prefer

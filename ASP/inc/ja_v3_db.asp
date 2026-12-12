@@ -1967,12 +1967,12 @@ Function JaDbmsNameIsSnapshotDb(conn)
     If InStr(dbmsName, "sqlite") > 0 Then JaDbmsNameIsSnapshotDb = True
 End Function
 
-' ADO isolation levels (adXact*): 1 = ReadCommitted, 2 = ReadUncommitted,
-' 3 = Browse, 4 = CursorStability, 5 = Serializable, 6 = IsolatedCommitted.
-' 6 is ADO's REPEATABLE READ equivalent where the provider exposes it as
-' IsolatedCommitted; PostgreSQL/MySQL through ODBC report RepeatableRead
-' under that name. SQLite, like MySQL/MariaDB at its default, needs no raise.
-Const JA_ADACT_REPEATABLE_READ = 6
+' ADO IsolationLevelEnum (adXact*): adXactReadUncommitted = 256,
+' adXactReadCommitted = 4096, adXactRepeatableRead = 65536,
+' adXactSerializable = 1048576. Any other value (a small integer such as 6)
+' raises an error when assigned; a failed assignment is handled by the
+' caller (clear and continue at the default level), never fatal.
+Const JA_ADACT_REPEATABLE_READ = 65536
 
 ' Executes a paged v3 read. With a total requested (the default, B.6):
 ' { "data": rows, "page": { page, size, total } }, the COUNT and the page
@@ -2007,8 +2007,15 @@ Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, page
     hasMore = False
     fetchSize = pageSize
     If wantTotal Then
+        ' Setting the isolation level and beginning the transaction are two
+        ' separate error-prone steps, each checked immediately (nothing may
+        ' sit between a call and its Err check under On Error Resume Next):
+        ' a failed level assignment clears and continues at the default
+        ' level -- the read must still work -- while only a BeginTrans
+        ' failure fails the read.
         On Error Resume Next
         If JaDbmsNameIsSnapshotDb(conn) Then conn.IsolationLevel = JA_ADACT_REPEATABLE_READ
+        If Err.Number <> 0 Then Err.Clear
         conn.BeginTrans
         If Err.Number <> 0 Then
             beginErr = Err.Description

@@ -370,6 +370,30 @@ else:
             BAD.append(v3_path + ": JaV3ExecutePaged: " + why + ": " + needle)
     if "DBMS Name" not in paged_body:
         BAD.append(v3_path + ": JaV3ExecutePaged snapshot detection must read conn.Properties(\"DBMS Name\")")
+    # The IsolationLevelEnum value must be the real adXactRepeatableRead:
+    # a small integer (such as the old 6) raises when assigned.
+    const_match = re.search(r"Const JA_ADACT_REPEATABLE_READ = (\d+)", v3_text)
+    if not const_match or const_match.group(1) != "65536":
+        BAD.append(v3_path + ": JA_ADACT_REPEATABLE_READ must be 65536 (adXactRepeatableRead)")
+    # Under On Error Resume Next the Err check must be the NEXT statement
+    # after each error-prone call: a statement in between (the old code set
+    # IsolationLevel, then called BeginTrans, then checked Err) lets the
+    # first error poison the second check and fails every read while a
+    # transaction is actually open. The level-set gets its own immediate
+    # check (clear and continue at the default level); only BeginTrans
+    # failure fails the read.
+    paged_lines = [line.split("'", 1)[0].strip() for line in paged_body.splitlines()]
+    for i, line in enumerate(paged_lines):
+        if "conn.IsolationLevel =" in line:
+            following = [l for l in paged_lines[i + 1:] if l][:2]
+            if not following or "Err.Number" not in following[0]:
+                BAD.append(v3_path + ": JaV3ExecutePaged must check Err immediately after setting IsolationLevel (nothing may sit between the call and its check)")
+            if "Err.Clear" not in line and following and "Err.Clear" not in following[0]:
+                BAD.append(v3_path + ": JaV3ExecutePaged must clear a failed IsolationLevel assignment and continue at the default level")
+        if "conn.BeginTrans" in line:
+            following = [l for l in paged_lines[i + 1:] if l][:2]
+            if not following or "Err.Number" not in following[0]:
+                BAD.append(v3_path + ": JaV3ExecutePaged must check Err immediately after BeginTrans")
     # total=false fetches one extra row (fetchSize = pageSize + 1) and the
     # COUNT template runs only under wantTotal.
     if "fetchSize = pageSize + 1" not in paged_body:

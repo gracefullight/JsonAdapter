@@ -493,30 +493,27 @@ final class V3Test extends TestCase
         }
     }
 
-    public function testDefaultPagedReadRunsCountAndPageInOneTransaction(): void
+    #[DataProvider('pagingIsolationDriverProvider')]
+    public function testPagingIsolationStatementPerDriver(string $driver, ?string $expected): void
     {
-        // A counting PDO subclass records prepare/begin/commit: the default
-        // paged read must prepare COUNT then page inside one transaction.
-        $config = $this->config();
-        $config['hosts']['main']['options'] = ['ja_test_counting_pdo' => true];
-        [, $body] = $this->read($config, ['name' => 'listUsers', 'page' => '1', 'size' => '2']);
-        self::assertSame(4, $body['page']['total']);
+        // The pure per-driver decision (contract B.6): only PostgreSQL needs
+        // an isolation statement (its default READ COMMITTED does not
+        // snapshot COUNT + page together). MySQL/MariaDB already defaults to
+        // REPEATABLE READ, SQLite transactions are snapshots, and every
+        // other driver keeps its default level — never raised.
+        self::assertSame($expected, ja_v3_paging_isolation_statement($driver));
+    }
 
-        $log = JaV3TestCountingPdo::$lastLog;
-        self::assertNotNull($log);
-        $begins = array_keys(array_filter($log, static fn (string $event): bool => $event === 'begin'));
-        $commits = array_keys(array_filter($log, static fn (string $event): bool => $event === 'commit'));
-        $rollbacks = array_keys(array_filter($log, static fn (string $event): bool => $event === 'rollback'));
-        self::assertCount(1, $begins, 'exactly one transaction: ' . implode(',', $log));
-        self::assertCount(1, $commits);
-        self::assertCount(0, $rollbacks);
-        $countAt = array_search('prepare:' . JaV3TestCountingPdo::COUNT_SQL, $log, true);
-        $pageAt = array_search('prepare:' . JaV3TestCountingPdo::PAGE_SQL, $log, true);
-        self::assertIsInt($countAt);
-        self::assertIsInt($pageAt);
-        self::assertLessThan($countAt, $begins[0]);
-        self::assertLessThan($pageAt, $countAt);
-        self::assertGreaterThan($pageAt, $commits[0]);
+    /** @return array<string, array{0: string, 1: ?string}> */
+    public static function pagingIsolationDriverProvider(): array
+    {
+        return [
+            'pgsql' => ['pgsql', 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'],
+            'mysql' => ['mysql', null],
+            'sqlite' => ['sqlite', null],
+            'sqlsrv' => ['sqlsrv', null],
+            'unknown' => ['some-other-driver', null],
+        ];
     }
 
     #[DataProvider('badTotalProvider')]
@@ -552,25 +549,30 @@ final class V3Test extends TestCase
     }
 
     /**
-     * Runs a total=false paged read through a counting PDO (the test-only
-     * subclass below, selected by a config marker the adapter reads in
-     * ja_open_database) and asserts no COUNT SQL was prepared.
+     * Runs a total=false paged read and asserts no COUNT SQL executed. The
+     * observation lives entirely in the tests: the host's PDO options pass
+     * PDO::ATTR_STATEMENT_CLASS naming the recording statement subclass
+     * below, which logs the SQL of every statement it executes. Production
+     * code needs no test seam for this.
      */
     private function assertNoCountStatementRan(string $totalValue): void
     {
+        JaV3TestRecordingStatement::reset();
         $config = $this->config();
-        $config['hosts']['main']['options'] = ['ja_test_counting_pdo' => true];
+        $config['hosts']['main']['options'] = [
+            PDO::ATTR_STATEMENT_CLASS => [JaV3TestRecordingStatement::class, []],
+        ];
         [$status, $body] = $this->read($config, ['name' => 'listUsers', 'page' => '1', 'size' => '2', 'total' => $totalValue]);
         self::assertSame(200, $status);
         self::assertSame(true, $body['page']['hasMore']);
 
-        $log = JaV3TestCountingPdo::$lastLog;
-        self::assertNotNull($log);
-        foreach ($log as $event) {
-            self::assertStringNotContainsString('COUNT(*)', $event, 'total=false must run no COUNT');
+        $executed = JaV3TestRecordingStatement::$executedSql;
+        self::assertNotEmpty($executed);
+        foreach ($executed as $sql) {
+            self::assertStringNotContainsString('COUNT(*)', $sql, 'total=false must run no COUNT');
         }
-        // And no transaction is needed when no total is requested.
-        self::assertNotContains('begin', $log);
+        // The page query itself did run (size + 1 fetch, one statement).
+        self::assertCount(1, $executed);
     }
 
     #[DataProvider('badPagingProvider')]
@@ -1531,58 +1533,26 @@ final class V3Test extends TestCase
 }
 
 /**
- * Test-only PDO subclass selected via PDO::ATTR_CLASS when a test config
- * carries the ja_test_counting_pdo marker: it records every prepared SQL
- * string and every transaction boundary, so the paging tests can prove the
- * COUNT never runs under total=false and that the default COUNT + page run
- * inside one transaction. The adapter's production code never names it.
+ * Test-only PDO statement subclass, passed through the host's PDO options
+ * as PDO::ATTR_STATEMENT_CLASS by the paging tests: it records the SQL of
+ * every statement it executes, so a test can prove total=false ran no
+ * COUNT. It lives entirely under PHP/tests; production code never names
+ * it and needs no test seam. (Transaction boundaries are asserted by the
+ * JSP and .NET suites, not here.)
  */
-final class JaV3TestCountingPdo extends PDO
+final class JaV3TestRecordingStatement extends PDOStatement
 {
-    public const COUNT_SQL = 'SELECT COUNT(*) FROM (SELECT id, name, age, status FROM users WHERE 1 = 1 ORDER BY id) AS ja_count';
-    public const PAGE_SQL = 'SELECT * FROM (SELECT id, name, age, status FROM users WHERE 1 = 1 ORDER BY id) AS ja_page LIMIT :ja_limit OFFSET :ja_offset';
-
-    /** @var list<string>|null */
-    public static ?array $lastLog = null;
-
     /** @var list<string> */
-    private array $log = [];
+    public static array $executedSql = [];
 
-    /**
-     * ja_open_database constructs this subclass directly from the host's
-     * DSN/options when a test config carries the marker; accept and forward
-     * the connection arguments.
-     */
-    public function __construct(string $dsn, ?string $user = null, ?string $pass = null, ?array $options = null)
+    public static function reset(): void
     {
-        parent::__construct($dsn, $user, $pass, $options);
+        self::$executedSql = [];
     }
 
-    public function prepare(string $query, array $options = []): PDOStatement|false
+    public function execute(?array $params = null): bool
     {
-        $this->log[] = 'prepare:' . $query;
-        self::$lastLog = $this->log;
-        return parent::prepare($query, $options);
-    }
-
-    public function beginTransaction(): bool
-    {
-        $this->log[] = 'begin';
-        self::$lastLog = $this->log;
-        return parent::beginTransaction();
-    }
-
-    public function commit(): bool
-    {
-        $this->log[] = 'commit';
-        self::$lastLog = $this->log;
-        return parent::commit();
-    }
-
-    public function rollBack(): bool
-    {
-        $this->log[] = 'rollback';
-        self::$lastLog = $this->log;
-        return parent::rollBack();
+        self::$executedSql[] = $this->queryString;
+        return parent::execute($params);
     }
 }

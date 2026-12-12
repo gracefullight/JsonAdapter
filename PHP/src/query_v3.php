@@ -1105,18 +1105,15 @@ function ja_v3_run_paged(PDO $pdo, string $sql, array $bindings, int $page, int 
     }
     $inTransaction = false;
     try {
-        if ($driver === 'pgsql') {
-            $pdo->beginTransaction(PDO::PGSQL_TRANSACTION_REPEATABLE_READ);
-        } elseif ($driver === 'mysql' || $driver === 'sqlite') {
-            // MySQL/MariaDB REPEATABLE READ is already the default, and a
-            // SQLite transaction is already a snapshot: begin plainly.
-            $pdo->beginTransaction();
-        } else {
-            // Every other driver (SQL Server included, and unknown drivers):
-            // one transaction at the default isolation level — never raised.
-            $pdo->beginTransaction();
-        }
+        // PDO::beginTransaction() takes no argument; the isolation level is
+        // set with a statement as the transaction's first statement where
+        // the driver needs one (see ja_v3_paging_isolation_statement).
+        $pdo->beginTransaction();
         $inTransaction = true;
+        $isolationStatement = ja_v3_paging_isolation_statement($driver);
+        if ($isolationStatement !== null) {
+            $pdo->exec($isolationStatement);
+        }
 
         $count = $pdo->prepare('SELECT COUNT(*) FROM (' . $sql . ') AS ja_count');
         ja_v3_execute($count, $bindings);
@@ -1150,6 +1147,28 @@ function ja_v3_run_paged(PDO $pdo, string $sql, array $bindings, int $page, int 
         'data' => $rows,
         'page' => ['page' => $page, 'size' => $size, 'total' => $total],
     ]];
+}
+
+/**
+ * The isolation statement a paged read runs as its transaction's first
+ * statement (contract B.6), or null when the driver needs none. Pure: the
+ * PDO driver name in, the statement (or null) out — so every branch is
+ * unit-testable without a live database, PostgreSQL included.
+ *
+ * Only PostgreSQL needs one: its default READ COMMITTED does not snapshot
+ * the COUNT and the page together, so the read asks for REPEATABLE READ.
+ * MySQL/MariaDB already defaults to REPEATABLE READ and a SQLite
+ * transaction is already a snapshot, so they begin plainly. Every other
+ * driver (SQL Server included) keeps its default level: REPEATABLE READ
+ * there takes shared locks on everything the COUNT reads and would block
+ * writers, so it is never raised.
+ */
+function ja_v3_paging_isolation_statement(string $driver): ?string
+{
+    return match (strtolower(trim($driver))) {
+        'pgsql' => 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ',
+        default => null,
+    };
 }
 
 /**
