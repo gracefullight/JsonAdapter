@@ -1,0 +1,341 @@
+{
+  "name": "114-body-read-long-filter-list",
+  "description": "A long filter list that would not fit in a URL travels in the body and answers exactly like the GET read (contract B.2.5).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "read": {
+        "name": "listUsers",
+        "params": {},
+        "filter": [
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          },
+          {
+            "column": "id",
+            "op": "in",
+            "value": [1, 2, 3]
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        {
+          "id": 1,
+          "name": "alice",
+          "age": 30,
+          "status": "active"
+        },
+        {
+          "id": 2,
+          "name": "bob",
+          "age": 40,
+          "status": "active"
+        },
+        {
+          "id": 3,
+          "name": "carol",
+          "age": 20,
+          "status": "inactive"
+        }
+      ]
+    }
+  }
+}

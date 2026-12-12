@@ -201,6 +201,85 @@ public class V3ServletTest {
         assertFalse(body.has("detail"), "detail must be omitted when debug is off: " + body);
     }
 
+    // --- body reads and batch reads (contract B.2.5/B.2.6) -------------------
+
+    @Test
+    void bodyReadAnswersLikeTheGetRead() throws Exception {
+        JsonNode body = invoke("POST", null, "{\"read\":{\"name\":\"getUser\",\"params\":{\"id\":2}}}");
+
+        assertEquals(1, body.get("data").size());
+        assertEquals("bob", field(body.get("data").get(0), "name").asText());
+        assertFalse(body.has("page"));
+    }
+
+    @Test
+    void bodyReadWithPagingAndTotalFalse() throws Exception {
+        JsonNode body = invoke("POST", null,
+                "{\"read\":{\"name\":\"listUsers\",\"params\":{},\"page\":2,\"size\":2,\"total\":false}}");
+
+        JsonNode page = body.get("page");
+        assertEquals(2, page.get("page").asInt());
+        assertFalse(page.get("hasMore").asBoolean());
+        assertFalse(page.has("total"));
+    }
+
+    @Test
+    void bodyReadRefusesTheGetStringFormsForPaging() throws Exception {
+        for (String raw : List.of(
+                "{\"read\":{\"name\":\"listUsers\",\"page\":\"1\"}}",
+                "{\"read\":{\"name\":\"listUsers\",\"page\":1,\"size\":\"2\"}}",
+                "{\"read\":{\"name\":\"listUsers\",\"page\":1,\"total\":\"false\"}}",
+                "{\"read\":{\"name\":\"listUsers\",\"page\":1.5}}")) {
+            FakeServletSupport.FakeResponse resp = invokeRaw("POST", null, raw, Map.of("X-JA-Version", "3"));
+            assertEquals(400, resp.getStatus(), raw);
+            assertProblem(MAPPER.readTree(resp.body()), 400, "bad_request");
+        }
+    }
+
+    @Test
+    void writeQueryInABodyReadIs405() throws Exception {
+        FakeServletSupport.FakeResponse resp = invokeRaw("POST", null,
+                "{\"read\":{\"name\":\"renameUser\",\"params\":{\"name\":\"x\",\"id\":1}}}", Map.of("X-JA-Version", "3"));
+        assertEquals(405, resp.getStatus());
+        assertProblem(MAPPER.readTree(resp.body()), 405, "wrong_method");
+    }
+
+    @Test
+    void mixedBodyShapesAndUploadsBesideReadsAre400() throws Exception {
+        for (String raw : List.of(
+                "{\"read\":{\"name\":\"getUser\",\"params\":{\"id\":1}},\"name\":\"renameUser\"}",
+                "{\"reads\":[{\"name\":\"getUser\",\"params\":{\"id\":1}}],\"uploads\":[{\"path\":\"/x.png\"}]}")) {
+            FakeServletSupport.FakeResponse resp = invokeRaw("POST", null, raw, Map.of("X-JA-Version", "3"));
+            assertEquals(400, resp.getStatus(), raw);
+            assertProblem(MAPPER.readTree(resp.body()), 400, "bad_request");
+        }
+    }
+
+    @Test
+    void batchReadRunsEntriesIndependently() throws Exception {
+        JsonNode body = invoke("POST", null,
+                "{\"reads\":[{\"name\":\"getUser\",\"params\":{\"id\":1}},{\"name\":\"nope\"},{\"name\":\"getUser\",\"params\":{}}]}");
+
+        JsonNode results = body.get("results");
+        assertEquals(3, results.size());
+        assertEquals(200, results.get(0).get("status").asInt());
+        assertEquals(404, results.get(1).get("status").asInt());
+        assertEquals("unknown_query", results.get(1).get("body").get("code").asText());
+        assertEquals(400, results.get(2).get("status").asInt());
+    }
+
+    @Test
+    void batchReadEnvelopeBoundsAre400() throws Exception {
+        for (String raw : List.of(
+                "{\"reads\":[]}",
+                "{\"reads\":{\"name\":\"getUser\"}}",
+                "{\"reads\":[{\"name\":\"getUser\",\"params\":{\"id\":1}},\"nope\"]}")) {
+            FakeServletSupport.FakeResponse resp = invokeRaw("POST", null, raw, Map.of("X-JA-Version", "3"));
+            assertEquals(400, resp.getStatus(), raw);
+            assertProblem(MAPPER.readTree(resp.body()), 400, "bad_request");
+        }
+    }
+
     // --- version selection ---------------------------------------------------
 
     @Test

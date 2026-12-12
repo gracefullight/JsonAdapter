@@ -1,0 +1,27 @@
+{
+  "name": "113-body-read-idempotency-key-ignored",
+  "description": "Idempotency-Key applies to writes only: a body read ignores it like a GET read and reserves nothing (contract B.2.4/B.2.5).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "Idempotency-Key": "conf-read-113" },
+    "body": { "read": { "name": "getUser", "params": { "id": 2 } } }
+  },
+  "repeat": {
+    "method": "POST",
+    "body": { "read": { "name": "getUser", "params": { "id": 2 } } }
+  },
+  "expect": {
+    "status": 200,
+    "headers": { "content-type": "application/json; charset=utf-8" },
+    "body": {
+      "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+    }
+  },
+  "expect_repeat": {
+    "status": 200,
+    "body": {
+      "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+    }
+  }
+}

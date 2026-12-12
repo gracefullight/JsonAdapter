@@ -1,0 +1,21 @@
+{
+  "name": "112-batch-read-with-uploads",
+  "description": "uploads applies to writes only: beside reads it is 400 bad_request (contract B.2.5/B.2.6).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "reads": [{ "name": "getUser", "params": { "id": 1 } }],
+      "uploads": [{ "path": "/storage/images/x.png" }]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

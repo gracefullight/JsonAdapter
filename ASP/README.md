@@ -204,6 +204,12 @@ The auth hook (`JaAuthAllow`) returns one of three values for v3:
 | `False` | deny | `403 forbidden` |
 | `Null` | unauthenticated | `401 unauthenticated` |
 
+Reads may also arrive in a POST body (contract B.2.5) or as batch-read
+entries (B.2.6): the hook is then called per read with `operation` `"read"`,
+`is_write` False and `method` `"POST"`. Key the hook on the operation, not
+the HTTP method — a hook that treats every POST as a write will refuse
+legitimate body reads.
+
 A hook that raises is treated as deny (`403`, logged server-side, no detail
 unless debug is on). The hook receives `method`, `operation` (`read`, `write`,
 `upload`), `name` (query name, `Null` for upload), `headers` and `server`.

@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Added
+
+* Reads in the request body and batch reads (contract B.2.5/B.2.6), in every
+  adapter (PHP, .NET, JSP, Classic ASP) and the client. A v3 read may travel
+  as `POST { "read": { name, params?, filter?, page?, size?, total? } }` with
+  real JSON types instead of the GET query string — for long filter lists
+  that would not fit in a URL, and to keep parameter values out of web-server
+  access logs. The response is exactly what the same read answers over GET;
+  a write query named in `read` is refused `405 wrong_method`. A batch read
+  `POST { "reads": [ entry, ... ] }` (1 to 20 entries, a fixed contract
+  bound) runs each entry independently — authorized, validated and run on
+  its own, in order, with no transaction across entries and one entry
+  failing not stopping the others — and answers `200 { "results": [
+  { "status": n, "body": ... }, ... ] }`, one result per entry; only a
+  malformed envelope is a whole-request `400`. A body may carry exactly one
+  of `read`, `reads`, `batch`, or the single-write `name` (any combination,
+  or `uploads` beside a read, is `400 bad_request`); `Idempotency-Key` is
+  ignored on reads, exactly like on GET. Auth hooks are called per read with
+  operation `read` and method `POST` — hook authors must key on the
+  operation, not the HTTP method. GET reads, writes, batches, uploads and v2
+  are unchanged. Client: `query` gains an explicit `body: true` option
+  (never automatic, so a new client keeps working against an older server),
+  and a new `queryAll(entries)` sends a batch read and resolves with the
+  per-entry results; envelope and transport failures reject with
+  `JsonAdapterError` as usual. Shared conformance cases 98–114 cover both
+  shapes in every harness, including a long filter list that would not fit
+  in a URL.
+
 ### Tests
 
 * Shared v3 upload conformance cases (conformance/cases 70–88) in every

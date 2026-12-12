@@ -1,0 +1,22 @@
+{
+  "name": "111-body-carries-read-and-name",
+  "description": "A body carries exactly one of read/reads/batch/name; read together with name is 400 bad_request (contract B.2.5).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "read": { "name": "getUser", "params": { "id": 1 } },
+      "name": "renameUser",
+      "params": { "name": "x", "id": 1 }
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

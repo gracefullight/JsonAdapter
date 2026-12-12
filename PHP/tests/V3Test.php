@@ -585,6 +585,138 @@ final class V3Test extends TestCase
         self::assertSame('bad_request', $body['code']);
     }
 
+    // -- body reads and batch reads (contract B.2.5/B.2.6) ------------------
+
+    public function testBodyReadAnswersLikeTheGetRead(): void
+    {
+        [$status, $body] = $this->write($this->config(), json_encode([
+            'read' => ['name' => 'getUser', 'params' => ['id' => 3]],
+        ]));
+        self::assertSame(200, $status);
+        self::assertSame([['id' => 3, 'name' => 'carol', 'age' => 20, 'status' => 'inactive']], $body['data']);
+    }
+
+    public function testBodyReadWithPagingAndTotalFalse(): void
+    {
+        [$status, $body] = $this->write($this->config(), json_encode([
+            'read' => ['name' => 'listUsers', 'params' => [], 'page' => 2, 'size' => 2, 'total' => false],
+        ]));
+        self::assertSame(200, $status);
+        self::assertSame(['page' => 2, 'size' => 2, 'hasMore' => false], $body['page']);
+    }
+
+    public function testBodyReadRefusesTheGetStringFormsForPaging(): void
+    {
+        foreach ([
+            ['read' => ['name' => 'listUsers', 'page' => '1']],
+            ['read' => ['name' => 'listUsers', 'page' => 1, 'size' => '2']],
+            ['read' => ['name' => 'listUsers', 'page' => 1, 'total' => 'false']],
+            ['read' => ['name' => 'listUsers', 'page' => 1.5]],
+        ] as $payload) {
+            [$status, $body] = $this->write($this->config(), json_encode($payload));
+            self::assertSame(400, $status, json_encode($payload));
+            self::assertSame('bad_request', $body['code']);
+        }
+    }
+
+    public function testBodyReadUnknownFieldIs400(): void
+    {
+        [$status, $body] = $this->write($this->config(), json_encode([
+            'read' => ['name' => 'getUser', 'params' => ['id' => 1], 'host' => 'main'],
+        ]));
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testWriteQueryInABodyReadIs405(): void
+    {
+        [$status, $body] = $this->write($this->config(), json_encode([
+            'read' => ['name' => 'renameUser', 'params' => ['name' => 'x', 'id' => 1]],
+        ]));
+        self::assertSame(405, $status);
+        self::assertSame('wrong_method', $body['code']);
+    }
+
+    public function testMixedBodyShapesAre400(): void
+    {
+        foreach ([
+            ['read' => ['name' => 'getUser', 'params' => ['id' => 1]], 'name' => 'renameUser'],
+            ['reads' => [['name' => 'getUser', 'params' => ['id' => 1]]], 'batch' => []],
+            ['read' => ['name' => 'getUser', 'params' => ['id' => 1]], 'reads' => []],
+        ] as $payload) {
+            [$status, $body] = $this->write($this->config(), json_encode($payload));
+            self::assertSame(400, $status, json_encode($payload));
+            self::assertSame('bad_request', $body['code']);
+        }
+    }
+
+    public function testUploadsBesideAReadIs400(): void
+    {
+        [$status, $body] = $this->write($this->config(), json_encode([
+            'read' => ['name' => 'getUser', 'params' => ['id' => 1]],
+            'uploads' => [['path' => '/storage/doc/x.txt']],
+        ]));
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testBodyReadIgnoresTheIdempotencyKey(): void
+    {
+        $body = json_encode(['read' => ['name' => 'getUser', 'params' => ['id' => 2]]]);
+        [$status] = $this->keyedWrite($this->config(), $body, 'conf-body-read');
+        self::assertSame(200, $status);
+        self::assertSame(0, $this->keyCount(), 'a keyed body read reserves nothing');
+    }
+
+    public function testBodyReadAuthHookSeesPostWithOperationRead(): void
+    {
+        $seen = [];
+        $config = $this->config();
+        $config['auth']['hook'] = static function (array $context) use (&$seen): bool {
+            $seen[] = $context;
+            return true;
+        };
+        [$status] = $this->write($config, json_encode([
+            'read' => ['name' => 'getUser', 'params' => ['id' => 1]],
+        ]));
+        self::assertSame(200, $status);
+        self::assertCount(1, $seen);
+        self::assertSame('POST', $seen[0]['method']);
+        self::assertSame('read', $seen[0]['operation']);
+        self::assertSame(false, $seen[0]['is_write']);
+        self::assertSame('getUser', $seen[0]['name']);
+    }
+
+    public function testBatchReadRunsEntriesIndependently(): void
+    {
+        [$status, $body] = $this->write($this->config(), json_encode([
+            'reads' => [
+                ['name' => 'getUser', 'params' => ['id' => 1]],
+                ['name' => 'noSuchQuery', 'params' => []],
+                ['name' => 'getUser', 'params' => []],
+            ],
+        ]));
+        self::assertSame(200, $status);
+        self::assertSame(200, $body['results'][0]['status']);
+        self::assertSame(404, $body['results'][1]['status']);
+        self::assertSame('unknown_query', $body['results'][1]['body']['code']);
+        self::assertSame(400, $body['results'][2]['status']);
+    }
+
+    public function testBatchReadEnvelopeBoundsAre400(): void
+    {
+        foreach ([
+            ['reads' => []],
+            ['reads' => array_fill(0, 21, ['name' => 'getUser', 'params' => ['id' => 1]])],
+            ['reads' => ['name' => 'getUser']],
+            ['reads' => [['name' => 'getUser', 'params' => ['id' => 1]], 'nope']],
+        ] as $payload) {
+            [$status, $body] = $this->write($this->config(), json_encode($payload));
+            self::assertSame(400, $status, json_encode($payload));
+            self::assertSame('bad_request', $body['code']);
+        }
+    }
+
     public function testPageAboveTheCapIsClampedTo10000(): void
     {
         [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '10001', 'size' => '2']);

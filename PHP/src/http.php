@@ -302,9 +302,12 @@ function ja_call_auth_hook(array $config, string $method, bool $isWrite): bool
  * uploads are refused (403, logged) when no hook is configured. The hook's
  * three-value result maps to allow / 403 forbidden / 401 unauthenticated.
  */
-function ja_v3_authorize(array $config, string $operation, ?string $name): array
+function ja_v3_authorize(array $config, string $operation, ?string $name, ?string $method = null): array
 {
-    $method = $operation === 'read' ? 'GET' : 'POST';
+    // Reads normally arrive over GET, but a body read arrives over POST
+    // (contract B.2.5): the caller passes the real HTTP method so the hook
+    // context reports it, while the decision still keys on the operation.
+    $method ??= $operation === 'read' ? 'GET' : 'POST';
     $outcome = ja_auth_outcome($config, $method, $operation !== 'read', $operation, $name);
     $decision = $outcome['decision'];
     if ($decision === 'allow') {

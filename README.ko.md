@@ -124,6 +124,18 @@ const { data, page } = await db.query(
   },
 );
 
+// 본문 조회: 쿼리 문자열 대신 POST 본문으로 같은 조회를 보냅니다 — URL에
+// 들어가지 않는 긴 filter 목록용이고, 파라미터 값이 접근 로그에 남지 않습니다.
+// 명시적인 opt-in이며 응답은 변하지 않습니다.
+const big = await db.query('listUsers', {}, { body: true, filter: manyFilters, page: 1, size: 20 });
+
+// 배치 조회: 여러 조회를 한 번의 왕복으로 실행합니다. 항목은 서로 독립적이며
+// (항목 간 트랜잭션 없음) 각 결과마다 자체 status를 가집니다
+const [userResult, listResult] = await db.queryAll([
+  { name: 'getUser', params: { id: 7 } },
+  { name: 'listUsers', params: {}, page: 1, size: 20 },
+]);
+
 // 쓰기
 const { affected, insertId } = await db.mutate('updateUser', { id: 7, name: 'Grace' });
 
@@ -164,7 +176,8 @@ try {
 | 호출 | 용도 |
 | --- | --- |
 | `db.configure(options)` | 설정을 병합하고 현재 값을 반환: `endpoint`, `uploadEndpoint`, `headers`(객체 또는 요청마다 실행되는 함수), `credentials`, `timeout`, `logLevel`, `fetch` |
-| `db.query<T>(name, params?, options?)` | 조회; `options`: `filter`, `page`, `size`, `total`, `signal`, `timeout` |
+| `db.query<T>(name, params?, options?)` | 조회; `options`: `filter`, `page`, `size`, `total`, `body`, `signal`, `timeout`. `body: true`는 조회를 POST 본문으로 보내며(자동 전환 없음) |
+| `db.queryAll(entries, options?)` | 1–20개 조회를 한 번의 왕복으로 실행; 항목별 `{ status, body }` 결과 배열로 순서대로 resolve. 항목: `{ name, params?, filter?, page?, size?, total? }` |
 | `db.mutate(name, params?, options?)` | 쓰기; `options`: `signal`, `timeout`, `idempotencyKey` |
 | `db.batch(steps, options?)` | 1–50개의 쓰기 단계를 하나의 트랜잭션으로 실행; 단계별 결과 배열로 resolve. 단계: `{ name, params?, expect? }`; 파라미터 값은 `{ $insertId: k }` 가능. `options`에 같은 `idempotencyKey` 가능 |
 | `db.createIdempotencyKey()` | `options.idempotencyKey`용 새 난수 멱등 키(`crypto.randomUUID()`에 fallback 포함) |
@@ -199,6 +212,17 @@ non-2xx 응답이면 RFC 9457 problem details 본문에서 이 값들을 채우�
 (계약 B.2.4 참고), 클라이언트는 자동으로 재시도하지 않습니다. 다른 origin인
 경우 `Idempotency-Key`도 `X-JA-Version`과 함께
 `Access-Control-Allow-Headers`에 허용해야 합니다.
+
+조회는 POST 본문으로 보낼 수도 있고(`query`의 `body: true`, 계약 B.2.5),
+여러 조회를 한 번의 왕복으로 묶을 수도 있습니다(`queryAll`, 계약 B.2.6).
+본문 조회는 명시적인 opt-in입니다. 클라이언트가 스스로 전환하지 않으므로
+호출자가 본문 조회를 요청하지 않는 한 이전 서버에서도 계속 동작하고, 응답은
+GET 조회와 정확히 같습니다. `queryAll` 항목은 서로 독립적입니다(항목 간
+트랜잭션 없음). 각 항목은 `{ status, body }`로 resolve되며 — 200이면 성공
+본문, 그 외에는 해당 항목의 problem 본문 — 한 항목이 실패해도 다른 항목은
+계속 실행됩니다. 인증 훅은 이제 GET뿐 아니라 POST로 도착하는 조회도 보게
+됩니다. 훅은 operation이 `read`로 호출되므로, 훅은 HTTP 메서드가 아니라
+operation을 기준으로 키를 잡아야 합니다.
 
 ## 2.x에서 옮기기
 

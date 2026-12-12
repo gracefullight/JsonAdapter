@@ -1,0 +1,44 @@
+{
+  "name": "105-batch-read-all-succeed",
+  "description": "A batch read answers 200 with one {status, body} result per entry, in order (contract B.2.6).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "reads": [
+        { "name": "getUser", "params": { "id": 1 } },
+        { "name": "listUsers", "params": {}, "page": 1, "size": 2 }
+      ]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "results": [
+        {
+          "status": 200,
+          "body": {
+            "data": [
+              { "id": 1, "name": "alice", "age": 30, "status": "active" }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "data": [
+              { "id": 1, "name": "alice", "age": 30, "status": "active" },
+              { "id": 2, "name": "bob", "age": 40, "status": "active" }
+            ],
+            "page": { "page": 1, "size": 2, "total": 4 }
+          }
+        }
+      ]
+    }
+  }
+}

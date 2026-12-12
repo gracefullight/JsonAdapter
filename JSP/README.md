@@ -74,7 +74,7 @@ A hook may additionally implement `JsonAdapterServerParams` (`Map<String, Object
 
 A hook that throws is treated as `DENY` (logged server-side; the message only reaches the client when `debug` is on). When no hook is configured, v3 and v2 reads run and writes/uploads are refused.
 
-The hook receives a context map with `method`, `operation` (`read` / `write` / `upload`), `name` (query name, absent for uploads), `headers`, and the v2 compatibility fields `isWrite`/`is_write` and `server`, plus the `HttpServletRequest`.
+The hook receives a context map with `method`, `operation` (`read` / `write` / `upload`), `name` (query name, absent for uploads), `headers`, and the v2 compatibility fields `isWrite`/`is_write` and `server`, plus the `HttpServletRequest`. Reads may also arrive in a POST body (contract B.2.5) or as batch-read entries (B.2.6): the hook is then called per read with `operation` `read`, `is_write` false and `method` `POST` — key the hook on the operation, not the HTTP method.
 
 For writes, enforce same-origin with an exact origin comparison (never a prefix/substring match). Take the `Origin` header, or else the scheme + host + port parsed from `Referer`, and compare it with strict equality against a configured allowlist; refuse the write when neither header is present.
 

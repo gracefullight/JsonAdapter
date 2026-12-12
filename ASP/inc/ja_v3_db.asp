@@ -58,25 +58,40 @@ Function JaV3OpenConnection(config, queryDef)
     Set JaV3OpenConnection = conn
 End Function
 
-' Runs a v3 read (B.2.1). Returns the success body Dictionary, or a problem
-' Dictionary (it carries a "status" key).
+' Runs a v3 read (B.2.1) over GET. Returns the success body Dictionary, or a
+' problem Dictionary (it carries a "status" key).
 Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText, totalText)
+    Set JaV3RunRead = JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText, totalText, "GET", "")
+End Function
+
+' The shared read core (B.2.1 GET and B.2.5 body read): the auth hook runs
+' with the HTTP method the read arrived over, and a deferred shape error
+' (from the body read's type checks) is refused right after the hook decides,
+' before any parameter validation — exactly like the GET read's order.
+Function JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText, totalText, httpMethod, shapeError)
     Dim queryDef, authRes, sql, bindRes, filterRes, serverParams
     Dim pageApplied, sizeApplied, wantsPaging, wantTotal, totalValue
 
     Set queryDef = JaV3FindQuery(config, name)
     If queryDef Is Nothing Then
-        Set JaV3RunRead = JaProblemBody(config, 404, "unknown_query", "Unknown query", "query " & CStr(name))
+        Set JaV3RunReadCore = JaProblemBody(config, 404, "unknown_query", "Unknown query", "query " & CStr(name))
         Exit Function
     End If
     If CStr(JaDictGet(queryDef, "kind", "")) <> "read" Then
-        Set JaV3RunRead = JaProblemBody(config, 405, "wrong_method", "Wrong method", "query " & CStr(name) & " is not a read")
+        Set JaV3RunReadCore = JaProblemBody(config, 405, "wrong_method", "Wrong method", "query " & CStr(name) & " is not a read")
         Exit Function
     End If
 
-    Set authRes = JaAuthCheckV3(config, "GET", "read", name)
+    Set authRes = JaAuthCheckV3(config, httpMethod, "read", name)
     If Not authRes("ok") Then
-        Set JaV3RunRead = JaProblemBody(config, authRes("status"), authRes("code"), authRes("title"), authRes("detail"))
+        Set JaV3RunReadCore = JaProblemBody(config, authRes("status"), authRes("code"), authRes("title"), authRes("detail"))
+        Exit Function
+    End If
+
+    ' A body read's shape/type refusal (B.2.5) lands here, after the hook
+    ' decided and before parameter validation, like every other read refusal.
+    If shapeError <> "" Then
+        Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", shapeError)
         Exit Function
     End If
 
@@ -84,17 +99,17 @@ Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText, tot
     sql = JaRTrimSemicolon(CStr(JaDictGet(queryDef, "sql", "")))
     Set bindRes = JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
     If bindRes("status") <> 0 Then
-        Set JaV3RunRead = JaProblemBody(config, bindRes("status"), bindRes("code"), bindRes("title"), bindRes("error"))
+        Set JaV3RunReadCore = JaProblemBody(config, bindRes("status"), bindRes("code"), bindRes("title"), bindRes("error"))
         Exit Function
     End If
     If bindRes("error") <> "" Then
-        Set JaV3RunRead = JaProblemBody(config, 400, "bad_request", "Bad request", bindRes("error"))
+        Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", bindRes("error"))
         Exit Function
     End If
 
     Set filterRes = JaV3BuildFilters(config, queryDef, filterObj)
     If filterRes("error") <> "" Then
-        Set JaV3RunRead = JaProblemBody(config, 400, "bad_request", "Bad request", filterRes("error"))
+        Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", filterRes("error"))
         Exit Function
     End If
 
@@ -114,7 +129,7 @@ Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText, tot
             ElseIf totalValue = "false" Then
                 wantTotal = False
             Else
-                Set JaV3RunRead = JaProblemBody(config, 400, "bad_request", "Bad request", "total must be true or false")
+                Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", "total must be true or false")
                 Exit Function
             End If
         End If
@@ -131,11 +146,11 @@ Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText, tot
         If maxSize < 1 Then maxSize = 1
 
         If Not JaV3StrictInt(pageText, pageApplied) Then
-            Set JaV3RunRead = JaProblemBody(config, 400, "bad_request", "Bad request", "page must be an integer >= 1")
+            Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", "page must be an integer >= 1")
             Exit Function
         End If
         If pageApplied < 1 Then
-            Set JaV3RunRead = JaProblemBody(config, 400, "bad_request", "Bad request", "page must be an integer >= 1")
+            Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", "page must be an integer >= 1")
             Exit Function
         End If
         ' The contract caps page at 10000 (the v2 bound).
@@ -144,11 +159,11 @@ Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText, tot
             sizeApplied = defaultSize
         Else
             If Not JaV3StrictInt(sizeText, sizeApplied) Then
-                Set JaV3RunRead = JaProblemBody(config, 400, "bad_request", "Bad request", "size must be an integer >= 1")
+                Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", "size must be an integer >= 1")
                 Exit Function
             End If
             If sizeApplied < 1 Then
-                Set JaV3RunRead = JaProblemBody(config, 400, "bad_request", "Bad request", "size must be an integer >= 1")
+                Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", "size must be an integer >= 1")
                 Exit Function
             End If
         End If
@@ -164,7 +179,7 @@ Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText, tot
         Err.Clear
         On Error GoTo 0
         JaLog config, "v3 read connection failed", openErr
-        Set JaV3RunRead = JaProblemBody(config, 500, "server_error", "Server error", "database connection failed")
+        Set JaV3RunReadCore = JaProblemBody(config, 500, "server_error", "Server error", "database connection failed")
         Exit Function
     End If
     On Error GoTo 0
@@ -179,10 +194,179 @@ Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText, tot
 
     If execRes("error") <> "" Then
         JaLog config, "v3 read failed", execRes("error")
-        Set JaV3RunRead = JaProblemBody(config, 500, "server_error", "Server error", execRes("error"))
+        Set JaV3RunReadCore = JaProblemBody(config, 500, "server_error", "Server error", execRes("error"))
         Exit Function
     End If
-    Set JaV3RunRead = execRes("body")
+    Set JaV3RunReadCore = execRes("body")
+End Function
+
+' True when a JSON value is an integer token (the ASP parser yields Long
+' for in-range integers, Double for anything with a dot/exponent or out of
+' range) — a body read's page/size must be one (B.2.5).
+Function JaV3IsJsonInteger(value)
+    Dim vt
+    JaV3IsJsonInteger = False
+    If IsObject(value) Then Exit Function
+    If IsNull(value) Then Exit Function
+    If IsArray(value) Then Exit Function
+    vt = VarType(value)
+    If vt = vbInteger Or vt = vbLong Or vt = vbByte Then
+        JaV3IsJsonInteger = True
+    End If
+End Function
+
+' POST body read (contract B.2.5): one read object with real JSON types,
+' answered exactly like the same GET read, with the auth hook seeing method
+' POST. Shape/type refusals are deferred into the core (after the hook
+' decides); only a non-object entry or a missing name refuses here, before
+' auth — like the GET dispatcher's name check. Returns the success body
+' Dictionary, or a problem Dictionary (it carries a "status" key).
+Function JaV3RunBodyRead(config, readObj)
+    Dim nameValue, paramsObj, filterObj, pageText, sizeText, totalText, shapeError, k, v
+    Set paramsObj = Server.CreateObject("Scripting.Dictionary")
+    filterObj = Empty
+    pageText = ""
+    sizeText = ""
+    totalText = ""
+    shapeError = ""
+
+    If Not JaIsDict(readObj) Then
+        Set JaV3RunBodyRead = JaProblemBody(config, 400, "bad_request", "Bad request", "read must be a JSON object")
+        Exit Function
+    End If
+
+    ' Unknown fields inside a read entry are refused (B.2.5).
+    For Each k In readObj.Keys
+        If CStr(k) <> "name" Then
+            If CStr(k) <> "params" Then
+                If CStr(k) <> "filter" Then
+                    If CStr(k) <> "page" Then
+                        If CStr(k) <> "size" Then
+                            If CStr(k) <> "total" Then
+                                shapeError = "unknown read field " & CStr(k)
+                            End If
+                        End If
+                    End If
+                End If
+            End If
+        End If
+    Next
+
+    If readObj.Exists("name") Then
+        JaAssign v, readObj("name")
+    Else
+        v = Empty
+    End If
+    If IsObject(v) Then
+        Set JaV3RunBodyRead = JaProblemBody(config, 400, "bad_request", "Bad request", "name is required")
+        Exit Function
+    End If
+    If IsArray(v) Then
+        Set JaV3RunBodyRead = JaProblemBody(config, 400, "bad_request", "Bad request", "name is required")
+        Exit Function
+    End If
+    If VarType(v) <> vbString Then
+        Set JaV3RunBodyRead = JaProblemBody(config, 400, "bad_request", "Bad request", "name is required")
+        Exit Function
+    End If
+    nameValue = CStr(v)
+    If nameValue = "" Then
+        Set JaV3RunBodyRead = JaProblemBody(config, 400, "bad_request", "Bad request", "name is required")
+        Exit Function
+    End If
+
+    If readObj.Exists("params") Then
+        JaAssign v, readObj("params")
+        If JaIsDict(v) Then
+            Set paramsObj = v
+        ElseIf shapeError = "" Then
+            shapeError = "params must be a JSON object"
+        End If
+    End If
+    If readObj.Exists("filter") Then
+        JaAssign v, readObj("filter")
+        If IsArray(v) Then
+            filterObj = v
+        ElseIf shapeError = "" Then
+            shapeError = "filter must be a JSON array"
+        End If
+    End If
+
+    ' Paging keeps its real JSON types (B.2.5): page/size are numbers and
+    ' total is a boolean; refused values are deferred past the hook. Without
+    ' page, size/total are ignored exactly as on GET — types included.
+    If readObj.Exists("page") Then
+        JaAssign v, readObj("page")
+        If JaV3IsJsonInteger(v) Then
+            pageText = CStr(v)
+        ElseIf shapeError = "" Then
+            shapeError = "page must be an integer"
+        End If
+        If readObj.Exists("size") Then
+            JaAssign v, readObj("size")
+            If JaV3IsJsonInteger(v) Then
+                sizeText = CStr(v)
+            ElseIf shapeError = "" Then
+                shapeError = "size must be an integer"
+            End If
+        End If
+        If readObj.Exists("total") Then
+            JaAssign v, readObj("total")
+            If VarType(v) = vbBoolean Then
+                If v = True Then
+                    totalText = "true"
+                Else
+                    totalText = "false"
+                End If
+            ElseIf shapeError = "" Then
+                shapeError = "total must be a JSON boolean"
+            End If
+        End If
+    End If
+
+    Set JaV3RunBodyRead = JaV3RunReadCore(config, nameValue, paramsObj, filterObj, pageText, sizeText, totalText, "POST", shapeError)
+End Function
+
+' POST batch read (contract B.2.6): 1 to 20 entries, each run on its own in
+' order with no transaction across entries; one entry failing does not stop
+' the others. The body is { "results": [ { "status": n, "body": ... } ] }.
+' Only a malformed envelope (not an array, 0 or more than 20 entries, an
+' entry that is not an object) is a 400 for the whole request.
+Function JaV3RunBatchReads(config, readsValue)
+    Dim count, i, entry, entryRes, results, one, resultsArr
+    If Not IsArray(readsValue) Then
+        Set JaV3RunBatchReads = JaProblemBody(config, 400, "bad_request", "Bad request", "reads must be a JSON array")
+        Exit Function
+    End If
+    count = UBound(readsValue) - LBound(readsValue) + 1
+    If count < 1 Or count > 20 Then
+        Set JaV3RunBatchReads = JaProblemBody(config, 400, "bad_request", "Bad request", "reads must hold 1 to 20 entries")
+        Exit Function
+    End If
+    For i = 0 To count - 1
+        JaAssign entry, readsValue(LBound(readsValue) + i)
+        If Not JaIsDict(entry) Then
+            Set JaV3RunBatchReads = JaProblemBody(config, 400, "bad_request", "Bad request", "each reads entry must be a JSON object")
+            Exit Function
+        End If
+    Next
+
+    Set results = Server.CreateObject("Scripting.Dictionary")
+    ReDim resultsArr(count - 1)
+    For i = 0 To count - 1
+        JaAssign entry, readsValue(LBound(readsValue) + i)
+        Set entryRes = JaV3RunBodyRead(config, entry)
+        Set one = Server.CreateObject("Scripting.Dictionary")
+        If entryRes.Exists("status") Then
+            one.Add "status", CInt(entryRes("status"))
+        Else
+            one.Add "status", 200
+        End If
+        JaDictSet one, "body", entryRes
+        Set resultsArr(i) = one
+    Next
+    results.Add "results", resultsArr
+    Set JaV3RunBatchReads = results
 End Function
 
 ' The configured idempotency table for a v3 query's connection (contract

@@ -1,0 +1,19 @@
+{
+  "name": "104-body-read-hook-denied",
+  "description": "The auth hook runs per body read with operation read (method POST); a denial refuses the read with 403 like a denied GET read (contract B.2.5/B.8).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "X-Conformance-Auth": "deny" },
+    "body": { "read": { "name": "getUser", "params": { "id": 1 } } }
+  },
+  "expect": {
+    "status": 403,
+    "body": {
+      "type": "about:blank",
+      "title": "Forbidden",
+      "status": 403,
+      "code": "forbidden"
+    }
+  }
+}

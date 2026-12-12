@@ -110,17 +110,36 @@ function ja_v3_read(array $config, array $query): array
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'name is required');
     }
 
+    return ja_v3_run_read($config, $name, static function () use ($config, $query): array {
+        return [
+            ja_v3_parse_params($query['params'] ?? null),
+            ja_v3_parse_filters($query['filter'] ?? null),
+            ja_v3_paging($config, $query),
+        ];
+    }, 'GET');
+}
+
+/**
+ * One read, shared by the GET read and the body read (contract B.2.5). The
+ * kind check and the auth hook run first, exactly as the GET read always has;
+ * $parse then produces the client parameters, filters and paging values
+ * (from the query string on GET, from the JSON values in a body), and only
+ * then are they validated and bound. $method is the HTTP method the read
+ * arrived over, reported to the auth hook.
+ *
+ * @param callable(): array{0: array<string, mixed>, 1: list<mixed>, 2: array{0: int, 1: int, 2: bool}|null} $parse
+ */
+function ja_v3_run_read(array $config, string $name, callable $parse, string $method = 'GET'): array
+{
     // The configured kind decides the operation; a mismatch is 405 before auth.
     [, $host, $queryDef] = ja_v3_query_definition($config, $name);
     if ($queryDef['kind'] !== 'read') {
         throw new JaV3Problem('Wrong method', 405, 'wrong_method', "query $name is a write");
     }
 
-    $serverParams = ja_v3_authorize($config, 'read', $name);
+    $serverParams = ja_v3_authorize($config, 'read', $name, $method);
 
-    $params = ja_v3_parse_params($query['params'] ?? null);
-    $filters = ja_v3_parse_filters($query['filter'] ?? null);
-    $paging = ja_v3_paging($config, $query);
+    [$params, $filters, $paging] = $parse();
 
     [$sql, $bindings] = ja_v3_bind_params($config, $queryDef, $params, $serverParams);
     [$sql, $filterBindings] = ja_v3_build_filters($config, $queryDef, $sql, $filters);
@@ -138,11 +157,166 @@ function ja_v3_read(array $config, array $query): array
 }
 
 /**
+ * POST body read (contract B.2.5): `{ "read": { name, params?, filter?,
+ * page?, size?, total? } }` with real JSON types. Answers exactly what the
+ * same read answers over GET. A write query named here is 405 wrong_method,
+ * the way a write called with GET is refused.
+ *
+ * @param mixed $read the decoded `read` value (must be a JSON object)
+ */
+function ja_v3_body_read(array $config, mixed $read): array
+{
+    if (!is_array($read) || (array_is_list($read) && $read !== [])) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'read must be a JSON object');
+    }
+    $name = $read['name'] ?? null;
+    if (!is_string($name) || $name === '') {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'name is required');
+    }
+
+    return ja_v3_run_read($config, $name, static function () use ($config, $read): array {
+        foreach ($read as $key => $_) {
+            if (!in_array($key, ['name', 'params', 'filter', 'page', 'size', 'total'], true)) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', "unknown read field: $key");
+            }
+        }
+        $params = [];
+        if (array_key_exists('params', $read)) {
+            $params = $read['params'];
+            if (!is_array($params) || (array_is_list($params) && $params !== [])) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', 'params must be a JSON object');
+            }
+        }
+        $filters = [];
+        if (array_key_exists('filter', $read)) {
+            $filters = $read['filter'];
+            if (!is_array($filters) || !array_is_list($filters)) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', 'filter must be a JSON array');
+            }
+        }
+        // Paging keeps its real JSON types (contract B.2.5): page/size are
+        // numbers and total is a boolean; the GET string forms are refused,
+        // never guessed. Without page, size/total are ignored exactly as on
+        // GET — including their types — because no paging is validated.
+        $paging = null;
+        if (array_key_exists('page', $read)) {
+            $page = $read['page'];
+            if (!is_int($page)) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', 'page must be an integer');
+            }
+            if ($page < 1) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', 'page must be at least 1');
+            }
+            $size = null;
+            if (array_key_exists('size', $read)) {
+                $size = $read['size'];
+                if (!is_int($size)) {
+                    throw new JaV3Problem('Bad request', 400, 'bad_request', 'size must be an integer');
+                }
+                if ($size < 1) {
+                    throw new JaV3Problem('Bad request', 400, 'bad_request', 'size must be at least 1');
+                }
+            }
+            $wantTotal = true;
+            if (array_key_exists('total', $read)) {
+                if (!is_bool($read['total'])) {
+                    throw new JaV3Problem('Bad request', 400, 'bad_request', 'total must be a JSON boolean');
+                }
+                $wantTotal = $read['total'];
+            }
+            // ja_v3_paging applies the configured default/clamps over this
+            // shape; feeding it the validated values keeps one rule.
+            $query = ['page' => $page];
+            if ($size !== null) {
+                $query['size'] = $size;
+            }
+            $query['total'] = $wantTotal ? 'true' : 'false';
+            $paging = ja_v3_paging($config, $query);
+        }
+        return [$params, $filters, $paging];
+    }, 'POST');
+}
+
+/**
+ * POST batch read (contract B.2.6): `{ "reads": [ entry, ... ] }`, 1 to 20
+ * entries. Entries are independent — each is authorized, validated and run
+ * on its own, in order, with no transaction across entries — and the response
+ * is 200 `{ "results": [ { "status": n, "body": ... }, ... ] }`. Only a
+ * malformed envelope (not an array, 0 or more than 20 entries, an entry that
+ * is not an object) is a 400 for the whole request.
+ *
+ * @param mixed $reads the decoded `reads` value
+ */
+function ja_v3_batch_reads(array $config, mixed $reads): array
+{
+    if (!is_array($reads) || !array_is_list($reads)) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'reads must be a JSON array');
+    }
+    if (count($reads) < 1 || count($reads) > 20) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'reads must hold 1 to 20 entries');
+    }
+    foreach ($reads as $entry) {
+        if (!is_array($entry) || (array_is_list($entry) && $entry !== [])) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'each reads entry must be a JSON object');
+        }
+    }
+
+    $results = [];
+    foreach ($reads as $entry) {
+        try {
+            [$status, $body] = ja_v3_body_read($config, $entry);
+        } catch (JaV3Problem $e) {
+            ja_log($config, 'v3 batch-read entry refused: ' . $e->errorCode, $e->getMessage());
+            $status = $e->status;
+            $body = ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage(), $e->step);
+        } catch (Throwable $e) {
+            $detail = get_class($e) . ': ' . $e->getMessage();
+            ja_log($config, 'v3 batch-read entry failed', $detail);
+            $status = 500;
+            $body = ja_v3_error_body($config, 'Server error', 500, 'server_error', $detail);
+        }
+        $results[] = ['status' => $status, 'body' => $body];
+    }
+    return [200, ['results' => $results]];
+}
+
+/**
  * POST write: JSON body {name, params}, or {batch: [step, ...]} for a batch
  * (contract B.2.3). No client filters.
  */
 function ja_v3_write(array $config, ?string $rawBody, ?string $contentType, ?string $idempotencyKey = null): array
 {
+    // Classify the body shape first (contract B.2.5): a body carries exactly
+    // one of `read`, `reads`, `batch`, or the single-write `name`. The read
+    // shapes are dispatched before the write gates below, so a read ignores
+    // the Idempotency-Key entirely (even a malformed one), exactly like a
+    // GET read. The write path keeps its historical order untouched: key
+    // shape, then content type, then the decoded body.
+    $body = json_decode((string) $rawBody, true);
+    $isReadShape = is_array($body) && !(array_is_list($body) && $body !== [])
+        && (array_key_exists('read', $body) || array_key_exists('reads', $body));
+    if ($isReadShape) {
+        if (!ja_v3_is_json_content_type($contentType)) {
+            throw new JaV3Problem('Unsupported type', 415, 'unsupported_type', 'Content-Type must be application/json');
+        }
+        $shapes = 0;
+        foreach (['read', 'reads', 'batch', 'name'] as $shape) {
+            if (array_key_exists($shape, $body)) {
+                $shapes++;
+            }
+        }
+        if ($shapes !== 1) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'a body must carry exactly one of read, reads, batch, or name');
+        }
+        if (array_key_exists('uploads', $body)) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'uploads applies to writes only');
+        }
+        if (array_key_exists('read', $body)) {
+            return ja_v3_body_read($config, $body['read']);
+        }
+        return ja_v3_batch_reads($config, $body['reads']);
+    }
+
     // A malformed key is refused before anything runs (contract B.2.4).
     if ($idempotencyKey !== null && !ja_v3_idempotency_key_valid($idempotencyKey)) {
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'Idempotency-Key must be 1 to 128 visible ASCII characters');
@@ -150,9 +324,15 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType, ?str
     if (!ja_v3_is_json_content_type($contentType)) {
         throw new JaV3Problem('Unsupported type', 415, 'unsupported_type', 'Content-Type must be application/json');
     }
-    $body = json_decode((string) $rawBody, true);
     if (!is_array($body) || (array_is_list($body) && $body !== [])) {
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'request body is not a JSON object');
+    }
+    // The write shapes keep their exclusivity (contract B.2.5): a `batch` or
+    // single write beside a read shape was dispatched above; a body with no
+    // shape at all is refused here, where the name check used to catch it.
+    $hasWriteShape = array_key_exists('batch', $body) || array_key_exists('name', $body);
+    if (!$hasWriteShape) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'a body must carry exactly one of read, reads, batch, or name');
     }
 
     if (array_key_exists('batch', $body)) {

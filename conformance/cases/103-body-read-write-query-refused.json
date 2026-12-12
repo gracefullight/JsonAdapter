@@ -1,0 +1,25 @@
+{
+  "name": "103-body-read-write-query-refused",
+  "description": "A write query named in a body read is refused 405 wrong_method, the way a write called with GET is refused (contract B.2.5).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "read": { "name": "renameUser", "params": { "name": "x", "id": 1 } }
+    }
+  },
+  "expect": {
+    "status": 405,
+    "headers": {
+      "content-type": "application/problem+json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "type": "about:blank",
+      "title": "Wrong method",
+      "status": 405,
+      "code": "wrong_method"
+    }
+  }
+}

@@ -29,7 +29,7 @@ This document covers two protocol versions:
 | Version selection | `X-JA-Version: 2` header | No `X-JA-Version` header, or `X-JA-Version: 3`; any other present value is refused with `400 bad_request` (reserved for future versions) |
 | Endpoints | `json_adapter.*`, `upload.*` | Same endpoint files |
 | Operation choice | Client sends `ja_type` (`getDBFunc` / `getDBCust` / `setDBFunc`) and HTTP method | Server decides from the configured query kind (`read` / `write`) |
-| Read | `GET` with `ja_type=getDBFunc` (or `getDBCust`) | `GET` with `name`, `params`, optional `filter`, optional `page`/`size` |
+| Read | `GET` with `ja_type=getDBFunc` (or `getDBCust`) | `GET` with `name`, `params`, optional `filter`, optional `page`/`size`; or `POST` with a `{ "read": { ... } }` body (B.2.5) carrying the same fields with real JSON types |
 | Write | `POST` / `PUT` / `DELETE` with `ja_type=setDBFunc` | `POST` JSON body `{ "name", "params" }` |
 | Delete / update | Separate HTTP verbs carrying `setDBFunc` | A write query; the query's SQL defines the effect |
 | Database selection | Client sends `ja_host` | No `host`; each query declares its connection in server config |
@@ -756,6 +756,106 @@ may be retried. Reads ignore the header, so a key used on a read reserves
 nothing. The client library does not retry automatically (B.2.4 is a server
 contract); a caller that chooses to retry reuses the same key.
 
+Reads ignore the header too when they arrive in a body or a batch (B.2.5,
+B.2.6): a keyed body read runs like any read and reserves nothing.
+
+#### B.2.5. Read in the request body
+
+A read may travel in a `POST` body instead of the GET query string — for long
+filter lists that would not fit in a URL, and to keep parameter values out of
+web-server access logs. The POST goes to the same query endpoint with
+`Content-Type: application/json` and carries one read object:
+
+```json
+{
+  "read": {
+    "name": "listUsers",
+    "params": { "status": "active" },
+    "filter": [ { "column": "age", "op": "gte", "value": 18 } ],
+    "page": 1,
+    "size": 20,
+    "total": false
+  }
+}
+```
+
+- Every field but `name` is optional, with the same meaning and validation as
+  the GET fields of B.2.1, except that values keep their real JSON types:
+  `params` is a JSON object (not a URL-encoded JSON string), `filter` a JSON
+  array, `page`/`size` JSON numbers, and `total` a JSON boolean. A field of
+  the wrong JSON type is `400 bad_request` — values are never guessed or
+  coerced from strings.
+- The response is exactly what the same read answers over GET: same status,
+  same headers, same body. The query MUST be `kind: read`; a write query
+  named in `read` is refused `405 wrong_method`, the way a write called with
+  GET is refused. A read query sent as a single write (`{ "name": <read
+  query> }`) stays `405 wrong_method` exactly as before (B.2.2) — only the
+  `read` shape runs a read over POST.
+- A body may carry exactly one of `read`, `reads`, `batch`, or the
+  single-write `name`. Any combination is `400 bad_request`: the four shapes
+  never mix in one body. A body with none of them is `400 bad_request` too.
+- `uploads` and `Idempotency-Key` apply to writes only: with `read` or
+  `reads` the header is ignored exactly like on GET reads, and a body that
+  carries `uploads` beside `read` or `reads` is `400 bad_request`.
+- Authorization: the auth hook is called per read with operation `read` and
+  that query's name, exactly as for a GET read, with `is_write` false; the
+  context's `method` is `POST`. Without a hook, body reads run like GET reads
+  do (they need no hook; a declared server parameter still refuses with `403
+  forbidden`, B.4). **Hook authors: reads can now arrive over POST — key the
+  hook on the operation, not the HTTP method.** A hook that allows only GET
+  reads (or that treats every POST as a write) will refuse — or worse,
+  mis-authorize — legitimate body reads.
+- Unknown fields inside `read` are refused with `400 bad_request`, like the
+  unknown top-level fields of a write body.
+
+#### B.2.6. Batch read
+
+A `POST` may carry several reads in one round trip:
+
+```json
+{
+  "reads": [
+    { "name": "getUser", "params": { "id": 7 } },
+    { "name": "listUsers", "params": {}, "page": 1, "size": 20 }
+  ]
+}
+```
+
+- `reads` holds **1 to 20 entries**. The bound is fixed by this contract; there
+  is no setting for it. Each entry is shaped exactly like the `read` object of
+  B.2.5, with the same validation.
+- Entries are independent: each is authorized, validated and run on its own,
+  in order, and one entry failing does not stop the others. There is **no
+  transaction across entries** — each entry runs as its own read (a paged
+  entry still runs its COUNT and page query in one transaction, per B.6), and
+  a failure in a later entry never undoes an earlier one. This is unlike the
+  batch write (B.2.3), which is all-or-nothing.
+- The response is always `200` with one result per entry, in order:
+
+```json
+{
+  "results": [
+    { "status": 200, "body": { "data": [ { "id": 7, "name": "Ada" } ] } },
+    { "status": 403, "body": { "type": "about:blank", "title": "Forbidden", "status": 403, "code": "forbidden" } }
+  ]
+}
+```
+
+  A successful entry's `body` is that read's success body (B.6); a failed
+  entry's `body` is that entry's problem body (B.7), and its `status` is that
+  problem's HTTP status. So an unknown query, a hook denial, bad parameters,
+  a write query named in an entry (`405 wrong_method`), and even a database
+  failure (`500 server_error`) for one entry are reported inside its own
+  result while the other entries still run.
+- Only a malformed envelope is a `400 bad_request` for the whole request:
+  `reads` is not an array, holds 0 or more than 20 entries, or an entry is not
+  a JSON object. A malformed entry *inside* an otherwise well-formed envelope
+  (a missing `name`, a wrong-typed field) is that entry's own `400` result,
+  not the envelope's — the envelope checks above are the only ones that fail
+  the whole request.
+- `Idempotency-Key` is ignored (B.2.5) and `uploads` is `400 bad_request`,
+  exactly as for a single body read.
+
 ### B.3. Query configuration
 
 Each v3 query is defined in server-side configuration. The client supplies only
@@ -1088,11 +1188,11 @@ Error mapping:
 
 | Status | `code` | When |
 | --- | --- | --- |
-| 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values (non-integer `page`/`size`, `page` below 1, `size` below 1, a `total` value other than `true`/`false`), or a present `X-JA-Version` value other than `3` or `2` |
+| 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values (non-integer `page`/`size`, `page` below 1, `size` below 1, a `total` value other than `true`/`false`), a body combining two of `read`/`reads`/`batch`/`name` (or carrying none), `uploads` beside `read`/`reads`, an unknown field inside a `read` entry, a body-read field of the wrong JSON type, a malformed `reads` envelope (not an array, 0 or more than 20 entries, an entry that is not an object — B.2.6), or a present `X-JA-Version` value other than `3` or `2` |
 | 401 | `unauthenticated` | no authenticated identity when the auth hook requires one |
 | 403 | `forbidden` | auth hook refused the request (including a hook that throws), no hook is configured for a write/upload, or a declared server parameter has no hook-supplied value (B.4) |
 | 404 | `unknown_query` | query name is not in the server allowlist |
-| 405 | `wrong_method` | read query called with POST, or write query called with GET; also unsupported HTTP methods for the endpoint |
+| 405 | `wrong_method` | read query called with POST as a single write, write query called with GET, write query named in a body `read`/`reads` entry (B.2.5/B.2.6); also unsupported HTTP methods for the endpoint |
 | 409 | `batch_failed` | a batch step's `expect.affected` differed from the actual affected count, or a step referenced the insert id of a step that reported none; the whole transaction was rolled back (B.2.3) |
 | 409 | `idempotency_mismatch` | the `Idempotency-Key` was already used with a different request fingerprint; the stored body is never returned (B.2.4) |
 | 409 | `idempotency_in_progress` | another request with the same `Idempotency-Key` is still running and has not committed yet; the client should retry later (B.2.4) |
@@ -1201,6 +1301,20 @@ Cache-Control: no-store
 }
 ```
 
+Example (batch read, one entry denied; the other entry still runs, B.2.6):
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{
+  "results": [
+    { "status": 200, "body": { "data": [ { "id": 7, "name": "Ada" } ] } },
+    { "status": 403, "body": { "type": "about:blank", "title": "Forbidden", "status": 403, "code": "forbidden" } }
+  ]
+}
+```
+
 Example (batch failure, debug disabled; `step` is the zero-based failing step):
 
 ```http
@@ -1305,6 +1419,12 @@ The hook receives request context including:
 | `operation` | `read`, `write`, or `upload` |
 | `name` | query name for read/write operations; absent or null for upload |
 | `headers` | request headers |
+
+Reads can now arrive over `POST` as well as `GET` (B.2.5/B.2.6): a body read
+or batch-read entry calls the hook with operation `read`, `is_write` false and
+`method` `POST`. **Hook authors MUST key on the operation, not the HTTP
+method** — a hook that treats every `POST` as a write (or every `GET` as a
+read) mis-authorizes body reads.
 
 For v2 compatibility, adapters MAY also provide the v2 context fields
 (`is_write`, `server`) when calling existing hooks.
@@ -1483,3 +1603,4 @@ no new settings, environment variables or switches.
 11. Batch writes (B.2.3): accept `{ "batch": [...] }` with 1–50 steps and no top-level `name`/`params`; every step must be a `kind: write` query on one shared connection; run the auth hook per step and validate every step's parameters (server/array parameters and `$insertId` references included) before the transaction starts; then run all steps in order in one transaction, bind each `$insertId` reference to the earlier step's insert id, roll back on any database error, failed `expect.affected`, or missing referenced insert id, and commit or roll back on every path — never leaving a transaction open. Failed expectations answer `409 batch_failed`; every batch failure tied to one step carries its zero-based `step` index.
 12. Configuration check: provide one validation routine checking every v3 query definition ahead of requests (kind/sql/connection, placeholder and declaration agreement ignoring `::` casts, params/server_params/array_params overlap rules, `{filters}` marker rules for reads and writes, filter column identifiers, engine-generated `ja_*` name collisions, idempotency table name and paging dialect) and returning the complete list of problems (query name plus a plain sentence each); run it at application start (logged, never fatal), as an exit-code script, or once per application start as the adapter's idiom requires — per-request behaviour never changes.
 13. Idempotency keys (B.2.4): a v3 write/batch `POST` may carry `Idempotency-Key` (1–128 visible ASCII, else `400 bad_request`); reads ignore it and uploads refuse it with `400`. The connection's configured idempotency table (identifier pattern, else `500 server_error` when a keyed request arrives; absent, `400 bad_request` and nothing runs) stores the key with a fingerprint covering the query/step names, client parameters (with batch `$insertId` references and `expect` values) and the bound server-supplied values. Run the auth hook first on every request, replays included. In one transaction on the write's connection: insert the key row, run the write/batch, store the success body, commit — any failure rolls back and leaves no key. A repeat with the same fingerprint answers the stored body with `Idempotency-Replayed: true` and runs nothing; a different fingerprint answers `409 idempotency_mismatch` and never the stored body. When the key insert fails, roll back and look the key up to decide replay / mismatch / `409 idempotency_in_progress` instead of trusting driver duplicate-key codes; no row found means answer the original error. The adapter never creates or cleans the table.
+14. Body reads and batch reads (B.2.5/B.2.6): accept `{ "read": { ... } }` and `{ "reads": [ entry, ... ] }` (1–20 entries) on the query endpoint's `POST`, with real JSON types for `params`/`filter`/`page`/`size`/`total` and the same validation, authorization, responses and errors as the GET read. A body carries exactly one of `read`, `reads`, `batch`, `name` — any combination (or none, or `uploads` beside `read`/`reads`) is `400 bad_request`; `Idempotency-Key` is ignored. A write query named in `read`/`reads` is `405 wrong_method` (a read query as a single write stays `405` too). The auth hook runs per read with operation `read`, `is_write` false and `method` `POST` — document that hooks must key on the operation, not the method. Batch-read entries are independent (no transaction across entries): each is authorized, validated and run on its own in order, and the response is `200 { "results": [ { "status": n, "body": ... }, ... ] }` with that entry's problem body on failure; only a malformed envelope (not an array, 0 or more than 20 entries, a non-object entry) is a whole-request `400`.

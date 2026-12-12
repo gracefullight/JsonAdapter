@@ -63,6 +63,113 @@ public sealed class V3AdapterTests
         await V3Http.AssertProblemAsync(response, 404, "unknown_query");
     }
 
+// Body reads and batch reads (contract B.2.5/B.2.6): a POST read answers
+// exactly like the GET read, with real JSON types; batch entries are
+// independent and each carries its own status and body.
+    [Fact]
+    public async Task BodyReadAnswersLikeTheGetRead()
+    {
+        using var harness = new AdapterHarness();
+        var (status, body) = await V3Http.PostAsync(harness.Client,
+            JsonNode.Parse("""{"read":{"name":"v3GetUser","params":{"id":2}}}""")!.AsObject());
+
+        Assert.Equal(200, status);
+        var row = (JsonObject)((JsonArray)body["data"]!)[0]!;
+        Assert.Equal("bob", (string?)row["name"]);
+        Assert.Null(body["page"]);
+    }
+
+    [Fact]
+    public async Task BodyReadWithPagingAndTotalFalse()
+    {
+        using var harness = new AdapterHarness();
+        var (status, body) = await V3Http.PostAsync(harness.Client,
+            JsonNode.Parse("""{"read":{"name":"v3ListUsers","params":{},"page":2,"size":2,"total":false}}""")!.AsObject());
+
+        Assert.Equal(200, status);
+        var page = (JsonObject)body["page"]!;
+        Assert.Equal(2, (int?)page["page"]);
+        Assert.Equal(false, (bool?)page["hasMore"]);
+        Assert.Null(page["total"]);
+    }
+
+    [Fact]
+    public async Task BodyReadRefusesTheGetStringFormsForPaging()
+    {
+        using var harness = new AdapterHarness();
+        foreach (var raw in new[]
+        {
+            """{"read":{"name":"v3ListUsers","page":"1"}}""",
+            """{"read":{"name":"v3ListUsers","page":1,"size":"2"}}""",
+            """{"read":{"name":"v3ListUsers","page":1,"total":"false"}}""",
+            """{"read":{"name":"v3ListUsers","page":1.5}}""",
+        })
+        {
+            using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Post, "/json_adapter",
+                content: V3Http.Content(raw, "application/json"));
+            await V3Http.AssertProblemAsync(response, 400, "bad_request");
+        }
+    }
+
+    [Fact]
+    public async Task WriteQueryInABodyReadIs405()
+    {
+        using var harness = new AdapterHarness();
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Post, "/json_adapter",
+            content: V3Http.Content("""{"read":{"name":"v3InsertUser","params":{"name":"x","age":1,"status":"active"}}}""", "application/json"));
+        await V3Http.AssertProblemAsync(response, 405, "wrong_method");
+    }
+
+    [Fact]
+    public async Task MixedBodyShapesAre400()
+    {
+        using var harness = new AdapterHarness();
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Post, "/json_adapter",
+            content: V3Http.Content("""{"read":{"name":"v3GetUser","params":{"id":1}},"name":"v3UpdateUser"}""", "application/json"));
+        await V3Http.AssertProblemAsync(response, 400, "bad_request");
+    }
+
+    [Fact]
+    public async Task UploadsBesideReadsIs400()
+    {
+        using var harness = new AdapterHarness();
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Post, "/json_adapter",
+            content: V3Http.Content("""{"reads":[{"name":"v3GetUser","params":{"id":1}}],"uploads":[{"path":"/storage/x.png"}]}""", "application/json"));
+        await V3Http.AssertProblemAsync(response, 400, "bad_request");
+    }
+
+    [Fact]
+    public async Task BatchReadRunsEntriesIndependently()
+    {
+        using var harness = new AdapterHarness();
+        var (status, body) = await V3Http.PostAsync(harness.Client,
+            JsonNode.Parse("""{"reads":[{"name":"v3GetUser","params":{"id":1}},{"name":"nope"},{"name":"v3GetUser","params":{}}]}""")!.AsObject());
+
+        Assert.Equal(200, status);
+        var results = (JsonArray)body["results"]!;
+        Assert.Equal(200, (int?)((JsonObject)results[0]!)["status"]);
+        Assert.Equal(404, (int?)((JsonObject)results[1]!)["status"]);
+        Assert.Equal("unknown_query", (string?)((JsonObject)((JsonObject)results[1]!)["body"]!)["code"]);
+        Assert.Equal(400, (int?)((JsonObject)results[2]!)["status"]);
+    }
+
+    [Fact]
+    public async Task BatchReadEnvelopeBoundsAre400()
+    {
+        using var harness = new AdapterHarness();
+        foreach (var raw in new[]
+        {
+            """{"reads":[]}""",
+            """{"reads":{"name":"v3GetUser"}}""",
+            """{"reads":[{"name":"v3GetUser","params":{"id":1}},"nope"]}""",
+        })
+        {
+            using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Post, "/json_adapter",
+                content: V3Http.Content(raw, "application/json"));
+            await V3Http.AssertProblemAsync(response, 400, "bad_request");
+        }
+    }
+
     [Fact]
     public async Task GetOnAWriteQueryIsA405Problem()
     {

@@ -73,6 +73,47 @@ Function JaHandleQueryV3(config, method)
             CStr(Request.QueryString("page")), CStr(Request.QueryString("size")), _
             CStr(Request.QueryString("total")))
     Else
+        ' Classify the body shape first (B.2.5): a `read`/`reads` body is a
+        ' read over POST and ignores the Idempotency-Key entirely, exactly
+        ' like a GET read. The body is read once here; a write keeps its
+        ' historical order below (key, content type, body).
+        Dim isReadShape, shapeCount
+        isReadShape = False
+        rawBody = JaReadRequestBodyUtf8()
+        If Err.Number <> 0 Then Err.Clear
+        Set payload = JaV3ParseWriteBody(rawBody)
+        If Not payload Is Nothing Then
+            If payload.Exists("read") Or payload.Exists("reads") Then
+                isReadShape = True
+            End If
+        End If
+        If isReadShape Then
+            If Not JaV3IsJsonContentType(Request.ServerVariables("CONTENT_TYPE")) Then
+                JaV3Result config, result, 415, "unsupported_type", "Unsupported type", "write body must be application/json"
+                Set JaHandleQueryV3 = result
+                Exit Function
+            End If
+            shapeCount = 0
+            If payload.Exists("read") Then shapeCount = shapeCount + 1
+            If payload.Exists("reads") Then shapeCount = shapeCount + 1
+            If payload.Exists("batch") Then shapeCount = shapeCount + 1
+            If payload.Exists("name") Then shapeCount = shapeCount + 1
+            If shapeCount <> 1 Then
+                JaV3Result config, result, 400, "bad_request", "Bad request", "a body must carry exactly one of read, reads, batch, or name"
+                Set JaHandleQueryV3 = result
+                Exit Function
+            End If
+            If payload.Exists("uploads") Then
+                JaV3Result config, result, 400, "bad_request", "Bad request", "uploads applies to writes only"
+                Set JaHandleQueryV3 = result
+                Exit Function
+            End If
+            If payload.Exists("read") Then
+                Set body = JaV3RunBodyRead(config, payload("read"))
+            Else
+                Set body = JaV3RunBatchReads(config, payload("reads"))
+            End If
+        Else
         ' A malformed Idempotency-Key is refused before anything runs (B.2.4).
         If JaIdempotencyKeyPresent() Then
             If Not JaIdempotencyKeyValid(JaIdempotencyKey()) Then
@@ -87,8 +128,6 @@ Function JaHandleQueryV3(config, method)
             Set JaHandleQueryV3 = result
             Exit Function
         End If
-        rawBody = JaReadRequestBodyUtf8()
-        Set payload = JaV3ParseWriteBody(rawBody)
         If payload Is Nothing Then
             JaV3Result config, result, 400, "bad_request", "Bad request", "write body must be a JSON object {name, params}"
             Set JaHandleQueryV3 = result
@@ -119,6 +158,7 @@ Function JaHandleQueryV3(config, method)
                 Exit Function
             End If
             Set body = JaV3RunWrite(config, CStr(JaDictGet(payload, "name", "")), JaDictGet(payload, "params", Nothing))
+        End If
         End If
     End If
 

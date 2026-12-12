@@ -7,6 +7,7 @@ import type {
   MutateResult,
   Paged,
   QueryOptions,
+  RequestOptions,
 } from './types';
 
 /**
@@ -67,6 +68,39 @@ export async function query<T = Record<string, unknown>>(
   options?: QueryOptions,
 ): Promise<T[] | Paged<T>> {
   const opts = options || {};
+  if (opts.body === true) {
+    // Body read (contract B.2.5): explicitly opted in, never automatic. The
+    // read object carries its real JSON types; the response is exactly what
+    // the same read answers over GET.
+    const read: Record<string, unknown> = { name };
+    if (params) {
+      read.params = params;
+    }
+    if (opts.filter && opts.filter.length > 0) {
+      read.filter = opts.filter;
+    }
+    if (opts.page !== undefined) {
+      read.page = opts.page;
+      if (opts.size !== undefined) {
+        read.size = opts.size;
+      }
+      if (opts.total === false) {
+        read.total = false;
+      }
+    }
+    const body = await send<{ data: T[]; page?: Paged<T>['page'] }>({
+      method: 'POST',
+      url: queryEndpoint(),
+      body: JSON.stringify({ read }),
+      contentType: 'application/json; charset=utf-8',
+      signal: opts.signal,
+      timeout: opts.timeout,
+    });
+    if (opts.page !== undefined) {
+      return { data: body.data, page: body.page as Paged<T>['page'] };
+    }
+    return body.data;
+  }
   let url = queryEndpoint();
   url = appendParam(url, 'name', name);
   if (params) {
@@ -232,5 +266,75 @@ export async function batch(
   if (opts.idempotencyKey !== undefined) {
     return body.results.map((result) => ({ ...result, replayed }));
   }
+  return body.results;
+}
+
+/**
+ * One entry of a {@link queryAll} batch read (contract B.2.6): shaped like
+ * the read object of a body read. `name` is required; everything else is
+ * optional with the same meaning as the GET read fields.
+ */
+export interface QueryAllEntry {
+  /** read query name from the server allowlist */
+  name: string;
+  /** named client parameter values bound to :name placeholders */
+  params?: QueryParams;
+  /** dynamic conditions on this entry */
+  filter?: Filter[];
+  /** 1-based page number; paging happens only when page is present */
+  page?: number;
+  /** page size; meaningful only with page */
+  size?: number;
+  /**
+   * Whether the adapter computes the total row count for a paged entry. The
+   * default (`true`) keeps today's response; `false` skips the COUNT and
+   * answers `page.hasMore` with no `total` (contract B.6). Meaningful only
+   * with page.
+   */
+  total?: boolean;
+}
+
+/**
+ * One batch-read entry result (contract B.2.6): the entry's HTTP status and
+ * its body. On 200 the body is the read's success body — `data` rows, plus
+ * the applied `page` envelope for a paged entry; on any other status it is
+ * that entry's problem body.
+ */
+export interface QueryAllResult {
+  /** the entry's HTTP status (200, or its problem status) */
+  status: number;
+  /** the entry's success body on 200; its problem body otherwise */
+  body: {
+    data?: unknown[];
+    page?: Paged<unknown>['page'];
+    [key: string]: unknown;
+  };
+}
+
+/** Options for a batch read. */
+export type QueryAllOptions = RequestOptions;
+
+/**
+ * queryAll runs 1 to 20 reads in one round trip (contract B.2.6). Entries
+ * are independent: each is authorized, validated and run on its own, in
+ * order, with no transaction across entries, and one entry failing does not
+ * stop the others. Resolves with one result per entry, in order; a failed
+ * entry's result carries that entry's problem body. Only a malformed
+ * envelope (not 1 to 20 entries) rejects from the server; transport
+ * failures reject with a JsonAdapterError as usual.
+ */
+export async function queryAll(
+  entries: QueryAllEntry[],
+  options?: QueryAllOptions,
+): Promise<QueryAllResult[]> {
+  const opts = options || {};
+  const body = await send<{ results: QueryAllResult[] }>({
+    method: 'POST',
+    url: queryEndpoint(),
+    body: JSON.stringify({ reads: entries }),
+    contentType: 'application/json; charset=utf-8',
+    signal: opts.signal,
+    timeout: opts.timeout,
+  });
   return body.results;
 }
