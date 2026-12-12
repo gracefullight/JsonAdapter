@@ -50,6 +50,7 @@ export {
   mutate,
   query,
   queryAll,
+  queryKeysetPages,
   where,
 } from './v3/query';
 export { configure } from './v3/settings';
