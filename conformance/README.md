@@ -216,7 +216,7 @@ database; the reset page then executes
    scratch site (it contains `config.asp` and `reset.asp`).
 
 The first run of this procedure (2025 / 2026-12-12) found and fixed the
-adapter bugs recorded in `CHANGELOG.md` under "Unreleased"; the suite
+adapter bugs recorded in `CHANGELOG.md` under "3.2.0"; the suite
 passes 69/69 against IIS Express + SQLite ODBC since.
 
 ## Adding a case
