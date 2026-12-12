@@ -1,0 +1,28 @@
+{
+  "name": "76-upload-extension-not-allowed",
+  "description": "A file whose extension is not in the type group's allowed list is 415 unsupported_type, even when its content is otherwise fine (contract B.9).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": {
+        "folder": "images",
+        "type": "image"
+      },
+      "file": {
+        "name": "cat.gif",
+        "content_type": "image/gif",
+        "fixture": "tiny-1x1.png"
+      }
+    }
+  },
+  "expect": {
+    "status": 415,
+    "body": {
+      "type": "about:blank",
+      "title": "Unsupported type",
+      "status": 415,
+      "code": "unsupported_type"
+    }
+  }
+}

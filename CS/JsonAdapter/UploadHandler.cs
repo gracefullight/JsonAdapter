@@ -82,7 +82,11 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
             JsonAdapterAuthResult verdict;
             try
             {
-                verdict = await auth.AuthorizeV3Async(new JsonAdapterAuthContext { Method = "POST", IsWrite = true, Http = http, Operation = "upload" }, cancellationToken);
+                // Go through the outcome form (which wraps AuthorizeV3Async
+                // by default) so a hook supplying server values is honoured
+                // here too, exactly as on the query paths.
+                var outcome = await auth.AuthorizeV3OutcomeAsync(new JsonAdapterAuthContext { Method = "POST", IsWrite = true, Http = http, Operation = "upload" }, cancellationToken);
+                verdict = outcome.Result;
             }
             catch (Exception e)
             {
@@ -144,7 +148,10 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
         }
         if (string.IsNullOrEmpty(typeName) || !uploads.Types.TryGetValue(typeName, out var type))
         {
-            throw new JaError("upload refused", $"upload type is not configured: {(typeName ?? "NULL")}", 200, "bad_request", 400);
+            // No configured rule group allows the upload: 415 unsupported_type,
+            // like a disallowed extension/MIME (contract B.9). The v2 status
+            // stays 200; only the v3 problem mapping changes.
+            throw new JaError("upload refused", $"upload type is not configured: {(typeName ?? "NULL")}", 200, "unsupported_type", 415);
         }
 
         // Real size from the received file, not the client's claim.

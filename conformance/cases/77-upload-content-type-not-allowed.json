@@ -1,0 +1,28 @@
+{
+  "name": "77-upload-content-type-not-allowed",
+  "description": "A file whose sniffed content type is not in the type group's allowed list is 415 unsupported_type, even when its extension is allowed (contract B.9).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": {
+        "folder": "doc",
+        "type": "document"
+      },
+      "file": {
+        "name": "notes.txt",
+        "content_type": "text/plain",
+        "fixture": "tiny-1x1.png"
+      }
+    }
+  },
+  "expect": {
+    "status": 415,
+    "body": {
+      "type": "about:blank",
+      "title": "Unsupported type",
+      "status": 415,
+      "code": "unsupported_type"
+    }
+  }
+}

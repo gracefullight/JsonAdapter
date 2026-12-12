@@ -1340,12 +1340,15 @@ header or `X-JA-Version: 3`).
 
 Rules (same as v2, restated):
 
-- Method: `POST` `multipart/form-data`.
+- Method: `POST` `multipart/form-data`. A request that is not
+  `multipart/form-data`, or that carries no `file` part, is refused with
+  `400 bad_request`.
 - `folder` MUST be a configured folder name mapped server-side to a storage
   location. The raw client string is never used as a path.
 - `type` is a client hint that selects a configured rule group. Allowed
   extensions, allowed MIME types, maximum size, and image dimension limits come
-  from server configuration.
+  from server configuration. A `type` that names no configured rule group is
+  refused with `415 unsupported_type`: no rules allow the upload.
 - The adapter MUST ignore client-claimed `size`, `width`, and `height` limits
   for enforcement; it measures real size and real image dimensions.
 - The adapter MUST determine MIME type from file content (sniffing) and MUST

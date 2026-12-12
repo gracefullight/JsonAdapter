@@ -1,0 +1,39 @@
+{
+  "name": "70-upload-valid-image",
+  "description": "A valid 1x1 PNG upload is stored under a server-generated name and answers 201 with the stored fields (contract B.9); only the generated name and the path built from it are matched.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": {
+        "folder": "images",
+        "type": "image"
+      },
+      "file": {
+        "name": "cat.png",
+        "content_type": "image/png",
+        "bytes_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+      }
+    }
+  },
+  "expect": {
+    "status": 201,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "file": {
+        "$matcher": "generatedFileName",
+        "extension": "png"
+      },
+      "folder": "images",
+      "size": 67,
+      "url": {
+        "$matcher": "generatedUrl",
+        "prefix": "/storage/images/"
+      }
+    }
+  }
+}

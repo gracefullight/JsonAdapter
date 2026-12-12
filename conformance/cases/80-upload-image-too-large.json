@@ -1,0 +1,28 @@
+{
+  "name": "80-upload-image-too-large",
+  "description": "An image over the configured dimension limit (3x3 against 2x2) is 413 too_large, the same status and code as an oversize file (contract B.9).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": {
+        "folder": "images",
+        "type": "image"
+      },
+      "file": {
+        "name": "wide.png",
+        "content_type": "image/png",
+        "fixture": "tiny-3x3.png"
+      }
+    }
+  },
+  "expect": {
+    "status": 413,
+    "body": {
+      "type": "about:blank",
+      "title": "Upload too large",
+      "status": 413,
+      "code": "too_large"
+    }
+  }
+}

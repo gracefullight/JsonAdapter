@@ -1,0 +1,30 @@
+{
+  "name": "88-upload-idempotency-key-refused",
+  "description": "An Idempotency-Key on an upload is refused 400 bad_request: idempotency is supported for writes and batches only (contract B.2.4/B.9).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": {
+      "Idempotency-Key": "conf-upload-88"
+    },
+    "upload": {
+      "fields": {
+        "folder": "doc"
+      },
+      "file": {
+        "name": "notes.txt",
+        "content_type": "text/plain",
+        "bytes_base64": "aGVsbG8gd29ybGQK"
+      }
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

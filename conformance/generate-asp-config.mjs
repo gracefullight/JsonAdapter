@@ -48,7 +48,7 @@ lines.push("' Do not edit by hand: regenerate it (see conformance/README.md).");
 lines.push('');
 lines.push('Function JaConfig()');
 lines.push(
-  '    Dim cfg, auth, paging, filters, hosts, mainHost, mainQueries, uploads, folders, docFolder, types, docType',
+  '    Dim cfg, auth, paging, filters, hosts, mainHost, mainQueries, uploads, folders, types',
 );
 lines.push('    Dim connections, queries3');
 lines.push('    Set cfg = Server.CreateObject("Scripting.Dictionary")');
@@ -111,22 +111,49 @@ for (const [name, query] of Object.entries(fixture.queries)) {
 }
 lines.push('    cfg.Add "queries", queries3');
 lines.push('');
+const uploadsFixture = fixture.uploads ?? {};
 lines.push('    Set uploads = Server.CreateObject("Scripting.Dictionary")');
 lines.push('    Set folders = Server.CreateObject("Scripting.Dictionary")');
-lines.push('    Set docFolder = Server.CreateObject("Scripting.Dictionary")');
-lines.push('    docFolder.Add "dir", "C:\\inetpub\\storage\\uploads\\doc"');
-lines.push('    docFolder.Add "url", "/storage/uploads/doc"');
-lines.push('    folders.Add "doc", docFolder');
+for (const [folderName, folder] of Object.entries(
+  uploadsFixture.folders ?? {},
+)) {
+  const varName = `${folderName.replace(/[^A-Za-z0-9_]/g, '')}Folder`;
+  lines.push(
+    `    Set ${varName} = Server.CreateObject("Scripting.Dictionary")`,
+  );
+  lines.push(
+    `    ${varName}.Add "dir", "C:\\ja-storage\\${folderName.replaceAll('"', '""')}"`,
+  );
+  lines.push(`    ${varName}.Add "url", ${aspString(folder.url ?? '')}`);
+  lines.push(`    folders.Add ${aspString(folderName)}, ${varName}`);
+}
 lines.push('    uploads.Add "folders", folders');
-lines.push('    uploads.Add "default_type", "document"');
-lines.push('    Set types = Server.CreateObject("Scripting.Dictionary")');
-lines.push('    Set docType = Server.CreateObject("Scripting.Dictionary")');
-lines.push('    docType.Add "extensions", Array("pdf", "txt", "csv")');
 lines.push(
-  '    docType.Add "mime_types", Array("application/pdf", "text/plain", "text/csv")',
+  `    uploads.Add "default_type", ${aspString(uploadsFixture.default_type ?? 'document')}`,
 );
-lines.push('    docType.Add "max_size", 20971520');
-lines.push('    types.Add "document", docType');
+lines.push('    Set types = Server.CreateObject("Scripting.Dictionary")');
+for (const [typeName, type] of Object.entries(uploadsFixture.types ?? {})) {
+  const varName = `${typeName.replace(/[^A-Za-z0-9_]/g, '')}Type`;
+  lines.push(
+    `    Set ${varName} = Server.CreateObject("Scripting.Dictionary")`,
+  );
+  lines.push(
+    `    ${varName}.Add "extensions", Array(${(type.extensions ?? []).map(aspString).join(', ')})`,
+  );
+  lines.push(
+    `    ${varName}.Add "mime_types", Array(${(type.mime_types ?? []).map(aspString).join(', ')})`,
+  );
+  if (type.max_size !== undefined) {
+    lines.push(`    ${varName}.Add "max_size", ${Number(type.max_size)}`);
+  }
+  if (type.max_width !== undefined) {
+    lines.push(`    ${varName}.Add "max_width", ${Number(type.max_width)}`);
+  }
+  if (type.max_height !== undefined) {
+    lines.push(`    ${varName}.Add "max_height", ${Number(type.max_height)}`);
+  }
+  lines.push(`    types.Add ${aspString(typeName)}, ${varName}`);
+}
 lines.push('    uploads.Add "types", types');
 lines.push('    cfg.Add "uploads", uploads');
 lines.push('');

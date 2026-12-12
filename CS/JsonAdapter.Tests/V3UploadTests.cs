@@ -98,6 +98,18 @@ public sealed class V3UploadTests
     }
 
     [Fact]
+    public async Task UnknownUploadTypeIsA415Problem()
+    {
+        // No configured rule group allows the upload: 415 unsupported_type,
+        // like a disallowed extension/MIME (contract B.9). Shared
+        // conformance case 75 pins the same mapping in every adapter.
+        using var harness = new UploadHarness();
+        using var response = await UploadRawAsync(harness, "notes.txt", "hello\n"u8.ToArray(), fields: [("folder", "doc"), ("type", "bogus")]);
+        await V3Http.AssertProblemAsync(response, 415, "unsupported_type");
+        Assert.Empty(Directory.GetFiles(harness.UploadDir));
+    }
+
+    [Fact]
     public async Task MissingFolderIsA400Problem()
     {
         using var harness = new UploadHarness();

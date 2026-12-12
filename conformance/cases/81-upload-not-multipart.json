@@ -1,0 +1,24 @@
+{
+  "name": "81-upload-not-multipart",
+  "description": "A request that is not multipart/form-data is refused 400 bad_request (contract B.9: method POST multipart/form-data).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "folder": "images",
+      "type": "image"
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

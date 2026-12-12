@@ -13,6 +13,9 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.Locale;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,9 +31,13 @@ import static org.junit.jupiter.api.Assertions.*;
  * fixture's schema before every case (and every repeat/after step), the
  * adapter config is built from the fixture, and the auth hook (fixture
  * auth.header) selects the outcome per request header. Failures report the
- * case file name. Exact comparison by default; {"$matcher":"anyOf",...} is
- * the only remaining matcher (rolled-back insert ids, contract B.2.2);
- * {"$matcher":"problem",...} is still understood but no case uses it.
+ * case file name. Exact comparison by default; {"$matcher":"anyOf",...} remains
+ * for rolled-back insert ids (contract B.2.2), and
+ * {"$matcher":"generatedFileName"} / {"$matcher":"generatedUrl"} match the
+ * server-generated upload name/path (contract B.9); {"$matcher":"problem",...}
+ * is still understood but no case uses it. Upload cases run against the
+ * UploadServlet with the fixture's upload policy, stored into a per-case
+ * scratch directory removed afterwards.
  */
 public class V3ConformanceTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -61,12 +68,19 @@ public class V3ConformanceTest {
                 JsonNode kase = MAPPER.readTree(Files.readString(file));
                 String name = file.getFileName().toString();
                 reseed(fixture);
-                runStep(fixture, name, kase, kase.get("request"), kase.get("expect"), failures, "request");
-                if (kase.has("repeat")) {
-                    runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat");
-                }
-                if (kase.has("after")) {
-                    runStep(fixture, name, kase, kase.get("after"), kase.get("expect_after"), failures, "after");
+                // Uploads land in a per-case scratch directory, removed when
+                // the case (and its repeat/after observations) is done.
+                Path scratch = Files.createTempDirectory("ja_conf_uploads_");
+                try {
+                    runStep(fixture, name, kase, kase.get("request"), kase.get("expect"), failures, "request", scratch);
+                    if (kase.has("repeat")) {
+                        runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat", scratch);
+                    }
+                    if (kase.has("after")) {
+                        runStep(fixture, name, kase, kase.get("after"), kase.get("expect_after"), failures, "after", scratch);
+                    }
+                } finally {
+                    deleteTree(scratch);
                 }
             }
         }
@@ -74,20 +88,26 @@ public class V3ConformanceTest {
     }
 
     private void runStep(JsonNode fixture, String fileName, JsonNode kase, JsonNode request, JsonNode expect,
-                         List<String> failures, String label) throws Exception {
+                         List<String> failures, String label, Path scratch) throws Exception {
         if (request == null || expect == null) {
             return;
         }
         // The caller reseeds once per case; repeat/after steps run against
         // the state the first request left behind.
-        AdapterConfig config = buildConfig(fixture);
+        AdapterConfig config = buildConfig(fixture, scratch);
         String authMode = authModeOf(request, fixture);
-        JsonAdapterServlet servlet = new JsonAdapterServlet();
-        servlet.initForTestAuthorizer(config, authMode == null ? null : new HeaderAuth(fixture));
-
-        FakeServletSupport.FakeRequest req = buildRequest(request);
         FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
-        servlet.service(req, resp);
+        if (isUploadRequest(request)) {
+            UploadServlet servlet = new UploadServlet();
+            servlet.initForTestAuthorizer(config, authMode == null ? null : new HeaderAuth(fixture));
+            FakeServletSupport.FakeRequest req = buildUploadRequest(request);
+            servlet.service(req, resp);
+        } else {
+            JsonAdapterServlet servlet = new JsonAdapterServlet();
+            servlet.initForTestAuthorizer(config, authMode == null ? null : new HeaderAuth(fixture));
+            FakeServletSupport.FakeRequest req = buildRequest(request);
+            servlet.service(req, resp);
+        }
 
         assertStep(fileName, label, expect, resp, failures);
     }
@@ -232,7 +252,7 @@ public class V3ConformanceTest {
         }
     }
 
-    private AdapterConfig buildConfig(JsonNode fixture) {
+    private AdapterConfig buildConfig(JsonNode fixture, Path scratch) throws Exception {
         AdapterConfig cfg = new AdapterConfig();
         cfg.debug = fixture.path("debug").asBoolean(false);
         cfg.defaultHost = "main";
@@ -277,7 +297,123 @@ public class V3ConformanceTest {
             addStrings(qc.filters, q.get("filters"));
             cfg.hosts.get(connection).queries.put(name, qc);
         }
+
+        // Upload policy from the fixture: folders point at the per-case
+        // scratch subdirectories (created here); the adapter refuses an
+        // upload into a folder that does not exist.
+        JsonNode uploads = fixture.path("uploads");
+        cfg.uploadDefaultType = uploads.path("default_type").asText("document");
+        Iterator<Map.Entry<String, JsonNode>> folders = uploads.path("folders").fields();
+        while (folders.hasNext()) {
+            Map.Entry<String, JsonNode> folder = folders.next();
+            Path dir = scratch.resolve(folder.getKey());
+            Files.createDirectories(dir);
+            AdapterConfig.UploadFolder uf = new AdapterConfig.UploadFolder();
+            uf.dir = dir.toString();
+            uf.url = folder.getValue().path("url").asText("");
+            cfg.uploadFolders.put(folder.getKey(), uf);
+        }
+        Iterator<Map.Entry<String, JsonNode>> types = uploads.path("types").fields();
+        while (types.hasNext()) {
+            Map.Entry<String, JsonNode> typeEntry = types.next();
+            JsonNode t = typeEntry.getValue();
+            AdapterConfig.UploadType ut = new AdapterConfig.UploadType();
+            addStrings(ut.extensions, t.get("extensions"));
+            addStrings(ut.mimeTypes, t.get("mime_types"));
+            ut.maxSize = t.path("max_size").asLong(0);
+            ut.maxWidth = t.path("max_width").asInt(0);
+            ut.maxHeight = t.path("max_height").asInt(0);
+            cfg.uploadTypes.put(typeEntry.getKey(), ut);
+        }
         return cfg;
+    }
+
+    /**
+     * An upload case is one with an "upload" block (multipart), or the
+     * not-multipart upload (case 81: a POST naming the upload fields with a
+     * non-multipart content type). Everything else is a query case.
+     */
+    private boolean isUploadRequest(JsonNode request) {
+        if (request.has("upload")) {
+            return true;
+        }
+        String method = request.path("method").asText("GET");
+        String contentType = request.path("headers").path("Content-Type").asText("");
+        if (!"POST".equalsIgnoreCase(method) || contentType.isBlank()
+                || contentType.toLowerCase(Locale.ROOT).contains("multipart/form-data")) {
+            return false;
+        }
+        return request.path("body").has("folder") || request.path("body").has("type");
+    }
+
+    /**
+     * Builds the multipart/form-data body for an upload case and hands it to
+     * the UploadServlet as one raw part each: the form fields become
+     * parameters, the file part (bytes from bytes_base64 or a named fixture
+     * under conformance/files) becomes the "file" part. The container would
+     * normally parse this; the fake request can only carry the pieces the
+     * adapter reads, so the parse happens here. A case without a file part
+     * sends fields only. The not-multipart case goes through as a plain JSON
+     * body with its declared content type.
+     */
+    private FakeServletSupport.FakeRequest buildUploadRequest(JsonNode request) throws Exception {
+        String method = request.path("method").asText("POST");
+        String body = request.has("body") ? request.get("body").toString() : null;
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, null, body);
+        req.header("X-JA-Version", request.path("headers").path("X-JA-Version").asText("3"));
+        if (request.has("headers")) {
+            Iterator<Map.Entry<String, JsonNode>> fields = request.get("headers").fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                if (!"Content-Type".equalsIgnoreCase(field.getKey())) {
+                    req.header(field.getKey(), field.getValue().asText());
+                }
+            }
+        }
+        if (!request.has("upload")) {
+            if (request.has("headers") && request.get("headers").has("Content-Type")) {
+                req.contentType(request.get("headers").get("Content-Type").asText());
+            } else if (body != null) {
+                req.contentType("application/json; charset=UTF-8");
+            }
+            return req;
+        }
+        req.contentType("multipart/form-data; boundary=----ja-conformance");
+        JsonNode upload = request.get("upload");
+        if (upload.has("fields")) {
+            Iterator<Map.Entry<String, JsonNode>> fields = upload.get("fields").fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                req.param(field.getKey(), field.getValue().asText());
+            }
+        }
+        if (upload.has("file")) {
+            JsonNode file = upload.get("file");
+            byte[] bytes = uploadFileBytes(file);
+            String declared = file.path("content_type").asText("application/octet-stream");
+            req.part("file", new FakeServletSupport.FakePart(
+                    file.path("name").asText(""), bytes, declared));
+        }
+        return req;
+    }
+
+    private byte[] uploadFileBytes(JsonNode file) throws IOException {
+        if (file.has("fixture")) {
+            String name = Path.of(file.get("fixture").asText()).getFileName().toString();
+            return Files.readAllBytes(ROOT.resolve("conformance/files").resolve(name));
+        }
+        return Base64.getDecoder().decode(file.path("bytes_base64").asText(""));
+    }
+
+    private static void deleteTree(Path root) throws IOException {
+        if (root == null || !Files.exists(root)) {
+            return;
+        }
+        try (var stream = Files.walk(root)) {
+            for (Path p : stream.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(p);
+            }
+        }
     }
 
     private void addStrings(List<String> target, JsonNode node) {
@@ -299,6 +435,29 @@ public class V3ConformanceTest {
                     if (matches(option, actual)) return true;
                 }
                 return false;
+            }
+            if ("generatedFileName".equals(matcher)) {
+                if (actual == null || !actual.isTextual()) return false;
+                String name = actual.asText();
+                String extension = expected.path("extension").asText("");
+                // A plain generated name only: a hex stem (adapters differ
+                // in its length), one dot, the validated extension — no
+                // separator or dot segment survives (B.9).
+                int dot = name.lastIndexOf('.');
+                return dot > 0
+                        && name.substring(dot + 1).equals(extension)
+                        && name.substring(0, dot).matches("[0-9a-f]{8,}");
+            }
+            if ("generatedUrl".equals(matcher)) {
+                if (actual == null || !actual.isTextual()) return false;
+                String url = actual.asText();
+                String prefix = expected.path("prefix").asText("");
+                if (!url.startsWith(prefix)) return false;
+                String tail = url.substring(prefix.length());
+                int dot = tail.lastIndexOf('.');
+                return dot > 0
+                        && tail.substring(0, dot).matches("[0-9a-f]{8,}")
+                        && tail.substring(dot + 1).matches("[A-Za-z0-9]+");
             }
             if ("problem".equals(matcher)) {
                 return actual != null && actual.isObject()

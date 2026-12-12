@@ -1,0 +1,30 @@
+{
+  "name": "87-upload-version-unsupported",
+  "description": "An unsupported X-JA-Version on the upload endpoint is refused 400 bad_request before anything runs (contract B.1).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": {
+      "X-JA-Version": "9"
+    },
+    "upload": {
+      "fields": {
+        "folder": "doc"
+      },
+      "file": {
+        "name": "notes.txt",
+        "content_type": "text/plain",
+        "bytes_base64": "aGVsbG8gd29ybGQK"
+      }
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

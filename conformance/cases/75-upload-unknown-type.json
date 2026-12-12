@@ -1,0 +1,28 @@
+{
+  "name": "75-upload-unknown-type",
+  "description": "An upload whose type hint names no configured rule group is 415 unsupported_type (contract B.7/B.9).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": {
+        "folder": "doc",
+        "type": "bogus"
+      },
+      "file": {
+        "name": "notes.txt",
+        "content_type": "text/plain",
+        "bytes_base64": "aGVsbG8gd29ybGQK"
+      }
+    }
+  },
+  "expect": {
+    "status": 415,
+    "body": {
+      "type": "about:blank",
+      "title": "Unsupported type",
+      "status": 415,
+      "code": "unsupported_type"
+    }
+  }
+}

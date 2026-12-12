@@ -13,9 +13,13 @@ use PHPUnit\Framework\TestCase;
  * fixture's schema before every case (and every repeat/after step), the
  * adapter config is built from the fixture, and the auth hook (fixture
  * `auth.header`) selects the outcome per request header. Failures report the
- * case file name. Exact comparison by default; {"$matcher":"anyOf",...} is
- * the only remaining matcher (rolled-back insert ids, contract B.2.2);
- * {"$matcher":"problem",...} is still understood but no case uses it.
+ * case file name. Exact comparison by default; {"$matcher":"anyOf",...} remains
+ * for rolled-back insert ids (contract B.2.2), and {"$matcher":"generatedFileName"}
+ * / {"$matcher":"generatedUrl"} match the server-generated upload name/path
+ * (contract B.9); {"$matcher":"problem",...} is still understood but no case
+ * uses it. Upload cases run in process through ja_handle_upload /
+ * ja_handle_upload_v3 with the fixture's upload policy, stored into a per-run
+ * scratch directory removed in tearDown.
  */
 final class V3ConformanceTest extends TestCase
 {
@@ -27,6 +31,8 @@ final class V3ConformanceTest extends TestCase
 
     private string $casesDir;
 
+    private string $uploadScratch;
+
     protected function setUp(): void
     {
         $root = dirname(__DIR__, 2);
@@ -34,6 +40,8 @@ final class V3ConformanceTest extends TestCase
         $this->casesDir = $root . '/conformance/cases';
         $this->dbFile = (string) tempnam(sys_get_temp_dir(), 'ja_conf_db_');
         $this->otherDbFile = (string) tempnam(sys_get_temp_dir(), 'ja_conf_other_db_');
+        $this->uploadScratch = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'ja_conf_uploads_' . bin2hex(random_bytes(8));
+        mkdir($this->uploadScratch);
         $this->reseed();
     }
 
@@ -41,6 +49,14 @@ final class V3ConformanceTest extends TestCase
     {
         @unlink($this->dbFile);
         @unlink($this->otherDbFile);
+        if (is_dir($this->uploadScratch)) {
+            foreach (glob($this->uploadScratch . '/{images,doc}/*', GLOB_BRACE) ?: [] as $stored) {
+                @unlink($stored);
+            }
+            @rmdir($this->uploadScratch . '/images');
+            @rmdir($this->uploadScratch . '/doc');
+            @rmdir($this->uploadScratch);
+        }
     }
 
     public static function caseProvider(): array
@@ -156,6 +172,26 @@ final class V3ConformanceTest extends TestCase
             };
         }
 
+        $uploads = $this->fixture['uploads'] ?? null;
+        $uploadConfig = null;
+        if (is_array($uploads)) {
+            $folders = [];
+            foreach (($uploads['folders'] ?? []) as $name => $folder) {
+                // The fixture names folders by url only; the harness points
+                // each at its per-run scratch subdirectory.
+                $dir = $this->uploadScratch . DIRECTORY_SEPARATOR . $name;
+                if (!is_dir($dir)) {
+                    mkdir($dir);
+                }
+                $folders[$name] = ['dir' => $dir, 'url' => $folder['url'] ?? ''];
+            }
+            $uploadConfig = [
+                'folders' => $folders,
+                'default_type' => $uploads['default_type'] ?? 'document',
+                'types' => $uploads['types'] ?? [],
+            ];
+        }
+
         return [
             'debug' => $this->fixture['debug'] ?? false,
             'log' => null,
@@ -168,6 +204,7 @@ final class V3ConformanceTest extends TestCase
             'filters' => ['max_in_values' => $this->fixture['filters']['max_in_values']],
             'hosts' => $hosts,
             'v3' => ['queries' => $queries],
+            'uploads' => $uploadConfig,
         ];
     }
 
@@ -228,6 +265,10 @@ final class V3ConformanceTest extends TestCase
                 return [$e->status, ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage(), $e->step), 'application/problem+json; charset=utf-8', []];
             }
 
+            if (isset($request['upload']) || $this->isUploadRequest($request)) {
+                return $this->dispatchUpload($config, $version, $method, $request, $headers);
+            }
+
             if ($version === 'v2') {
                 $payload = $this->v2Payload($request);
                 [$v2Status, $v2Body] = ja_handle_query($config, $method, $payload);
@@ -257,6 +298,118 @@ final class V3ConformanceTest extends TestCase
                 $_SERVER['HTTP_X_CONFORMANCE_DENY_STEP'] = $previousDeny;
             }
         }
+    }
+
+    /**
+     * A case targets the upload endpoint when it carries an `upload` block
+     * (multipart) or is the not-multipart upload (case 81: a POST whose body
+     * names the upload fields with a non-multipart content type).
+     */
+    private function isUploadRequest(array $request): bool
+    {
+        $method = strtoupper((string) ($request['method'] ?? 'GET'));
+        if ($method !== 'POST' || !isset($request['body']) || !is_array($request['body'])) {
+            return false;
+        }
+        $contentType = strtolower((string) ($request['headers']['Content-Type'] ?? ''));
+        if ($contentType === '' || str_contains($contentType, 'multipart/form-data')) {
+            return false;
+        }
+        return isset($request['body']['folder']) || isset($request['body']['type']);
+    }
+
+    /**
+     * Runs one upload case in process through the upload handler,
+     * mirroring upload.php's dispatch: v3 gets the problem mapping, v2 the
+     * legacy envelope. The multipart body is built from the case's fields
+     * and file part (bytes_base64 or a named fixture under
+     * conformance/files), written to a temp file so the handler stores a
+     * regular file exactly like the per-adapter upload tests.
+     *
+     * @return array{0: int, 1: array, 2: string, 3: array<string, string>}
+     */
+    private function dispatchUpload(array $config, string $version, string $method, array $request, array $headers): array
+    {
+        $key = $headers['Idempotency-Key'] ?? null;
+        if ($version === 'v3' && $method !== 'POST') {
+            $problem = new JaV3Problem('Wrong method', 405, 'wrong_method', 'upload requires POST');
+            return [$problem->status, ja_v3_error_body($config, $problem->title, $problem->status, $problem->errorCode, $problem->getMessage(), $problem->step), 'application/problem+json; charset=utf-8', []];
+        }
+        if ($version === 'v2' && $method !== 'POST') {
+            return [405, ja_error_response($config, 'method not allowed'), 'application/json; charset=utf-8', []];
+        }
+
+        if (!isset($request['upload'])) {
+            // Not multipart (case 81): the endpoint never sees a file part.
+            if ($version === 'v3') {
+                $problem = new JaV3Problem('Bad request', 400, 'bad_request', 'missing multipart boundary');
+                return [$problem->status, ja_v3_error_body($config, $problem->title, $problem->status, $problem->errorCode, $problem->getMessage(), $problem->step), 'application/problem+json; charset=utf-8', []];
+            }
+            return [200, ja_error_response($config, 'upload refused'), 'application/json; charset=utf-8', []];
+        }
+
+        // The auth header the hook reads must reach ja_request_headers(),
+        // which reads $_SERVER on CLI: publish it for the dispatch.
+        $previousHttpAuth = $_SERVER['HTTP_X_CONF_AUTH'] ?? null;
+        if (isset($headers['X-Conformance-Auth'])) {
+            $_SERVER['HTTP_X_CONF_AUTH'] = (string) $headers['X-Conformance-Auth'];
+        }
+        $tmpFiles = [];
+        try {
+            $upload = $request['upload'];
+            $post = [];
+            foreach (($upload['fields'] ?? []) as $fieldName => $fieldValue) {
+                $post[(string) $fieldName] = (string) $fieldValue;
+            }
+            [$files, $tmpFiles] = $this->uploadFiles($upload['file'] ?? null);
+            if ($version === 'v3') {
+                [$status, $body, $contentType] = ja_handle_upload_v3($config, $files, $post, false, $key !== null ? (string) $key : null) + [2 => 'application/json; charset=utf-8'];
+                return [$status, $body, $contentType, []];
+            }
+            [$status, $body] = ja_handle_upload($config, $files, $post, false);
+            return [$status, $body, 'application/json; charset=utf-8', []];
+        } finally {
+            foreach ($tmpFiles as $tmpFile) {
+                @unlink($tmpFile);
+            }
+            if ($previousHttpAuth === null) {
+                unset($_SERVER['HTTP_X_CONF_AUTH']);
+            } else {
+                $_SERVER['HTTP_X_CONF_AUTH'] = $previousHttpAuth;
+            }
+        }
+    }
+
+    /**
+     * Builds the $_FILES-shaped array for one case file part: bytes from
+     * bytes_base64 or a named fixture under conformance/files, written to a
+     * temp file the handler can store.
+     *
+     * @return array{0: array, 1: list<string>}
+     */
+    private function uploadFiles(mixed $file): array
+    {
+        if (!is_array($file)) {
+            return [[], []];
+        }
+        if (isset($file['fixture'])) {
+            $path = dirname(__DIR__, 2) . '/conformance/files/' . basename((string) $file['fixture']);
+            $bytes = (string) file_get_contents($path);
+        } else {
+            $bytes = (string) base64_decode((string) ($file['bytes_base64'] ?? ''), true);
+        }
+        $tmp = (string) tempnam(sys_get_temp_dir(), 'ja_conf_upload_');
+        file_put_contents($tmp, $bytes);
+        $files = [
+            'file' => [
+                'name' => (string) ($file['name'] ?? ''),
+                'type' => (string) ($file['content_type'] ?? 'application/octet-stream'),
+                'tmp_name' => $tmp,
+                'error' => UPLOAD_ERR_OK,
+                'size' => strlen($bytes),
+            ],
+        ];
+        return [$files, [$tmp]];
     }
 
     private function authModeFor(array $headers): ?string
@@ -327,6 +480,23 @@ final class V3ConformanceTest extends TestCase
                     }
                 }
                 self::fail($path . ': expected one of ' . json_encode($expected['of'] ?? []) . ', got ' . json_encode($actual));
+            }
+            if ($kind === 'generatedFileName') {
+                $extension = (string) ($expected['extension'] ?? '');
+                // A plain generated name only: a hex stem (adapters differ
+                // in its length), one dot, the validated extension — no
+                // separator or dot segment survives (B.9).
+                if (is_string($actual) && preg_match('/^[0-9a-f]{8,}\.' . preg_quote($extension, '/') . '$/', $actual) === 1) {
+                    return;
+                }
+                self::fail($path . ': expected a generated file name ending .' . $extension . ', got ' . json_encode($actual));
+            }
+            if ($kind === 'generatedUrl') {
+                $prefix = (string) ($expected['prefix'] ?? '');
+                if (is_string($actual) && str_starts_with($actual, $prefix) && preg_match('/^[0-9a-f]{8,}\.[a-z0-9]+$/', substr($actual, strlen($prefix))) === 1) {
+                    return;
+                }
+                self::fail($path . ': expected a url under ' . $prefix . ' ending in a generated name, got ' . json_encode($actual));
             }
             if ($kind === 'problem') {
                 $actual = is_array($actual) ? $actual : [];
