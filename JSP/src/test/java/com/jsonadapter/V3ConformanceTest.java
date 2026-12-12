@@ -406,11 +406,13 @@ public class V3ConformanceTest {
         @Override
         public Map<String, Object> serverParams(Map<String, Object> context, jakarta.servlet.http.HttpServletRequest request) {
             String mode = request.getHeader("X-Conformance-Auth");
+            String diag = "DIAGSP mode=" + mode + " name=" + context.get("name");
             if (mode == null || mode.isBlank()) {
                 mode = "allow";
             }
             JsonNode entry = values.path(mode);
             if (!"allow".equals(entry.path("result").asText("allow"))) {
+                System.out.println(diag + " -> empty (result=" + entry.path("result").asText("?") + ")");
                 return Map.of();
             }
             Map<String, Object> out = new LinkedHashMap<>();
@@ -430,6 +432,7 @@ public class V3ConformanceTest {
                 }
                 out.put(field.getKey(), plain);
             }
+            System.out.println(diag + " -> " + out);
             return out;
         }
     }
