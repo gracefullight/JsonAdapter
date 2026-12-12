@@ -186,12 +186,21 @@ Function JaMergeBindings(originalSql, paramsDict, filterValues)
         beforeCount = JaCountSubstring(Left(originalSql, markerPos - 1), "?")
     End If
 
-    pCount = CInt(paramsDict("__count"))
-    If pCount = 0 And paramsDict.Count > 0 Then
-        ' paramsDict may not carry __count; fall back to Count.
+    ' Never read a missing Dictionary key to test for it: the read itself
+    ' auto-creates the key with Empty, which then inflates paramsDict.Count
+    ' by one (JaNormalizeParams does not carry __count in items; only its
+    ' result dictionary has "count"). A phantom __count made every v2
+    ' parameter count read one too high ("got 2" for one value).
+    If paramsDict.Exists("__count") Then
+        pCount = CInt(paramsDict("__count"))
+    Else
         pCount = CInt(paramsDict.Count)
     End If
-    fCount = CInt(filterValues("__count"))
+    If filterValues.Exists("__count") Then
+        fCount = CInt(filterValues("__count"))
+    Else
+        fCount = 0
+    End If
 
     Set merged = Server.CreateObject("Scripting.Dictionary")
 

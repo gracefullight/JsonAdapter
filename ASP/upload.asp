@@ -2,14 +2,16 @@
 <%
 Option Explicit
 Response.CodePage = 65001
-Response.Charset = "utf-8"
 
 ' JsonAdapter upload endpoint (Classic ASP / VBScript).
 ' Deploy next to the built JsonAdapter script, with a config.asp beside it
 ' (copy config.example.asp). Contract: docs/backend-contract.md.
 '
-' UNVERIFIED: Classic ASP cannot run in GitHub Actions. Test in a real IIS
-' environment before production use.
+' Classic ASP cannot run in GitHub Actions, so this adapter is verified
+' only by the static checks (scripts/check-asp.py) and by manual runs
+' against the shared conformance suite on a Windows/IIS machine (see
+' ../conformance/README.md). Test in your IIS environment before
+' production use.
 %>
 <!--#include file="inc/ja_json.asp"-->
 <!--#include file="inc/ja_http.asp"-->

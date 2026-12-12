@@ -24,32 +24,44 @@ End Function
 
 Sub JaSendJson(statusCode, body)
     Response.Status = CStr(statusCode)
+    ' The charset rides in ContentType only: also setting Response.Charset
+    ' makes IIS append a second "; Charset=utf-8" to the header.
     Response.ContentType = "application/json; charset=utf-8"
-    Response.Charset = "utf-8"
     Response.AddHeader "X-Content-Type-Options", "nosniff"
-    Response.AddHeader "Cache-Control", "no-store"
+    ' The CacheControl property, not AddHeader: IIS appends ",private" to a
+    ' Cache-Control set through AddHeader, but sends the property verbatim.
+    Response.CacheControl = "no-store"
     Response.Write JaJsonStringify(body)
 End Sub
 
 Sub JaSendProblem(statusCode, body)
     Response.Status = CStr(statusCode)
+    ' Charset only in ContentType, CacheControl property: see JaSendJson.
     Response.ContentType = "application/problem+json; charset=utf-8"
-    Response.Charset = "utf-8"
     Response.AddHeader "X-Content-Type-Options", "nosniff"
-    Response.AddHeader "Cache-Control", "no-store"
+    Response.CacheControl = "no-store"
     Response.Write JaJsonStringify(body)
 End Sub
 
 ' Idempotency replay answer (contract B.2.4): the stored success body with
 ' the Idempotency-Replayed header. Used by the v3 write paths.
 Sub JaSendReplay(body)
+    ' "__replayed" is an internal transport flag (JaV3ResolveIdempotency
+    ' tags the parsed stored body with it so JaHandleQueryV3 picks this
+    ' sender); it is not part of the stored response and must not reach
+    ' the wire -- the stored body goes out verbatim.
+    Dim wireBody
+    Set wireBody = body
+    If JaIsDict(wireBody) Then
+        If wireBody.Exists("__replayed") Then wireBody.Remove "__replayed"
+    End If
     Response.Status = "200"
+    ' Charset only in ContentType, CacheControl property: see JaSendJson.
     Response.ContentType = "application/json; charset=utf-8"
-    Response.Charset = "utf-8"
     Response.AddHeader "X-Content-Type-Options", "nosniff"
-    Response.AddHeader "Cache-Control", "no-store"
+    Response.CacheControl = "no-store"
     Response.AddHeader "Idempotency-Replayed", "true"
-    Response.Write JaJsonStringify(body)
+    Response.Write JaJsonStringify(wireBody)
 End Sub
 
 Function JaErrorBody(config, message, detail)
@@ -259,7 +271,11 @@ End Function
 Function JaRequestHeaders()
     Dim headers, key, value, name
     Set headers = Server.CreateObject("Scripting.Dictionary")
-    ' Expose common headers used by the contract/auth hook.
+    ' Expose every request header to the auth hook, not just a fixed few:
+    ' the contract hands the hook the request headers, and a site hook may
+    ' key on any custom header (a CSRF token, a conformance selector, ...).
+    ' The seven names below were the old fixed set and keep their exact
+    ' spelling for existing hooks; enumeration adds the rest.
     JaAddHeader headers, "Origin", Request.ServerVariables("HTTP_ORIGIN")
     JaAddHeader headers, "Referer", Request.ServerVariables("HTTP_REFERER")
     JaAddHeader headers, "Content-Type", Request.ServerVariables("CONTENT_TYPE")
@@ -267,7 +283,46 @@ Function JaRequestHeaders()
     JaAddHeader headers, "X-Ja-Calltime", Request.ServerVariables("HTTP_X_JA_CALLTIME")
     JaAddHeader headers, "X-JA-Version", Request.ServerVariables("HTTP_X_JA_VERSION")
     JaAddHeader headers, "Idempotency-Key", Request.ServerVariables("HTTP_IDEMPOTENCY_KEY")
+    On Error Resume Next
+    For Each key In Request.ServerVariables
+        If Left(UCase(CStr(key)), 5) = "HTTP_" Then
+            name = JaHeaderNameFromServerVar(CStr(key))
+            If name <> "" Then
+                If Not headers.Exists(name) Then
+                    JaAddHeader headers, name, Request.ServerVariables(CStr(key))
+                End If
+            End If
+        End If
+    Next
+    Err.Clear
+    On Error GoTo 0
     Set JaRequestHeaders = headers
+End Function
+
+' HTTP_X_CONFORMANCE_AUTH -> "X-Conformance-Auth": strip the HTTP_ prefix
+' and title-case each underscore-separated segment (first letter upper,
+' rest lower), so the name matches the header as sent. Single-letter
+' segments stay upper-case ("x" -> "X", "ja" -> "Ja" is NOT special-cased;
+' the fixed names above keep their historical spelling).
+Function JaHeaderNameFromServerVar(serverVar)
+    Dim rest, parts, i, seg, out
+    JaHeaderNameFromServerVar = ""
+    rest = Mid(CStr(serverVar), 6)
+    If rest = "" Then Exit Function
+    parts = Split(rest, "_")
+    out = ""
+    For i = 0 To UBound(parts)
+        seg = CStr(parts(i))
+        If seg <> "" Then
+            If out <> "" Then out = out & "-"
+            If Len(seg) = 1 Then
+                out = out & UCase(seg)
+            Else
+                out = out & UCase(Left(seg, 1)) & LCase(Mid(seg, 2))
+            End If
+        End If
+    Next
+    JaHeaderNameFromServerVar = out
 End Function
 
 Sub JaAddHeader(dict, name, value)

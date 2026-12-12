@@ -83,7 +83,7 @@ Function JaHandleQueryV3(config, method)
         End If
         ' POST write: a JSON content type is required (B.2.2).
         If Not JaV3IsJsonContentType(Request.ServerVariables("CONTENT_TYPE")) Then
-            JaV3Result config, result, 415, "unsupported_type", "Unsupported media type", "write body must be application/json"
+            JaV3Result config, result, 415, "unsupported_type", "Unsupported type", "write body must be application/json"
             Set JaHandleQueryV3 = result
             Exit Function
         End If

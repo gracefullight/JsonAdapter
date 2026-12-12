@@ -5,8 +5,10 @@
 ' auth hook are described in README.md; the full contract lives in
 ' ../docs/backend-contract.md.
 '
-' This adapter is UNVERIFIED: Classic ASP cannot run in GitHub Actions, so it
-' has not been executed in CI. Review and test it in your IIS environment.
+' Classic ASP cannot run in GitHub Actions, so this adapter is verified
+' only by the static checks (scripts/check-asp.py) and by manual runs
+' against the shared conformance suite on a Windows/IIS machine (see
+' ../conformance/README.md). Test it in your IIS environment.
 
 Function JaConfig()
     Dim cfg, auth, paging, filters, hosts, mainHost, mainQueries, uploads, folders, docFolder, types, imageType, docType

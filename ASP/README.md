@@ -1,8 +1,8 @@
-# Classic ASP adapter (unverified)
+# Classic ASP adapter
 
 This is the Classic ASP (VBScript) implementation of the JsonAdapter backend contract ([../docs/backend-contract.md](../docs/backend-contract.md)) for IIS.
 
-**This adapter is unverified.** Classic ASP cannot run in GitHub Actions in this repository, so it has not been executed in CI and has no automated test suite here. Review it and run the manual checklist below in a real IIS/Classic ASP environment before using it.
+Classic ASP cannot run in GitHub Actions in this repository, so this adapter has no CI runtime test. It is covered by the static checks in [`scripts/check-asp.py`](../scripts/check-asp.py) and was executed for real against the shared protocol v3 conformance suite on a Windows machine with IIS Express (69/69 cases pass; exact repeat steps in [`../conformance/README.md`](../conformance/README.md)). Still review it and run the manual checklist below in your IIS/Classic ASP environment before production use.
 
 ## Files
 
@@ -320,7 +320,7 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 
 ## Known limitations / manual verification notes
 
-- This adapter was authored from the PHP reference and contract but has **not been run** in this environment. A real IIS + Classic ASP + ADO runtime is required.
+- This adapter was authored from the PHP reference and contract. It has been run for real against the shared v3 conformance suite on IIS Express with SQLite through MSDASQL (69/69 cases pass; see `../conformance/README.md` for the repeat steps) — the SQL Server (`SCOPE_IDENTITY`) path still awaits a first live run. Test in your own IIS + Classic ASP + ADO environment before production use.
 - VBScript has no native CSPRNG. `JaRandomHex` prefers `CAPICOM.Utilities.GetRandom`, then the .NET `RNGCryptoServiceProvider` when `mscorlib` is registered for COM interop, then `Scriptlet.TypeLib` GUIDs, and only falls back to `Rnd()` (logged) when none is available. The collision check on the stored file name stays in every case.
 - MIME detection is magic-bytes based for the configured types (PNG/JPEG/GIF/WEBP/PDF and text heuristics). Extend `JaDetectMime` if you add types.
 - Paging `dialect="offset_fetch"` uses SQL Server 2012+ syntax. Use `"limit"` for MySQL/PostgreSQL/SQLite.

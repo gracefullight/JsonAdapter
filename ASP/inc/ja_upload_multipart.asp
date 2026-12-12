@@ -95,20 +95,28 @@ Function JaParseMultipart(bodyBytes, boundary)
 End Function
 
 Function JaMultipartBoundary(contentType)
-    Dim re, m
+    Dim re, m, value
     JaMultipartBoundary = ""
     If CStr(contentType) = "" Then Exit Function
     Set re = New RegExp
-    re.Pattern = "boundary=(""([^""]+)""|([^;[:space:]]+))"
+    ' No character classes here by design: VBScript RegExp has no POSIX
+    ' [:space:] class (the old pattern's [^;[:space:]] never matched a
+    ' real boundary -- curl's and every browser's contain letters the
+    ' bogus class excludes -- so every upload was refused). Take
+    ' everything up to the next parameter separator instead.
+    re.Pattern = "boundary=([^;]+)"
     re.IgnoreCase = True
     re.Global = False
     If re.Test(contentType) Then
         Set m = re.Execute(contentType)
-        If m(0).SubMatches(1) <> "" Then
-            JaMultipartBoundary = CStr(m(0).SubMatches(1))
-        Else
-            JaMultipartBoundary = CStr(m(0).SubMatches(2))
+        value = Trim(CStr(m(0).SubMatches(0)))
+        ' Strip surrounding quotes when the boundary is quoted.
+        If Len(value) >= 2 Then
+            If Left(value, 1) = """" And Right(value, 1) = """" Then
+                value = Mid(value, 2, Len(value) - 2)
+            End If
         End If
+        JaMultipartBoundary = value
     End If
 End Function
 
