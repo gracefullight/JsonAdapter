@@ -1,0 +1,39 @@
+{
+  "name": "108-batch-read-bad-params-entry",
+  "description": "A middle entry with bad params fails with its own 400 result while its neighbours succeed (contract B.2.6).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "reads": [
+        { "name": "getUser", "params": { "id": 1 } },
+        { "name": "getUser", "params": {} },
+        { "name": "getUser", "params": { "id": 3 } }
+      ]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "results": [
+        {
+          "status": 200,
+          "body": { "data": [{ "id": 1, "name": "alice", "age": 30, "status": "active" }] }
+        },
+        {
+          "status": 400,
+          "body": {
+            "type": "about:blank",
+            "title": "Bad request",
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "status": 200,
+          "body": { "data": [{ "id": 3, "name": "carol", "age": 20, "status": "inactive" }] }
+        }
+      ]
+    }
+  }
+}

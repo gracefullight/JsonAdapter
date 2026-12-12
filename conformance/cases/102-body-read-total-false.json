@@ -1,0 +1,19 @@
+{
+  "name": "102-body-read-total-false",
+  "description": "A body read with total=false runs no COUNT and answers page.hasMore with no total, like the GET read (contract B.2.5/B.6).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": { "read": { "name": "listUsers", "params": {}, "page": 2, "size": 2, "total": false } }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" },
+        { "id": 4, "name": "dave", "age": 50, "status": "active" }
+      ],
+      "page": { "page": 2, "size": 2, "hasMore": false }
+    }
+  }
+}

@@ -156,7 +156,7 @@ check(config_path, "getUsersByIdsV3", "example array-parameter query")
 # rather than trusting a driver duplicate-key code. The fingerprint covers
 # the client params as sent; counts read with CLng, never CInt.
 for fn in ("JaV3RunWrite", "JaV3RunBatch"):
-    match = re.search(r"(?:Function|Sub) " + fn + r".*?End (?:Function|Sub)", v3_text, re.S)
+    match = re.search(r"(?:Function|Sub) " + fn + r"\(.*?End (?:Function|Sub)", v3_text, re.S)
     if not match:
         BAD.append(v3_path + ": " + fn + " not found")
     else:
@@ -307,7 +307,7 @@ for base, _, names in os.walk(ROOT):
                 if "RollbackTrans" not in body:
                     BAD.append(path + ": " + match.group(1) + " calls BeginTrans without RollbackTrans in the same function")
 
-batch_match = re.search(r"Function JaV3RunBatch.*?End Function", v3_text, re.S)
+batch_match = re.search(r"Function JaV3RunBatch\(config, batchValue\).*?End Function", v3_text, re.S)
 if not batch_match:
     BAD.append(v3_path + ": JaV3RunBatch not found")
 else:
@@ -460,11 +460,28 @@ else:
     if "offset_fetch" in snapshot_body:
         BAD.append(v3_path + ": paging.dialect must not be used for snapshot detection")
 
-runread_match = re.search(r"Function JaV3RunRead\(config, name, paramsObj, filterObj, pageText, sizeText, totalText\).*?End Function", v3_text, re.S)
+# Since the body read (B.2.5) the GET wrapper JaV3RunRead delegates to
+# JaV3RunReadCore, which carries the method the read arrived over and the
+# deferred shape error; the paging/total guards below pin the core body.
+runread_match = re.search(r"Function JaV3RunReadCore\(config, name, paramsObj, filterObj, pageText, sizeText, totalText, httpMethod, shapeError\).*?End Function", v3_text, re.S)
 if not runread_match:
-    BAD.append(v3_path + ": JaV3RunRead must take the total field (totalText) from the dispatcher")
+    BAD.append(v3_path + ": JaV3RunReadCore must take the total field (totalText), the HTTP method and the deferred shape error")
 else:
+    wrapper_match = re.search(r"Function JaV3RunRead\(config, name, paramsObj, filterObj, pageText, sizeText, totalText\).*?End Function", v3_text, re.S)
+    if not wrapper_match or '"GET"' not in wrapper_match.group(0):
+        BAD.append(v3_path + ": JaV3RunRead (GET) must delegate to JaV3RunReadCore with method GET")
     runread_body = runread_match.group(0)
+    for needle, why in (
+        ('JaAuthCheckV3(config, httpMethod, "read", name)', "the read core must authorize with the arriving HTTP method (POST for a body read, B.2.5)"),
+        ('If shapeError <> "" Then', "a body read's deferred shape refusal must land right after the auth decision"),
+    ):
+        if needle not in runread_body:
+            BAD.append(v3_path + ": JaV3RunReadCore: " + why + ": " + needle)
+    # The deferred shape refusal must sit between the auth decision and the
+    # binding work (JaV3BindParams), exactly like the GET read's order.
+    if "shapeError" in runread_body and "JaV3BindParams" in runread_body:
+        if runread_body.index("shapeError") > runread_body.index("JaV3BindParams"):
+            BAD.append(v3_path + ": the deferred shape refusal must precede parameter binding in JaV3RunReadCore")
     for needle, why in (
         ('total must be true or false', "a bogus total with page present must be refused 400"),
         ("wantTotal = False", "total=false must clear wantTotal"),
@@ -774,7 +791,75 @@ if os.path.exists(upload_v3_path):
     if '"Unsupported media type"' in upload_text:
         BAD.append(upload_v3_path + ": the 415 upload title must be \"Unsupported type\" (the fixed B.7 title for unsupported_type)")
 
+# Body reads and batch reads (contract B.2.5/B.2.6): the dispatcher
+# classifies a read/read shapes before the idempotency-key gate (reads
+# ignore the header), refuses mixed shapes and uploads beside a read, and
+# the body runner types page/size as JSON integers and total as a JSON
+# boolean (never the GET strings) before converting to the GET texts. The
+# batch runner validates the envelope (array, 1 to 20, object entries) and
+# runs each entry through JaV3RunBodyRead with no transaction across
+# entries. Covers on IIS: conformance cases 98-109 (the batch-read middle
+# failure among them) via conformance/README.md's HTTP runner.
+bodyread_match = re.search(r"Function JaV3RunBodyRead\(config, readObj\).*?End Function", v3_text, re.S)
+if not bodyread_match:
+    BAD.append(v3_path + ": JaV3RunBodyRead not found (contract B.2.5)")
+else:
+    bodyread_body = bodyread_match.group(0)
+    for needle, why in (
+        ('JaV3RunReadCore(config, nameValue, paramsObj, filterObj, pageText, sizeText, totalText, "POST", shapeError)', "a body read must run through the shared read core with method POST"),
+        ("JaV3IsJsonInteger", "body-read page/size must be JSON integer tokens, never the GET strings"),
+        ('"page must be an integer"', "a non-integer body-read page must be refused 400"),
+        ('"total must be a JSON boolean"', "a body-read total must be a JSON boolean, never the GET string"),
+        ("VarType(v) <> vbString", "a body-read name must be a JSON string"),
+        ("unknown read field", "unknown fields inside a read entry must be refused 400"),
+    ):
+        if needle not in bodyread_body:
+            BAD.append(v3_path + ": JaV3RunBodyRead: " + why + ": " + needle)
+    # The file must classify read shapes before the key gate; JaIdempotencyKeyPresent
+    # must not appear before the read dispatch in JaHandleQueryV3.
+batchreads_match = re.search(r"Function JaV3RunBatchReads\(config, readsValue\).*?End Function", v3_text, re.S)
+if not batchreads_match:
+    BAD.append(v3_path + ": JaV3RunBatchReads not found (contract B.2.6)")
+else:
+    batchreads_body = batchreads_match.group(0)
+    for needle, why in (
+        ('"reads must hold 1 to 20 entries"', "a batch read must hold 1 to 20 entries (fixed contract bound)"),
+        ("each reads entry must be a JSON object", "a non-object batch-read entry is a whole-request 400"),
+        ("JaV3RunBodyRead(config, entry)", "each entry must run through the single body-read runner"),
+        ('one.Add "status"', "each entry result must carry its own status"),
+        ('JaDictSet one, "body"', "each entry result must carry its body (written with JaDictSet, never JaAssign)"),
+    ):
+        if needle not in batchreads_body:
+            BAD.append(v3_path + ": JaV3RunBatchReads: " + why + ": " + needle)
+    if "BeginTrans" in batchreads_body:
+        BAD.append(v3_path + ": JaV3RunBatchReads must not open a transaction (no transaction across entries, B.2.6)")
+    # Entry counts and indexes are client-controlled: CLng, never CInt
+    # (the per-entry status is a small problem status, read with CInt as before).
+    if "CLng(count)" not in batchreads_body and "count > 20" not in batchreads_body:
+        BAD.append(v3_path + ": JaV3RunBatchReads must bound the entry count")
+dispatch_body_match = re.search(r"Function JaHandleQueryV3\(config, method\).*?End Function", dispatch_text, re.S)
+if not dispatch_body_match:
+    BAD.append(v3_dispatch_path + ": JaHandleQueryV3 not found")
+else:
+    dispatch_body = dispatch_body_match.group(0)
+    for needle, why in (
+        ('payload.Exists("read")', "the dispatcher must classify a read body shape"),
+        ('payload.Exists("reads")', "the dispatcher must classify a reads body shape"),
+        ('JaV3RunBodyRead(config, payload("read"))', "a read body must dispatch to JaV3RunBodyRead"),
+        ('JaV3RunBatchReads(config, payload("reads"))', "a reads body must dispatch to JaV3RunBatchReads"),
+        ("a body must carry exactly one of read, reads, batch, or name", "mixed body shapes must be refused 400"),
+        ("uploads applies to writes only", "uploads beside a read body must be refused 400"),
+    ):
+        if needle not in dispatch_body:
+            BAD.append(v3_dispatch_path + ": JaHandleQueryV3: " + why + ": " + needle)
+    # Classification precedes the key gate: the first JaIdempotencyKeyPresent
+    # in the dispatcher must sit after the read-shape dispatch.
+    key_at = dispatch_body.find("JaIdempotencyKeyPresent")
+    read_at = dispatch_body.find('JaV3RunBodyRead(config, payload("read"))')
+    if key_at < 0 or read_at < 0 or read_at > key_at:
+        BAD.append(v3_dispatch_path + ": read shapes must dispatch before the Idempotency-Key gate (reads ignore the header entirely)")
+
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; upload cases: the ASP config generator carries the fixture upload policy and an unknown upload type is 415 unsupported_type; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; body reads run through the shared read core with method POST and JSON-typed paging (page/size integers, total boolean), batch reads hold 1 to 20 independent entries with no transaction across them, and read shapes classify before the Idempotency-Key gate; upload cases: the ASP config generator carries the fixture upload policy and an unknown upload type is 415 unsupported_type; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops")

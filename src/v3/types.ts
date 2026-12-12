@@ -97,7 +97,17 @@ export interface RequestOptions {
 
 /** Options for a read. */
 export interface QueryOptions extends RequestOptions {
-  /** dynamic conditions, sent as the filter query-string field */
+  /**
+   * Send the read in the POST request body instead of the GET query string
+   * (contract B.2.5): `{ "read": { name, params, filter, page, size, total
+   * } }` with real JSON types. Explicit opt-in only — never automatic — so a
+   * client built for body reads keeps working against an older server only
+   * when the caller asks for it. Use it for long filter lists that would not
+   * fit in a URL, and to keep parameter values out of access logs. The
+   * response is exactly what the same read answers over GET.
+   */
+  body?: boolean;
+  /** dynamic conditions, sent as the filter query-string field (or inside the read object when `body` is set) */
   filter?: Filter[];
   /** 1-based page number; paging happens only when page is present */
   page?: number;

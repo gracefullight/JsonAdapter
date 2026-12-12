@@ -88,17 +88,68 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             throw new JaError("wrong method", $"method {method}", 405, "wrong_method");
         }
 
-        // Idempotency keys (contract B.2.4) apply to writes and batches only;
-        // reads ignore the header entirely. A malformed key is refused before
-        // anything runs.
+        // Body reads (contract B.2.5/B.2.6) are classified before the
+        // idempotency-key gate below: reads ignore the header entirely (even
+        // a malformed one), exactly like a GET read. A malformed key is
+        // captured here and refused below only when the body turns out to be
+        // a write, preserving the write path's historical precedence (the
+        // 400 still precedes the content-type and body checks). The body is
+        // read once here and reused by the write path; the JSON
+        // content-type gate applies to reads like any POST.
+        string? malformedKey = null;
         string? idempotencyKey = null;
         if (method == "POST" && http.Request.Headers.TryGetValue("Idempotency-Key", out var keyValues))
         {
             idempotencyKey = keyValues.ToString();
             if (!IdempotencyKeyPattern().IsMatch(idempotencyKey))
             {
-                throw new JaError("bad request", "Idempotency-Key must be 1 to 128 visible ASCII characters", 400, "bad_request");
+                malformedKey = idempotencyKey;
             }
+        }
+        Dictionary<string, object?>? parsedPostBody = null;
+        if (method == "POST")
+        {
+            using var reader = new StreamReader(http.Request.Body);
+            var rawBody = await reader.ReadToEndAsync(cancellationToken);
+            parsedPostBody = RequestPayload.TryParseJsonObject(rawBody);
+            if (parsedPostBody is not null && (parsedPostBody.ContainsKey("read") || parsedPostBody.ContainsKey("reads")))
+            {
+                if (!Microsoft.Net.Http.Headers.MediaTypeHeaderValue.TryParse(http.Request.ContentType, out var mediaType)
+                    || !mediaType.MediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new JaError("unsupported type", $"content type {http.Request.ContentType} is not JSON", 415, "unsupported_type");
+                }
+                var shapes = 0;
+                foreach (var shape in new[] { "read", "reads", "batch", "name" })
+                {
+                    if (parsedPostBody.ContainsKey(shape))
+                    {
+                        shapes++;
+                    }
+                }
+                if (shapes != 1)
+                {
+                    throw new JaError("bad request", "a body must carry exactly one of read, reads, batch, or name", 400, "bad_request");
+                }
+                if (parsedPostBody.ContainsKey("uploads"))
+                {
+                    throw new JaError("bad request", "uploads applies to writes only", 400, "bad_request");
+                }
+                if (parsedPostBody.ContainsKey("read"))
+                {
+                    return await RunBodyReadAsync(http, parsedPostBody["read"], cancellationToken);
+                }
+                return await RunBatchReadsAsync(http, parsedPostBody["reads"], cancellationToken);
+            }
+        }
+
+        // Idempotency keys (contract B.2.4) apply to writes and batches only;
+        // reads ignore the header entirely. A malformed key captured above is
+        // refused here, before anything runs — for writes only, since body
+        // reads returned above and GET reads never carry the gate.
+        if (malformedKey is not null)
+        {
+            throw new JaError("bad request", "Idempotency-Key must be 1 to 128 visible ASCII characters", 400, "bad_request");
         }
 
         string name;
@@ -146,9 +197,9 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             {
                 throw new JaError("unsupported type", $"content type {http.Request.ContentType} is not JSON", 415, "unsupported_type");
             }
-            using var reader = new StreamReader(http.Request.Body);
-            var raw = await reader.ReadToEndAsync(cancellationToken);
-            var body = RequestPayload.TryParseJsonObject(raw)
+            // The body was already read once above to classify the read
+            // shapes; a malformed body is refused here, exactly as before.
+            var body = parsedPostBody
                 ?? throw new JaError("bad request", "request body is not a JSON object", 400, "bad_request");
             if (body.ContainsKey("batch"))
             {
@@ -190,6 +241,26 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             }
         }
 
+        return await ExecuteSingleAsync(http, method, name, requestParams, rawFilters, pageText, sizeText, totalText, idempotencyKey, cancellationToken);
+    }
+
+    /// <summary>
+    /// The shared tail of one GET read / POST write (and, through the same
+    /// kind/auth/validation helpers, one body read): resolve the query, run
+    /// the auth hook, validate parameters and filters, then execute — with
+    /// the keyed-write path (contract B.2.4) for writes. Paging arrives as
+    /// the GET texts, or nulls plus the pre-parsed native values of a body
+    /// read.
+    /// </summary>
+    private async Task<JaV3Response> ExecuteSingleAsync(
+        HttpContext http, string method, string name,
+        Dictionary<string, object?> requestParams, List<object?>? rawFilters,
+        string? pageText, string? sizeText, string? totalText,
+        string? idempotencyKey, CancellationToken cancellationToken,
+        Func<(Dictionary<string, object?> Params, List<object?>? Filters, bool Paged, long? Page, long? Size, bool? WantTotal)>? deferredParse = null,
+        bool isBodyRead = false)
+    {
+
         if (name.Length == 0 || !config.V3.Queries.TryGetValue(name, out var queryDef))
         {
             throw new JaError("unknown query", $"query name {name}", 404, "unknown_query");
@@ -200,7 +271,11 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         {
             throw new JaError("server error", $"query {name} declares no valid kind", 500, "server_error");
         }
-        if (method != (kind == "read" ? "GET" : "POST"))
+        // A body read legitimately arrives over POST (contract B.2.5); every
+        // other method/kind pairing keeps its existing rule — including a
+        // read query sent as a single write, which stays 405.
+        var expectedMethod = kind == "read" && !isBodyRead ? "GET" : "POST";
+        if (method != expectedMethod)
         {
             throw new JaError("wrong method", $"{kind} query {name} called with {method}", 405, "wrong_method");
         }
@@ -209,6 +284,24 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         // nothing (contract B.8). The batch path authorizes every step through
         // the same helper.
         var serverParams = await AuthorizeAsync(http, method, kind, name, cancellationToken);
+
+        // A body read's shape/type validation runs after the hook decides,
+        // exactly like a GET read's parameter validation (contract B.8): a
+        // denied caller learns nothing about the values it sent.
+        long? pageValue = null;
+        long? sizeValue = null;
+        bool? wantTotalValue = null;
+        var bodyPaged = false;
+        if (deferredParse is not null)
+        {
+            var parsed = deferredParse();
+            requestParams = parsed.Params;
+            rawFilters = parsed.Filters;
+            bodyPaged = parsed.Paged;
+            pageValue = parsed.Page;
+            sizeValue = parsed.Size;
+            wantTotalValue = parsed.WantTotal;
+        }
 
         if (!config.V3.Connections.TryGetValue(queryDef.Connection, out var connectionOptions))
         {
@@ -289,7 +382,142 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         {
             return await ExecutePagedAsync(connection, connectionOptions.Provider, sql, fragment, bindings, arrayValues, pageText, sizeText, totalText, cancellationToken);
         }
+        if (bodyPaged)
+        {
+            return await ExecutePagedAsync(connection, connectionOptions.Provider, sql, fragment, bindings, arrayValues, pageValue!.Value, sizeValue, wantTotalValue ?? true, cancellationToken);
+        }
         return await ExecuteReadAsync(connection, sql, fragment, bindings, arrayValues, cancellationToken);
+    }
+
+    /// <summary>
+    /// POST body read (contract B.2.5): one read object with real JSON types,
+    /// answered exactly like the same GET read. Page/size/total keep their
+    /// JSON types — a string "1" or "false" is refused, never guessed; the
+    /// native values are range-checked here and the default/clamps apply in
+    /// the paged executor. Without page, size/total are ignored exactly as
+    /// on GET, types included.
+    /// </summary>
+    private async Task<JaV3Response> RunBodyReadAsync(HttpContext http, object? readValue, CancellationToken cancellationToken)
+    {
+        if (readValue is not Dictionary<string, object?> read)
+        {
+            throw new JaError("bad request", "read must be a JSON object", 400, "bad_request");
+        }
+        if (!read.TryGetValue("name", out var nameValue) || nameValue is not string name || name.Length == 0)
+        {
+            throw new JaError("bad request", "name is required", 400, "bad_request");
+        }
+
+        // Shape/type validation is deferred until after the auth hook runs
+        // (inside ExecuteSingleAsync), exactly like a GET read's validation.
+        (Dictionary<string, object?> Params, List<object?>? Filters, bool Paged, long? Page, long? Size, bool? WantTotal) Parse()
+        {
+            foreach (var key in read.Keys)
+            {
+                if (key is not ("name" or "params" or "filter" or "page" or "size" or "total"))
+                {
+                    throw new JaError("bad request", $"unknown read field {key}", 400, "bad_request");
+                }
+            }
+            Dictionary<string, object?> requestParams = [];
+            if (read.TryGetValue("params", out var paramsValue))
+            {
+                requestParams = paramsValue as Dictionary<string, object?>
+                    ?? throw new JaError("bad request", "params is not an object", 400, "bad_request");
+            }
+            List<object?>? rawFilters = null;
+            if (read.TryGetValue("filter", out var filterValue))
+            {
+                rawFilters = filterValue as List<object?>
+                    ?? throw new JaError("bad request", "filter is not an array", 400, "bad_request");
+            }
+
+            long? page = null;
+            long? size = null;
+            bool? wantTotal = null;
+            var paged = read.ContainsKey("page");
+            if (paged)
+            {
+                page = NativeInteger(read["page"], "page");
+                if (page < 1)
+                {
+                    throw new JaError("bad request", "page is below 1", 400, "bad_request");
+                }
+                if (read.TryGetValue("size", out var sizeValue))
+                {
+                    size = NativeInteger(sizeValue, "size");
+                    if (size < 1)
+                    {
+                        throw new JaError("bad request", "size is below 1", 400, "bad_request");
+                    }
+                }
+                if (read.TryGetValue("total", out var totalValue))
+                {
+                    wantTotal = totalValue as bool?
+                        ?? throw new JaError("bad request", "total must be a JSON boolean", 400, "bad_request");
+                }
+            }
+            return (requestParams, rawFilters, paged, page, size, wantTotal);
+        }
+
+        return await ExecuteSingleAsync(http, "POST", name, [], null,
+            null, null, null, null, cancellationToken, Parse, isBodyRead: true);
+    }
+
+    /// <summary>An integer JSON number passes through; anything else (a string included) is refused — body reads never guess types.</summary>
+    private static long NativeInteger(object? value, string field) => value switch
+    {
+        long integer => integer,
+        int integer => integer,
+        _ => throw new JaError("bad request", $"{field} must be an integer", 400, "bad_request"),
+    };
+
+    /// <summary>
+    /// POST batch read (contract B.2.6): 1 to 20 independent entries, each
+    /// authorized, validated and run on its own in order — no transaction
+    /// across entries, and one entry failing does not stop the others. The
+    /// response is 200 with one {status, body} result per entry; only a
+    /// malformed envelope is a whole-request 400.
+    /// </summary>
+    private async Task<JaV3Response> RunBatchReadsAsync(HttpContext http, object? readsValue, CancellationToken cancellationToken)
+    {
+        if (readsValue is not List<object?> entries)
+        {
+            throw new JaError("bad request", "reads must be a JSON array", 400, "bad_request");
+        }
+        if (entries.Count < 1 || entries.Count > 20)
+        {
+            throw new JaError("bad request", "reads must hold 1 to 20 entries", 400, "bad_request");
+        }
+        foreach (var entry in entries)
+        {
+            if (entry is not Dictionary<string, object?>)
+            {
+                throw new JaError("bad request", "each reads entry must be a JSON object", 400, "bad_request");
+            }
+        }
+
+        var results = new List<object?>(entries.Count);
+        foreach (var entry in entries)
+        {
+            JaV3Response response;
+            try
+            {
+                response = await RunBodyReadAsync(http, entry, cancellationToken);
+            }
+            catch (JaError e)
+            {
+                var (status, code) = JaProblem.OfError(e);
+                logger.Event(config, http.Connection.RemoteIpAddress?.ToString(), "batch-read entry refused: " + code, e.LogDetail);
+                response = new JaV3Response(status, JaProblem.Body(status, code, e.LogDetail, config.Debug, e.Step), IsProblem: true);
+            }
+            results.Add(new Dictionary<string, object?>
+            {
+                ["status"] = response.Status,
+                ["body"] = response.Body,
+            });
+        }
+        return new JaV3Response(200, new Dictionary<string, object?> { ["results"] = results }, IsProblem: false);
     }
 
     /// <summary>
@@ -439,19 +667,14 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             throw new JaError("bad request", "page is below 1", 400, "bad_request");
         }
         page = Math.Min(page, MaxPage);
-        long size;
-        if (sizeText is null)
-        {
-            size = Math.Max(1, config.Paging.DefaultSize);
-        }
-        else
+        long? size = null;
+        if (sizeText is not null)
         {
             size = ParseInteger(sizeText, "size");
             if (size < 1)
             {
                 throw new JaError("bad request", "size is below 1", 400, "bad_request");
             }
-            size = Math.Min(size, Math.Max(1, config.Paging.MaxSize));
         }
 
         var wantTotal = true;
@@ -471,6 +694,20 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 throw new JaError("bad request", "total must be true or false", 400, "bad_request");
             }
         }
+        return await ExecutePagedAsync(connection, provider, sql, fragment, bindings, arrayValues, page, size, wantTotal, cancellationToken);
+    }
+
+    /// <summary>
+    /// The paged execution shared by the GET texts and the body read's native
+    /// values (contract B.2.5): page/size already parsed and range-checked by
+    /// the caller; the default size and the clamps apply here in both cases.
+    /// </summary>
+    private async Task<JaV3Response> ExecutePagedAsync(DbConnection connection, string provider, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, long page, long? sizeValue, bool wantTotal, CancellationToken cancellationToken)
+    {
+        page = Math.Min(page, MaxPage);
+        var size = sizeValue is null
+            ? Math.Max(1, config.Paging.DefaultSize)
+            : Math.Min(sizeValue.Value, Math.Max(1, config.Paging.MaxSize));
 
         var withFilters = sql.Replace("{filters}", fragment);
         var offset = checked((page - 1) * size);

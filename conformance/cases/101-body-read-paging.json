@@ -1,0 +1,19 @@
+{
+  "name": "101-body-read-paging",
+  "description": "A body read with page/size answers the paging envelope exactly like the GET read (contract B.2.5/B.6).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": { "read": { "name": "listUsers", "params": {}, "page": 1, "size": 2 } }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 1, "name": "alice", "age": 30, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" }
+      ],
+      "page": { "page": 1, "size": 2, "total": 4 }
+    }
+  }
+}

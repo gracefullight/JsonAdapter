@@ -1,0 +1,39 @@
+{
+  "name": "106-batch-read-middle-entry-fails",
+  "description": "Entries are independent: the middle entry fails (unknown query) while the first and last entries succeed (contract B.2.6).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "reads": [
+        { "name": "getUser", "params": { "id": 2 } },
+        { "name": "noSuchQuery", "params": {} },
+        { "name": "getUser", "params": { "id": 4 } }
+      ]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "results": [
+        {
+          "status": 200,
+          "body": { "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }] }
+        },
+        {
+          "status": 404,
+          "body": {
+            "type": "about:blank",
+            "title": "Unknown query",
+            "status": 404,
+            "code": "unknown_query"
+          }
+        },
+        {
+          "status": 200,
+          "body": { "data": [{ "id": 4, "name": "dave", "age": 50, "status": "active" }] }
+        }
+      ]
+    }
+  }
+}

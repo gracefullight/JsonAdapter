@@ -1,0 +1,20 @@
+{
+  "name": "99-body-read-with-params",
+  "description": "A body read binds its real-JSON params and answers {data} with no paging envelope, like the GET read.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": { "read": { "name": "getUser", "params": { "id": 3 } } }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "data": [{ "id": 3, "name": "carol", "age": 20, "status": "inactive" }]
+    }
+  }
+}

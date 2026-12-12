@@ -266,7 +266,11 @@ adapter bugs recorded in `CHANGELOG.md` under "3.2.0"; the suite
 passes 69/69 against IIS Express + SQLite ODBC since. The upload cases
 (70–88) run the same way against `upload.asp`: the generated config's
 upload folders point at writable scratch directories, and the reset page
-clears them between cases.
+clears them between cases. The body-read and batch-read cases (98–114) run
+the same way against `json_adapter.asp` — they are the IIS coverage for the
+ASP body-read change (the Method-POST auth context, the JSON-typed paging
+fields, and the per-entry batch results), since Classic ASP cannot run in
+CI; `scripts/check-asp.py` guards the same behaviours statically.
 
 ## Adding a case
 

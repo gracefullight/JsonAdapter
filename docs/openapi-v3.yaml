@@ -19,8 +19,24 @@ info:
       (reserved for future versions)
 
     v3 rules (normative details in docs/backend-contract.md):
-    - Reads: GET with name/params/filter/page/size. The server decides the
-      query kind and connection from server-side configuration.
+    - Reads: GET with name/params/filter/page/size, or POST with a
+      {read: {...}} body carrying the same fields with real JSON types
+      (docs/backend-contract.md B.2.5) — for long filter lists that would not
+      fit in a URL, and to keep parameter values out of access logs. The
+      response is exactly what the same read answers over GET. The server
+      decides the query kind and connection from server-side configuration.
+    - Batch reads: POST {reads: [entry, ...]} with 1 to 20 entries shaped
+      like the read object (B.2.6). Entries are independent — each is
+      authorized, validated and run on its own in order, with no transaction
+      across entries, and one entry failing does not stop the others. The
+      response is 200 {results: [{status, body}, ...]}, one result per entry
+      in order; only a malformed envelope (not an array, 0 or more than 20
+      entries, a non-object entry) is a whole-request 400 bad_request. A body
+      carries exactly one of read, reads, batch, or the single-write name;
+      any combination is 400 bad_request. Idempotency-Key is ignored on
+      reads; uploads beside read/reads is 400 bad_request. The auth hook runs
+      per read with operation read and method POST — hook authors must key on
+      the operation, not the HTTP method.
     - Writes: POST application/json body {name, params}. No client filters.
     - Batch writes: POST application/json body {batch: [step, ...]} runs 1 to 50
       write steps in one database transaction (all or nothing). Every step must
@@ -131,7 +147,7 @@ servers:
 
 tags:
   - name: queries
-    description: "v3 query endpoint (GET read, POST write), the default protocol; X-JA-Version: 3 selects it explicitly."
+    description: "v3 query endpoint (GET read, POST write / body read / batch read), the default protocol; X-JA-Version: 3 selects it explicitly."
   - name: uploads
     description: "v3 upload endpoint, the default protocol; X-JA-Version: 2 selects the legacy upload."
 
@@ -141,8 +157,9 @@ paths:
       The v3 query endpoint (same endpoint file as v2, e.g. json_adapter.php).
       The v3 contract is the default: it is selected when the `X-JA-Version`
       header is absent or `3`. `X-JA-Version: 2` selects the legacy v2 contract;
-      any other present value is refused with 400 bad_request. Reads are GET;
-      writes are POST with a JSON body.
+      any other present value is refused with 400 bad_request. Reads are GET,
+      or POST with a `{ "read": { ... } }` body (B.2.5); writes are POST with a
+      JSON body; batch reads are POST `{ "reads": [ ... ] }` (B.2.6).
     get:
       tags:
         - queries
@@ -256,12 +273,23 @@ paths:
       tags:
         - queries
       operationId: writeQueryV3
-      summary: Run an allowlisted write query, or a batch of writes in one transaction (v3)
+      summary: Run an allowlisted write query, a batch of writes, a body read, or a batch read (v3)
       description: |
         v3 write. The server-side query configuration decides that the named query
         is a write and which connection it uses. Writes take no client filters;
         the WHERE clause belongs to the server-side query. Auth hook is required.
         A non-JSON Content-Type is refused with 415 unsupported_type.
+
+        A {read: {...}} body instead runs one read (docs/backend-contract.md
+        B.2.5) with the same fields, validation, authorization, response and
+        errors as the GET read, but with real JSON types. A {reads: [entry,
+        ...]} body runs 1 to 20 independent reads (B.2.6): each entry is
+        authorized, validated and run on its own in order, with no transaction
+        across entries, and the response is 200 {results: [{status, body},
+        ...]} — one result per entry, the entry's problem body on failure.
+        A body carries exactly one of read, reads, batch, or name; any
+        combination is 400 bad_request. Idempotency-Key is ignored on reads;
+        uploads beside read/reads is 400 bad_request.
 
         A {batch: [step, ...]} body instead runs 1 to 50 write steps in one
         database transaction (docs/backend-contract.md B.2.3). Every step must be a
@@ -291,9 +319,14 @@ paths:
               oneOf:
                 - $ref: "#/components/schemas/V3WriteRequest"
                 - $ref: "#/components/schemas/V3BatchRequest"
+                - $ref: "#/components/schemas/V3BodyReadRequest"
+                - $ref: "#/components/schemas/V3BatchReadsRequest"
       responses:
         "200":
-          description: Write result, or batch results when the body carried a batch.
+          description: |
+            Write result, batch-write results, a body read's result (exactly
+            the GET read's response), or per-entry batch-read results when the
+            body carried reads.
           headers:
             X-Content-Type-Options:
               $ref: "#/components/headers/XContentTypeOptions"
@@ -305,6 +338,9 @@ paths:
                 oneOf:
                   - $ref: "#/components/schemas/V3WriteSuccess"
                   - $ref: "#/components/schemas/V3BatchSuccess"
+                  - $ref: "#/components/schemas/V3ReadSuccess"
+                  - $ref: "#/components/schemas/V3PagedReadSuccess"
+                  - $ref: "#/components/schemas/V3BatchReadsSuccess"
         "400":
           $ref: "#/components/responses/V3BadRequest"
         "401":
@@ -436,9 +472,10 @@ components:
       description: |
         Optional idempotency key for a v3 write or batch POST
         (docs/backend-contract.md B.2.4). 1 to 128 visible ASCII characters;
-        anything else is 400 bad_request. Reads ignore the header; an upload
-        carrying it is 400 bad_request. Cross-origin browser calls must allow
-        this header in Access-Control-Allow-Headers wherever X-JA-Version is
+        anything else is 400 bad_request. Reads ignore the header — including
+        body reads and batch reads over POST (B.2.5/B.2.6); an upload carrying
+        it is 400 bad_request. Cross-origin browser calls must allow this
+        header in Access-Control-Allow-Headers wherever X-JA-Version is
         allowed.
       schema:
         type: string
@@ -817,6 +854,157 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/V3WriteSuccess"
+
+    V3BodyRead:
+      description: |
+        One read carried in a POST body (docs/backend-contract.md B.2.5): the
+        GET read's fields with real JSON types. `name` is required; every
+        other field is optional with the GET field's meaning and validation.
+        A field of the wrong JSON type is 400 bad_request. The query must be
+        a configured read query; a write query here is 405 wrong_method.
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: Read query name from the server allowlist.
+        params:
+          type: object
+          description: |
+            Named client parameter values bound to :name placeholders, exactly
+            as in a GET read or a write (server params still come only from
+            the auth hook; a declared array param takes an array of scalars).
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: number
+              - type: boolean
+              - type: "null"
+              - type: array
+                items:
+                  oneOf:
+                    - type: string
+                    - type: number
+                    - type: boolean
+                    - type: "null"
+        filter:
+          type: array
+          description: |
+            Dynamic conditions ({column, op, value}), exactly as the GET
+            read's filter field — allowlisted columns and canonical ops only.
+          items:
+            type: object
+            required: [column, op, value]
+            additionalProperties: false
+            properties:
+              column: { type: string, description: Allowlisted column name. }
+              op:
+                type: string
+                enum: [eq, ne, lt, lte, gt, gte, in, notin, between, like]
+                description: Canonical lowercase comparison operator.
+              value:
+                description: Scalar comparison value; array of scalars for in/notin/between.
+                oneOf:
+                  - type: string
+                  - type: number
+                  - type: boolean
+                  - type: "null"
+                  - type: array
+                    items:
+                      oneOf:
+                        - type: string
+                        - type: number
+                        - type: boolean
+                        - type: "null"
+        page:
+          type: integer
+          minimum: 1
+          description: |
+            1-based page number. Paging happens only when page is present;
+            a non-integer or below-1 value is 400 bad_request; above 10000
+            is clamped to 10000. Must be a JSON number, not a string.
+        size:
+          type: integer
+          minimum: 1
+          description: |
+            Page size. Applied only when page is present; non-integer or
+            below 1 is 400 bad_request; above the configured maximum it is
+            clamped; missing uses the configured default. size without page
+            is ignored. Must be a JSON number, not a string.
+        total:
+          type: boolean
+          default: true
+          description: |
+            Whether a paged read also computes the total row count. false
+            runs no COUNT and answers page.hasMore with no page.total.
+            Meaningful only with page. Must be a JSON boolean, not a string.
+
+    V3BodyReadRequest:
+      description: |
+        v3 body-read request body (docs/backend-contract.md B.2.5): exactly
+        one read. Must not also carry reads, batch, name, or uploads — any
+        combination is 400 bad_request.
+      type: object
+      required: [read]
+      additionalProperties: false
+      properties:
+        read:
+          $ref: "#/components/schemas/V3BodyRead"
+
+    V3BatchReadsRequest:
+      description: |
+        v3 batch-read request body (docs/backend-contract.md B.2.6): 1 to 20
+        independent reads. There is no transaction across entries. Must not
+        also carry read, batch, name, or uploads — any combination is 400
+        bad_request.
+      type: object
+      required: [reads]
+      additionalProperties: false
+      properties:
+        reads:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/V3BodyRead"
+
+    V3BatchReadEntry:
+      description: |
+        One batch-read result: the entry's HTTP status and its body — the
+        read's success body on 200, its problem body otherwise
+        (docs/backend-contract.md B.2.6).
+      type: object
+      required: [status, body]
+      additionalProperties: false
+      properties:
+        status:
+          type: integer
+          minimum: 100
+          maximum: 599
+          description: Status of that entry's read (200, or its problem status).
+        body:
+          description: |
+            That entry's success body ({data} / {data, page}) or problem
+            body (V3ProblemDetails).
+          oneOf:
+            - $ref: "#/components/schemas/V3ReadSuccess"
+            - $ref: "#/components/schemas/V3PagedReadSuccess"
+            - $ref: "#/components/schemas/V3ProblemDetails"
+
+    V3BatchReadsSuccess:
+      description: |
+        v3 batch-read success (HTTP 200): one result per entry, in order.
+        A failed entry does not stop the others; only a malformed envelope
+        is a whole-request 400.
+      type: object
+      required: [results]
+      additionalProperties: false
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/V3BatchReadEntry"
 
     V3UploadSuccess:
       description: v3 upload success.

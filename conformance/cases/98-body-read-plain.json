@@ -1,0 +1,25 @@
+{
+  "name": "98-body-read-plain",
+  "description": "A body read answers exactly what the same GET read answers (contract B.2.5).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": { "read": { "name": "listUsers", "params": {} } }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "data": [
+        { "id": 1, "name": "alice", "age": 30, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" },
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" },
+        { "id": 4, "name": "dave", "age": 50, "status": "active" }
+      ]
+    }
+  }
+}

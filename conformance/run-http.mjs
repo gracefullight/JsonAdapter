@@ -101,6 +101,9 @@ function isUploadRequest(request) {
   if (method !== 'POST' || !request.body || typeof request.body !== 'object') {
     return false;
   }
+  // A body read or batch read (contract B.2.5/B.2.6) is a query request even
+  // when an entry happens to carry folder/type-shaped keys.
+  if ('read' in request.body || 'reads' in request.body) return false;
   const contentType = Object.entries(request.headers ?? {}).find(
     ([key]) => key.toLowerCase() === 'content-type',
   )?.[1];

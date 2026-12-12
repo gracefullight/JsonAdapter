@@ -124,6 +124,11 @@ public final class V3Engine {
             totalRaw = null; // total without page is ignored, exactly like size
         }
 
+        return executeRead(query, name, params, filters, page, size, wantTotal);
+    }
+
+    /** The shared tail of a GET read and a body read (contract B.2.5/B.2.6): build the SQL and run it, paged or not. */
+    private Map<String, Object> executeRead(AdapterConfig.QueryConfig query, String name, Map<String, Object> params, FilterBuild filters, Long page, Long size, boolean wantTotal) {
         SqlBinds sql = buildSql(query, name, params, filters);
         try (Connection conn = openConnection(connectionFor(query))) {
             if (page == null) {
@@ -138,12 +143,46 @@ public final class V3Engine {
     }
 
     private Result write(HttpServletRequest request) {
+        // Classify the body shape first (contract B.2.5): a `read`/`reads`
+        // body is a read over POST and ignores the Idempotency-Key entirely,
+        // exactly like a GET read — so it is dispatched before the key and
+        // content-type gates of the write path. The body is read once here;
+        // a write keeps its historical order (key, content type, body).
+        byte[] rawBytes = readBodyBytes(request);
+        JsonNode body = parseJsonBytes(rawBytes);
+        if (body != null && body.isObject() && (body.has("read") || body.has("reads"))) {
+            if (!isJsonContentType(request.getContentType())) {
+                throw problem(415, "unsupported_type", "Unsupported type", "content type " + request.getContentType() + " is not JSON");
+            }
+            int shapes = 0;
+            for (String shape : new String[] {"read", "reads", "batch", "name"}) {
+                if (body.has(shape)) {
+                    shapes++;
+                }
+            }
+            if (shapes != 1) {
+                throw problem(400, "bad_request", "Bad request", "a body must carry exactly one of read, reads, batch, or name");
+            }
+            if (body.has("uploads")) {
+                throw problem(400, "bad_request", "Bad request", "uploads applies to writes only");
+            }
+            if (body.has("read")) {
+                return new Result(bodyRead(request, body.get("read")), false);
+            }
+            return new Result(batchReads(request, body.get("reads")), false);
+        }
+
         // A malformed key is refused before anything runs (contract B.2.4).
         String idempotencyKey = idempotencyKeyOf(request);
         if (!isJsonContentType(request.getContentType())) {
             throw problem(415, "unsupported_type", "Unsupported type", "content type " + request.getContentType() + " is not JSON");
         }
-        JsonNode body = readJsonBody(request);
+        if (body == null) {
+            // Empty or malformed: the 400 the strict read always produced,
+            // reproduced here at exactly the position it always had.
+            throw problem(400, "bad_request", "Bad request",
+                    rawBytes.length == 0 ? "request body is empty" : "request body is not valid JSON");
+        }
         if (body == null || !body.isObject()) {
             throw problem(400, "bad_request", "Bad request", "write body must be a JSON object");
         }
@@ -450,14 +489,18 @@ public final class V3Engine {
         if (raw == null) {
             return new FilterBuild("1 = 1", new ArrayList<>());
         }
-        if (!(raw instanceof String text)) {
-            throw problem(400, "bad_request", "Bad request", "filter must be a JSON array");
-        }
         JsonNode node;
-        try {
-            node = MAPPER.readTree(text);
-        } catch (IOException e) {
-            throw problem(400, "bad_request", "Bad request", "filter is not valid JSON");
+        if (raw instanceof JsonNode jsonNode) {
+            // A body read (contract B.2.5): the filter already is a JSON tree.
+            node = jsonNode;
+        } else if (raw instanceof String text) {
+            try {
+                node = MAPPER.readTree(text);
+            } catch (IOException e) {
+                throw problem(400, "bad_request", "Bad request", "filter is not valid JSON");
+            }
+        } else {
+            throw problem(400, "bad_request", "Bad request", "filter must be a JSON array");
         }
         if (!node.isArray()) {
             throw problem(400, "bad_request", "Bad request", "filter must be a JSON array");
@@ -829,22 +872,154 @@ public final class V3Engine {
     // --- request parsing helpers --------------------------------------------
 
     private JsonNode readJsonBody(HttpServletRequest request) {
-        byte[] bytes;
+        byte[] bytes = readBodyBytes(request);
+        JsonNode node = parseJsonBytes(bytes);
+        if (node == null) {
+            throw problem(400, "bad_request", "Bad request",
+                    bytes.length == 0 ? "request body is empty" : "request body is not valid JSON");
+        }
+        return node;
+    }
+
+    /** The raw request body, read once (400 on an IO failure, as readJsonBody always answered). */
+    private byte[] readBodyBytes(HttpServletRequest request) {
         try {
-            bytes = HttpSupport.readBody(request, HttpSupport.MAX_BODY_BYTES);
+            return HttpSupport.readBody(request, HttpSupport.MAX_BODY_BYTES);
         } catch (JaException e) {
             throw problem(400, "bad_request", "Bad request", e.getLogDetail());
         } catch (IOException e) {
             throw problem(400, "bad_request", "Bad request", "could not read the request body");
         }
+    }
+
+    /** The JSON tree of a body, or null when empty/malformed (the caller decides which 400 that is). */
+    private JsonNode parseJsonBytes(byte[] bytes) {
         if (bytes.length == 0) {
-            throw problem(400, "bad_request", "Bad request", "request body is empty");
+            return null;
         }
         try {
             return MAPPER.readTree(bytes);
         } catch (IOException e) {
-            throw problem(400, "bad_request", "Bad request", "request body is not valid JSON");
+            return null;
         }
+    }
+
+    /**
+     * POST body read (contract B.2.5): one read object with real JSON types,
+     * answered exactly like the same GET read. Authorization runs before the
+     * value validation below, exactly as on the GET path (contract B.8).
+     */
+    private Map<String, Object> bodyRead(HttpServletRequest request, JsonNode readNode) {
+        if (readNode == null || !readNode.isObject()) {
+            throw problem(400, "bad_request", "Bad request", "read must be a JSON object");
+        }
+        String name = textField(readNode.has("name") ? readNode.get("name") : null, "name");
+        Map<String, Object> serverParams = authorize(request, "read", name, false);
+        AdapterConfig.QueryConfig query = lookup(name);
+        if (!query.isV3Read()) {
+            throw problem(405, "wrong_method", "Wrong method", "query " + name + " is not a read query");
+        }
+
+        var fields = readNode.fieldNames();
+        while (fields.hasNext()) {
+            String key = fields.next();
+            if (!"name".equals(key) && !"params".equals(key) && !"filter".equals(key)
+                    && !"page".equals(key) && !"size".equals(key) && !"total".equals(key)) {
+                throw problem(400, "bad_request", "Bad request", "unknown read field " + key);
+            }
+        }
+        Map<String, Object> params = parseParams(readNode.get("params"), query.params, query.arrayParams, query.serverParams, "params", serverParams);
+        FilterBuild filters = parseFilters(readNode.get("filter"), query);
+
+        // Paging keeps its real JSON types (contract B.2.5): page/size are
+        // numbers and total is a boolean; the GET string forms are refused,
+        // never guessed. Without page, size/total are ignored exactly as on
+        // GET — including their types — because no paging is validated.
+        Long page = nativeLongField(readNode.get("page"), "page");
+        Long size = null;
+        boolean wantTotal = true;
+        if (page != null) {
+            size = nativeLongField(readNode.get("size"), "size");
+            JsonNode totalNode = readNode.get("total");
+            if (totalNode != null && !totalNode.isNull()) {
+                if (!totalNode.isBoolean()) {
+                    throw problem(400, "bad_request", "Bad request", "total must be a JSON boolean");
+                }
+                wantTotal = totalNode.booleanValue();
+            }
+        } else {
+            size = null; // size without page is ignored
+        }
+        return executeRead(query, name, params, filters, page, size, wantTotal);
+    }
+
+    /** An integer JSON number (or null when absent); a string is refused — body reads never guess types. */
+    private static Long nativeLongField(JsonNode node, String label) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+        if (!node.isIntegralNumber()) {
+            throw problem(400, "bad_request", "Bad request", label + " must be an integer");
+        }
+        long value = node.longValue();
+        if (value < 1) {
+            throw problem(400, "bad_request", "Bad request", label + " must be at least 1");
+        }
+        return value;
+    }
+
+    /**
+     * POST batch read (contract B.2.6): 1 to 20 independent entries, each
+     * authorized, validated and run on its own in order — no transaction
+     * across entries, and one entry failing does not stop the others. Only a
+     * malformed envelope is a 400 for the whole request.
+     */
+    private Map<String, Object> batchReads(HttpServletRequest request, JsonNode readsNode) {
+        if (readsNode == null || !readsNode.isArray()) {
+            throw problem(400, "bad_request", "Bad request", "reads must be a JSON array");
+        }
+        if (readsNode.isEmpty() || readsNode.size() > 20) {
+            throw problem(400, "bad_request", "Bad request", "reads must hold 1 to 20 entries");
+        }
+        for (JsonNode entry : readsNode) {
+            if (entry == null || !entry.isObject()) {
+                throw problem(400, "bad_request", "Bad request", "each reads entry must be a JSON object");
+            }
+        }
+
+        List<Map<String, Object>> results = new ArrayList<>();
+        for (JsonNode entry : readsNode) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            try {
+                Map<String, Object> body = bodyRead(request, entry);
+                result.put("status", 200);
+                result.put("body", body);
+            } catch (JaException e) {
+                String detail = config != null && config.debug ? e.getLogDetail() : null;
+                if (e.isV3()) {
+                    result.put("status", e.getStatus());
+                    result.put("body", HttpSupport.problemBody(e.getProblemCode(), e.getProblemTitle(), e.getStatus(), detail, e.getStep()));
+                } else {
+                    // A v2-shaped refusal raised mid-read hands the caller the
+                    // same status/code mapping the servlet applies (B.7).
+                    int status = e.getStatus();
+                    String code;
+                    String title;
+                    switch (status) {
+                        case 405 -> { code = "wrong_method"; title = "Wrong method"; }
+                        case 500 -> { code = "server_error"; title = "Server error"; }
+                        default -> { code = "bad_request"; title = "Bad request"; }
+                    }
+                    int mapped = status == 200 ? 400 : status;
+                    result.put("status", mapped);
+                    result.put("body", HttpSupport.problemBody(code, title, mapped, detail, null));
+                }
+            }
+            results.add(result);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("results", results);
+        return out;
     }
 
     private static boolean isJsonContentType(String contentType) {

@@ -1,0 +1,18 @@
+{
+  "name": "109-batch-read-empty-envelope",
+  "description": "A batch read with 0 entries is a malformed envelope: 400 bad_request for the whole request (contract B.2.6).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": { "reads": [] }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

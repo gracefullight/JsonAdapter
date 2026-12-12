@@ -275,6 +275,189 @@ describe('v3 query wire format', () => {
   });
 });
 
+describe('v3 body read wire format', () => {
+  let db: Db;
+  let fetchMock: FetchMock;
+
+  beforeEach(async () => {
+    db = await freshDb();
+    fetchMock = spyFetch();
+    db.configure({ endpoint: '/adapter/json_adapter.php' });
+  });
+
+  it('posts the read object with real JSON types when body:true', async () => {
+    const result = db.query<{ id: number }>(
+      'listUsers',
+      { status: 'active' },
+      {
+        body: true,
+        filter: [{ column: 'age', op: 'gte', value: 18 }],
+        page: 1,
+        size: 20,
+        total: false,
+      },
+    );
+    await tick();
+    const { url, options } = fetchMock.calls[0];
+    expect(options.method).toBe('POST');
+    expect(url).toBe('/adapter/json_adapter.php');
+    expect(headersOf(options)['Content-Type']).toBe(
+      'application/json; charset=utf-8',
+    );
+    expect(JSON.parse(String(options.body))).toEqual({
+      read: {
+        name: 'listUsers',
+        params: { status: 'active' },
+        filter: [{ column: 'age', op: 'gte', value: 18 }],
+        page: 1,
+        size: 20,
+        total: false,
+      },
+    });
+    fetchMock.responses[0].resolve(
+      jsonResponse({
+        data: [{ id: 7 }],
+        page: { page: 1, size: 20, hasMore: true },
+      }),
+    );
+    await expect(result).resolves.toEqual({
+      data: [{ id: 7 }],
+      page: { page: 1, size: 20, hasMore: true },
+    });
+  });
+
+  it('omits unset fields from the read object', async () => {
+    db.query('getUser', { id: 7 }, { body: true });
+    await tick();
+    expect(JSON.parse(String(fetchMock.calls[0].options.body))).toEqual({
+      read: { name: 'getUser', params: { id: 7 } },
+    });
+  });
+
+  it('resolves a plain body read with the data array', async () => {
+    const result = db.query<{ id: number }>('getUser', undefined, {
+      body: true,
+    });
+    await tick();
+    fetchMock.responses[0].resolve(jsonResponse({ data: [{ id: 7 }] }));
+    await expect(result).resolves.toEqual([{ id: 7 }]);
+  });
+
+  it('keeps the default GET request when body is not set', async () => {
+    db.query('getUser', { id: 7 });
+    await tick();
+    const { url, options } = fetchMock.calls[0];
+    expect(options.method).toBe('GET');
+    expect(String(url).indexOf('/adapter/json_adapter.php?')).toBe(0);
+    expect(options.body).toBeUndefined();
+  });
+
+  it('rejects with the problem error on a failed body read', async () => {
+    const result = db.query('nope', undefined, { body: true });
+    await tick();
+    fetchMock.responses[0].resolve(
+      problemResponse(404, 'unknown_query', 'Unknown query'),
+    );
+    await expect(result).rejects.toMatchObject({
+      name: 'JsonAdapterError',
+      status: 404,
+      code: 'unknown_query',
+    });
+  });
+});
+
+describe('v3 queryAll wire format', () => {
+  let db: Db;
+  let fetchMock: FetchMock;
+
+  beforeEach(async () => {
+    db = await freshDb();
+    fetchMock = spyFetch();
+    db.configure({ endpoint: '/adapter/json_adapter.php' });
+  });
+
+  it('posts the reads array', async () => {
+    db.queryAll([
+      { name: 'getUser', params: { id: 7 } },
+      { name: 'listUsers', params: {}, page: 1, size: 20, total: false },
+    ]);
+    await tick();
+    const { url, options } = fetchMock.calls[0];
+    expect(options.method).toBe('POST');
+    expect(url).toBe('/adapter/json_adapter.php');
+    expect(headersOf(options)['Content-Type']).toBe(
+      'application/json; charset=utf-8',
+    );
+    expect(JSON.parse(String(options.body))).toEqual({
+      reads: [
+        { name: 'getUser', params: { id: 7 } },
+        { name: 'listUsers', params: {}, page: 1, size: 20, total: false },
+      ],
+    });
+  });
+
+  it('resolves with per-entry results, failed entries included', async () => {
+    const result = db.queryAll([
+      { name: 'getUser', params: { id: 7 } },
+      { name: 'nope' },
+      { name: 'listUsers', params: {}, page: 1, size: 2 },
+    ]);
+    await tick();
+    fetchMock.responses[0].resolve(
+      jsonResponse({
+        results: [
+          { status: 200, body: { data: [{ id: 7 }] } },
+          {
+            status: 404,
+            body: {
+              type: 'about:blank',
+              title: 'Unknown query',
+              status: 404,
+              code: 'unknown_query',
+            },
+          },
+          {
+            status: 200,
+            body: {
+              data: [{ id: 1 }],
+              page: { page: 1, size: 2, total: 4 },
+            },
+          },
+        ],
+      }),
+    );
+    await expect(result).resolves.toEqual([
+      { status: 200, body: { data: [{ id: 7 }] } },
+      {
+        status: 404,
+        body: {
+          type: 'about:blank',
+          title: 'Unknown query',
+          status: 404,
+          code: 'unknown_query',
+        },
+      },
+      {
+        status: 200,
+        body: { data: [{ id: 1 }], page: { page: 1, size: 2, total: 4 } },
+      },
+    ]);
+  });
+
+  it('rejects with the envelope error when the whole request fails', async () => {
+    const result = db.queryAll([]);
+    await tick();
+    fetchMock.responses[0].resolve(
+      problemResponse(400, 'bad_request', 'Bad request'),
+    );
+    await expect(result).rejects.toMatchObject({
+      name: 'JsonAdapterError',
+      status: 400,
+      code: 'bad_request',
+    });
+  });
+});
+
 describe('v3 mutate wire format', () => {
   let db: Db;
   let fetchMock: FetchMock;
@@ -999,6 +1182,7 @@ describe('v3 exports', () => {
     const db = await freshDb();
     expect(typeof db.configure).toBe('function');
     expect(typeof db.query).toBe('function');
+    expect(typeof db.queryAll).toBe('function');
     expect(typeof db.mutate).toBe('function');
     expect(typeof db.batch).toBe('function');
     expect(typeof db.upload).toBe('function');

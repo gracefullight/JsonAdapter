@@ -1,0 +1,27 @@
+{
+  "name": "100-body-read-with-filters",
+  "description": "A body read applies real-JSON filters exactly like the GET read (contract B.2.5).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "read": {
+        "name": "listUsers",
+        "params": {},
+        "filter": [
+          { "column": "status", "op": "eq", "value": "active" },
+          { "column": "age", "op": "gte", "value": 40 }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 2, "name": "bob", "age": 40, "status": "active" },
+        { "id": 4, "name": "dave", "age": 50, "status": "active" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "name": "107-batch-read-hook-denied-entry",
+  "description": "The auth hook runs per batch-read entry: the denied middle entry fails with its own 403 result while its neighbours succeed (contract B.2.6/B.8).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "X-Conformance-Deny-Step": "listUsers" },
+    "body": {
+      "reads": [
+        { "name": "getUser", "params": { "id": 1 } },
+        { "name": "listUsers", "params": {} },
+        { "name": "getUser", "params": { "id": 2 } }
+      ]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "results": [
+        {
+          "status": 200,
+          "body": { "data": [{ "id": 1, "name": "alice", "age": 30, "status": "active" }] }
+        },
+        {
+          "status": 403,
+          "body": {
+            "type": "about:blank",
+            "title": "Forbidden",
+            "status": 403,
+            "code": "forbidden"
+          }
+        },
+        {
+          "status": 200,
+          "body": { "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }] }
+        }
+      ]
+    }
+  }
+}

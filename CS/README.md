@@ -248,7 +248,12 @@ v3 requests call `AuthorizeV3Async` instead, whose three-value result —
 running the request, `403 forbidden` and `401 unauthenticated`. The default
 implementation maps the v2 boolean (`true` → Allow, `false` → Deny); a
 boolean cannot say "no identity", so implementations that want to separate
-401 from 403 override `AuthorizeV3Async`. A throwing hook refuses with 403
+401 from 403 override `AuthorizeV3Async`. Reads may also arrive in a POST
+body (contract B.2.5) or as batch-read entries (B.2.6): the hook is then
+called per read with `Operation` `read`, `IsWrite` false and `Method`
+`POST`. Key the hook on the operation, not the HTTP method — a hook that
+treats every POST as a write will refuse legitimate body reads. A throwing
+hook refuses with 403
 either way, and the hook context gains the v3 fields `Operation`
 (`read`/`write`/`upload`) and `Name` (the query name; null for uploads).
 While no hook is registered, v3 behaves like v2: reads run and every write

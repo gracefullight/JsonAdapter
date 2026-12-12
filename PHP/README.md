@@ -123,6 +123,12 @@ a configured allowlist (a prefix check such as
 `https://your-site.example.evil.com`), or require a per-session token.
 `x-ja-callfrom` is client-controlled and never sufficient on its own.
 
+Reads may also arrive in a POST body (contract B.2.5) or as batch-read
+entries (B.2.6): the hook is then called per read with `operation` `read`,
+`is_write` false and `method` `POST`. Key the hook on the operation, not the
+HTTP method — a hook that treats every POST as a write will refuse legitimate
+body reads.
+
 For v3 the hook returns one of three values: `true` allows, `false` refuses
 with `403 forbidden`, and `null` refuses with `401 unauthenticated`. The hook
 also receives `operation` (`read`, `write` or `upload`) and `name` (the query

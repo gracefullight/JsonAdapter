@@ -1,0 +1,147 @@
+{
+  "name": "110-batch-read-too-many-entries",
+  "description": "A batch read with 21 entries is a malformed envelope: 400 bad_request for the whole request, nothing runs (contract B.2.6).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "reads": [
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        },
+        {
+          "name": "getUser",
+          "params": {
+            "id": 1
+          }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

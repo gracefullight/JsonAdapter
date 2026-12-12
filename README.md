@@ -125,6 +125,18 @@ const { data, page } = await db.query(
   },
 );
 
+// body read: the same read in the POST body instead of the query string —
+// for long filter lists that would not fit in a URL, and to keep parameter
+// values out of access logs. Explicit opt-in; the response is unchanged.
+const big = await db.query('listUsers', {}, { body: true, filter: manyFilters, page: 1, size: 20 });
+
+// batch read: several reads in one round trip; entries are independent
+// (no transaction across them) and each result carries its own status
+const [userResult, listResult] = await db.queryAll([
+  { name: 'getUser', params: { id: 7 } },
+  { name: 'listUsers', params: {}, page: 1, size: 20 },
+]);
+
 // write
 const { affected, insertId } = await db.mutate('updateUser', { id: 7, name: 'Grace' });
 
@@ -165,7 +177,8 @@ try {
 | Call | Purpose |
 | --- | --- |
 | `db.configure(options)` | merge settings and return them: `endpoint`, `uploadEndpoint`, `headers` (object or per-request function), `credentials`, `timeout`, `logLevel`, `fetch` |
-| `db.query<T>(name, params?, options?)` | read; `options`: `filter`, `page`, `size`, `total`, `signal`, `timeout` |
+| `db.query<T>(name, params?, options?)` | read; `options`: `filter`, `page`, `size`, `total`, `body`, `signal`, `timeout`. `body: true` sends the read in the POST body (never automatic) |
+| `db.queryAll(entries, options?)` | 1–20 reads in one round trip; resolves with one `{ status, body }` result per entry, in order. Entry: `{ name, params?, filter?, page?, size?, total? }` |
 | `db.mutate(name, params?, options?)` | write; `options`: `signal`, `timeout`, `idempotencyKey` |
 | `db.batch(steps, options?)` | 1–50 write steps in one transaction; resolves with one result per step. Step: `{ name, params?, expect? }`; a param value may be `{ $insertId: k }`. `options` takes the same `idempotencyKey` |
 | `db.createIdempotencyKey()` | a fresh random idempotency key (`crypto.randomUUID()` with a fallback) for `options.idempotencyKey` |
@@ -203,6 +216,18 @@ must have an idempotency table configured for the write's connection (see
 contract B.2.4); the client never retries on its own. Cross-origin, allow
 `Idempotency-Key` in `Access-Control-Allow-Headers` wherever
 `X-JA-Version` is allowed.
+
+Reads can also travel in the POST body (`query` with `body: true`, contract
+B.2.5) and several reads can share one round trip (`queryAll`, contract
+B.2.6). The body read is an explicit opt-in — the client never switches on
+its own, so it keeps working against an older server unless the caller asks
+for a body read — and its response is exactly what the same read answers
+over GET. `queryAll` entries are independent (there is no transaction
+across them): each resolves as `{ status, body }` — the read's success body
+on 200, that entry's problem body otherwise — and one entry failing does
+not stop the others. Auth hooks now see reads arriving over POST as well as
+GET; they are called with operation `read`, so a hook must key on the
+operation, not the HTTP method.
 
 ## Migrating from 2.x
 
