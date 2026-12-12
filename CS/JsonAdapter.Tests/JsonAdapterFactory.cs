@@ -23,6 +23,7 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
 
     private readonly Dictionary<string, string?> config;
     private readonly Action<IServiceCollection>? configureServices;
+    private readonly bool isolateConfig;
 
     public string DbFile { get; }
 
@@ -32,8 +33,10 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
         Action<IServiceCollection>? configureServices = null,
         bool debug = false,
         bool withUploads = false,
-        Dictionary<string, string?>? extraConfig = null)
+        Dictionary<string, string?>? extraConfig = null,
+        bool isolateConfig = false)
     {
+        this.isolateConfig = isolateConfig;
         RegisterSqlite();
         DbFile = Path.Combine(Path.GetTempPath(), "ja_test_" + Guid.NewGuid().ToString("N") + ".db");
         if (withUploads)
@@ -187,6 +190,15 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        if (isolateConfig)
+        {
+            // Clear the default sources (appsettings.json ships in the test
+            // output and its indexed upload lists merge by index with ours,
+            // leaking entries the fixture policy forbids) so this factory's
+            // in-memory config is the only source. The conformance harness
+            // uses it; the hand-written tests keep the shipped file.
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.Sources.Clear());
+        }
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(config));
         if (configureServices is not null)
         {
