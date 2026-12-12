@@ -144,8 +144,11 @@ public class JndiDataSourceTest {
 
     @Test
     void failingDataSourceSurfacesAsServerError() {
-        ConnectionSources.testDataSource = () -> {
-            throw new SQLException("pool exhausted");
+        ConnectionSources.testDataSource = new FakeDataSource(URL, "sa", "") {
+            @Override
+            public Connection getConnection() throws SQLException {
+                throw new SQLException("pool exhausted");
+            }
         };
         try {
             AdapterConfig.HostConfig host = new AdapterConfig.HostConfig();
