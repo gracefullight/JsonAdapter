@@ -224,6 +224,9 @@ public final class V3ConfigCheck {
                 problems.add(name + ": filter column " + column + " is not a valid identifier.");
             }
         }
+        for (String problem : keysetProblems(query)) {
+            problems.add(name + ": " + problem);
+        }
 
         if (hasSql) {
             List<String> placeholders = sqlPlaceholders(sql);
@@ -238,6 +241,44 @@ public final class V3ConfigCheck {
                 }
             }
         }
+    }
+
+    /**
+     * The configuration problems of one query's keyset declaration (contract
+     * B.3/B.6): a read-only declaration of 1 to 3 columns, each matching the
+     * filter column identifier, none repeated, order asc|desc. The columns
+     * must be NOT NULL and together identify a row uniquely (end with a
+     * unique key) — a schema requirement documented wherever a keyset is
+     * declared. V3Engine.keysetColumns applies the same rules at request
+     * time, so the two cannot drift.
+     */
+    static List<String> keysetProblems(AdapterConfig.QueryConfig query) {
+        List<String> problems = new ArrayList<>();
+        if (!query.hasKeyset) {
+            return problems;
+        }
+        if (query.isV3Write()) {
+            problems.add("a write query must not declare a keyset.");
+            return problems;
+        }
+        if (query.keyset.size() < 1 || query.keyset.size() > 3) {
+            problems.add("the keyset must declare 1 to 3 columns.");
+            return problems;
+        }
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (AdapterConfig.KeysetColumn entry : query.keyset) {
+            if (!columnValid(entry.column)) {
+                problems.add("a keyset column is not a valid identifier.");
+                continue;
+            }
+            if (!seen.add(entry.column)) {
+                problems.add("keyset column " + entry.column + " is repeated.");
+            }
+            if (!"asc".equals(entry.order) && !"desc".equals(entry.order)) {
+                problems.add("keyset column " + entry.column + " must declare order asc or desc.");
+            }
+        }
+        return problems;
     }
 
     private static List<String> concat(List<String> first, List<String> second) {

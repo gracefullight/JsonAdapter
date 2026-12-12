@@ -60,17 +60,18 @@ End Function
 
 ' Runs a v3 read (B.2.1) over GET. Returns the success body Dictionary, or a
 ' problem Dictionary (it carries a "status" key).
-Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText, totalText)
-    Set JaV3RunRead = JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText, totalText, "GET", "")
+Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText, totalText, hasAfter, afterText)
+    Set JaV3RunRead = JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText, totalText, "GET", "", hasAfter, afterText)
 End Function
 
 ' The shared read core (B.2.1 GET and B.2.5 body read): the auth hook runs
 ' with the HTTP method the read arrived over, and a deferred shape error
 ' (from the body read's type checks) is refused right after the hook decides,
 ' before any parameter validation — exactly like the GET read's order.
-Function JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText, totalText, httpMethod, shapeError)
+Function JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText, totalText, httpMethod, shapeError, hasAfter, afterText)
     Dim queryDef, authRes, sql, bindRes, filterRes, serverParams
     Dim pageApplied, sizeApplied, wantsPaging, wantTotal, totalValue
+    Dim keysetColumns, sizeForKeyset
 
     Set queryDef = JaV3FindQuery(config, name)
     If queryDef Is Nothing Then
@@ -111,6 +112,27 @@ Function JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText,
     If filterRes("error") <> "" Then
         Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", filterRes("error"))
         Exit Function
+    End If
+
+    ' Keyset paging (contract B.6) is selected by the presence of `after`; it
+    ' never mixes with page paging or a total, and it needs the query's
+    ' declared keyset. wantsPaging (below) already refuses a bogus total
+    ' inside its block, so the page/total exclusivity is checked here, right
+    ' after the filters are built, before the paging block runs.
+    If hasAfter Then
+        If Trim(CStr(pageText)) <> "" Then
+            Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", "after cannot be combined with page")
+            Exit Function
+        End If
+        If Trim(CStr(totalText)) <> "" Then
+            Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", "after cannot be combined with total")
+            Exit Function
+        End If
+        If Not queryDef.Exists("keyset") Then
+            Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", "query " & CStr(name) & " does not declare a keyset")
+            Exit Function
+        End If
+        keysetColumns = JaDictGet(queryDef, "keyset", Empty)
     End If
 
     ' Paging happens only when page is present (B.6).
@@ -184,6 +206,65 @@ Function JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText,
     End If
     On Error GoTo 0
 
+    If hasAfter Then
+        ' Resolve and validate the declared keyset, then mint no cursor: a
+        ' present-but-empty/Null `afterText` is the first page (no condition),
+        ' a non-empty one is validated as a cursor before anything runs.
+        Dim keysetRes, cursorRes, cursorDict
+        Set keysetRes = JaV3KeysetColumnsOrError(queryDef)
+        If keysetRes("error") <> "" Then
+            JaLog config, "v3 keyset declaration broken", keysetRes("error")
+            Set JaV3RunReadCore = JaProblemBody(config, 500, "server_error", "Server error", keysetRes("error"))
+            Exit Function
+        End If
+        Set keysetColumns = keysetRes("columns")
+        sizeForKeyset = 20
+        Dim keysetDefaultSize, keysetMaxSize
+        keysetDefaultSize = 20
+        keysetMaxSize = 100
+        If config.Exists("paging") Then
+            If JaIsDict(config("paging")) Then
+                keysetDefaultSize = JaIntParam(JaDictGet(config("paging"), "default_size", 20), 20)
+                keysetMaxSize = JaIntParam(JaDictGet(config("paging"), "max_size", 100), 100)
+            End If
+        End If
+        If keysetDefaultSize < 1 Then keysetDefaultSize = 1
+        If keysetMaxSize < 1 Then keysetMaxSize = 1
+        If Trim(CStr(sizeText)) = "" Then
+            sizeForKeyset = keysetDefaultSize
+        Else
+            If Not JaV3StrictInt(sizeText, sizeForKeyset) Then
+                Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", "size must be an integer >= 1")
+                Exit Function
+            End If
+            If sizeForKeyset < 1 Then
+                Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", "size must be an integer >= 1")
+                Exit Function
+            End If
+        End If
+        If sizeForKeyset > keysetMaxSize Then sizeForKeyset = keysetMaxSize
+        If Trim(CStr(afterText)) = "" Then
+            Set cursorDict = Nothing
+        Else
+            Set cursorRes = JaV3CursorValues(CStr(afterText), UBound(keysetColumns) - LBound(keysetColumns) + 1)
+            If Not cursorRes("ok") Then
+                Set JaV3RunReadCore = JaProblemBody(config, 400, "bad_request", "Bad request", "after is not a valid cursor")
+                Exit Function
+            End If
+            Set cursorDict = cursorRes("values")
+        End If
+        Set execRes = JaV3ExecuteKeyset(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), keysetColumns, cursorDict, sizeForKeyset, config)
+        conn.Close
+        Set conn = Nothing
+        If execRes("error") <> "" Then
+            JaLog config, "v3 keyset read failed", execRes("error")
+            Set JaV3RunReadCore = JaProblemBody(config, CInt(execRes("status")), "server_error", "Server error", execRes("error"))
+            Exit Function
+        End If
+        Set JaV3RunReadCore = execRes("body")
+        Exit Function
+    End If
+
     If wantsPaging Then
         Set execRes = JaV3ExecutePaged(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), pageApplied, sizeApplied, wantTotal, config)
     Else
@@ -223,12 +304,15 @@ End Function
 ' Dictionary, or a problem Dictionary (it carries a "status" key).
 Function JaV3RunBodyRead(config, readObj)
     Dim nameValue, paramsObj, filterObj, pageText, sizeText, totalText, shapeError, k, v
+    Dim hasAfter, afterText
     Set paramsObj = Server.CreateObject("Scripting.Dictionary")
     filterObj = Empty
     pageText = ""
     sizeText = ""
     totalText = ""
     shapeError = ""
+    hasAfter = False
+    afterText = ""
 
     If Not JaIsDict(readObj) Then
         Set JaV3RunBodyRead = JaProblemBody(config, 400, "bad_request", "Bad request", "read must be a JSON object")
@@ -243,7 +327,9 @@ Function JaV3RunBodyRead(config, readObj)
                     If CStr(k) <> "page" Then
                         If CStr(k) <> "size" Then
                             If CStr(k) <> "total" Then
-                                shapeError = "unknown read field " & CStr(k)
+                                If CStr(k) <> "after" Then
+                                    shapeError = "unknown read field " & CStr(k)
+                                End If
                             End If
                         End If
                     End If
@@ -324,7 +410,32 @@ Function JaV3RunBodyRead(config, readObj)
         End If
     End If
 
-    Set JaV3RunBodyRead = JaV3RunReadCore(config, nameValue, paramsObj, filterObj, pageText, sizeText, totalText, "POST", shapeError)
+    ' Keyset paging (contract B.2.5/B.6): `after` is null (first page) or a
+    ' cursor string; size beside it keeps its JSON type. The exclusivity
+    ' against page/total is refused by the core.
+    If readObj.Exists("after") Then
+        hasAfter = True
+        JaAssign v, readObj("after")
+        If IsNull(v) Or IsEmpty(v) Then
+            afterText = ""
+        ElseIf VarType(v) = vbString Then
+            afterText = CStr(v)
+        ElseIf shapeError = "" Then
+            shapeError = "after must be a string or null"
+        End If
+        If Trim(pageText) = "" Then
+            If readObj.Exists("size") Then
+                JaAssign v, readObj("size")
+                If JaV3IsJsonInteger(v) Then
+                    sizeText = CStr(v)
+                ElseIf shapeError = "" Then
+                    shapeError = "size must be an integer"
+                End If
+            End If
+        End If
+    End If
+
+    Set JaV3RunBodyRead = JaV3RunReadCore(config, nameValue, paramsObj, filterObj, pageText, sizeText, totalText, "POST", shapeError, hasAfter, afterText)
 End Function
 
 ' POST batch read (contract B.2.6): 1 to 20 entries, each run on its own in
@@ -2552,6 +2663,413 @@ Function JaV3FilterValues(fragment, values)
     Set JaV3FilterValues = out
 End Function
 
+' ----------------------------------------------------------------------
+' Keyset (cursor) paging (contract B.6). The cursor is base64url of the small
+' JSON object { "v": 1, "values": [...] } — minted by JaV3MintCursor, checked
+' by JaV3CursorValues. Classic ASP has no base64 built in, so the two helpers
+' below hand-roll it: encode from the JSON text's UTF-8 bytes (ADODB.Stream),
+' decode by table (a value of -1 marks a character outside the alphabet).
+' ----------------------------------------------------------------------
+
+' The alphabet index of one base64url character, or -1 outside A-Za-z0-9-_.
+Function JaV3B64UrlValue(ch)
+    Dim code
+    JaV3B64UrlValue = -1
+    code = AscW(ch)
+    If code >= 65 And code <= 90 Then
+        JaV3B64UrlValue = code - 65
+    ElseIf code >= 97 And code <= 122 Then
+        JaV3B64UrlValue = code - 71
+    ElseIf code >= 48 And code <= 57 Then
+        JaV3B64UrlValue = code + 4
+    ElseIf ch = "-" Then
+        JaV3B64UrlValue = 62
+    ElseIf ch = "_" Then
+        JaV3B64UrlValue = 63
+    End If
+End Function
+
+' The base64url alphabet character of an index 0 to 63.
+Function JaV3B64UrlChar(indexValue)
+    If indexValue < 26 Then
+        JaV3B64UrlChar = Chr(65 + indexValue)
+    ElseIf indexValue < 52 Then
+        JaV3B64UrlChar = Chr(71 + indexValue)
+    ElseIf indexValue < 62 Then
+        JaV3B64UrlChar = Chr(indexValue - 4)
+    ElseIf indexValue = 62 Then
+        JaV3B64UrlChar = "-"
+    Else
+        JaV3B64UrlChar = "_"
+    End If
+End Function
+
+' Encodes text (the cursor JSON) as unpadded base64url over its UTF-8 bytes:
+' a non-ASCII column value must survive the round trip exactly.
+Function JaV3Base64UrlEncode(textValue)
+    Dim stream, bytes, total, groups, g, b1, b2, b3, outText
+    JaV3Base64UrlEncode = ""
+    Set stream = Server.CreateObject("ADODB.Stream")
+    On Error Resume Next
+    stream.Type = 2
+    If Err.Number <> 0 Then
+        Err.Clear
+        Set stream = Nothing
+        Exit Function
+    End If
+    stream.Charset = "utf-8"
+    If Err.Number <> 0 Then Err.Clear
+    stream.Open
+    If Err.Number <> 0 Then
+        Err.Clear
+        Set stream = Nothing
+        Exit Function
+    End If
+    stream.WriteText CStr(textValue)
+    If Err.Number <> 0 Then
+        Err.Clear
+        stream.Close
+        Set stream = Nothing
+        Exit Function
+    End If
+    stream.Position = 0
+    stream.Type = 1
+    If Err.Number <> 0 Then Err.Clear
+    bytes = stream.Read
+    stream.Close
+    Set stream = Nothing
+    On Error GoTo 0
+    If IsNull(bytes) Then Exit Function
+    total = UBound(bytes) + 1
+    groups = (total + 2) \ 3
+    outText = ""
+    For g = 0 To groups - 1
+        b1 = 0
+        b2 = 0
+        b3 = 0
+        If g * 3 < total Then b1 = CInt(bytes(g * 3))
+        If g * 3 + 1 < total Then b2 = CInt(bytes(g * 3 + 1))
+        If g * 3 + 2 < total Then b3 = CInt(bytes(g * 3 + 2))
+        outText = outText & JaV3B64UrlChar((b1 \ 4) And 63)
+        outText = outText & JaV3B64UrlChar(((b1 And 3) * 16 + (b2 \ 16)) And 63)
+        If g * 3 + 1 < total Then
+            outText = outText & JaV3B64UrlChar(((b2 And 15) * 4 + (b3 \ 64)) And 63)
+        End If
+        If g * 3 + 2 < total Then
+            outText = outText & JaV3B64UrlChar(b3 And 63)
+        End If
+    Next
+    JaV3Base64UrlEncode = outText
+End Function
+
+' Decodes an unpadded base64url cursor back to its JSON text. Returns "" on
+' any malformed input (the caller refuses it as 400 bad_request): a character
+' outside the alphabet (padding included — minted cursors carry none), a
+' length of 1 mod 4, or a UTF-8 decode failure.
+Function JaV3Base64UrlDecode(cursorText)
+    Dim s, total, groups, stream, textOut
+    JaV3Base64UrlDecode = ""
+    s = Trim(CStr(cursorText))
+    total = Len(s)
+    If total < 1 Then Exit Function
+    If (total Mod 4) = 1 Then Exit Function
+    Dim i, ch
+    For i = 1 To total
+        ch = Mid(s, i, 1)
+        If JaV3B64UrlValue(ch) < 0 Then Exit Function
+    Next
+    groups = (total + 3) \ 4
+    Set stream = Server.CreateObject("ADODB.Stream")
+    On Error Resume Next
+    stream.Type = 1
+    If Err.Number <> 0 Then
+        Err.Clear
+        Set stream = Nothing
+        Exit Function
+    End If
+    stream.Open
+    If Err.Number <> 0 Then
+        Err.Clear
+        Set stream = Nothing
+        Exit Function
+    End If
+    Dim g, idx, v1, v2, v3, v4, b1, b2, b3
+    Dim haveLow
+    For g = 0 To groups - 1
+        idx = g * 4
+        v1 = JaV3B64UrlValue(Mid(s, idx + 1, 1))
+        v2 = JaV3B64UrlValue(Mid(s, idx + 2, 1))
+        v3 = 0
+        v4 = 0
+        haveLow = False
+        If idx + 3 <= total Then v3 = JaV3B64UrlValue(Mid(s, idx + 3, 1))
+        If idx + 4 <= total Then
+            v4 = JaV3B64UrlValue(Mid(s, idx + 4, 1))
+            haveLow = True
+        End If
+        b1 = v1 * 4 + (v2 \ 16)
+        stream.Write ChrB(b1 And 255)
+        If Err.Number <> 0 Then
+            Err.Clear
+            stream.Close
+            Set stream = Nothing
+            Exit Function
+        End If
+        ' The tail group: 2 characters carry 1 byte, 3 characters carry 2.
+        If idx + 3 <= total Then
+            b2 = (v2 And 15) * 16 + (v3 \ 4)
+            stream.Write ChrB(b2 And 255)
+            If Err.Number <> 0 Then
+                Err.Clear
+                stream.Close
+                Set stream = Nothing
+                Exit Function
+            End If
+        End If
+        If haveLow Then
+            b3 = (v3 And 3) * 64 + v4
+            stream.Write ChrB(b3 And 255)
+            If Err.Number <> 0 Then
+                Err.Clear
+                stream.Close
+                Set stream = Nothing
+                Exit Function
+            End If
+        End If
+    Next
+    stream.Position = 0
+    stream.Type = 2
+    If Err.Number <> 0 Then Err.Clear
+    stream.Charset = "utf-8"
+    If Err.Number <> 0 Then Err.Clear
+    textOut = stream.ReadText
+    If Err.Number <> 0 Then
+        Err.Clear
+        stream.Close
+        Set stream = Nothing
+        Exit Function
+    End If
+    On Error GoTo 0
+    stream.Close
+    Set stream = Nothing
+    JaV3Base64UrlDecode = CStr(textOut)
+End Function
+
+' Decodes and validates a received keyset cursor (contract B.6): base64url of
+' { "v": 1, "values": [...] } with exactly arity scalar values. Returns a
+' Dictionary { ok, values } where values is an array; anything else is
+' { ok: False } and the caller answers 400 bad_request. Strings, numbers and
+' booleans pass; null, objects and arrays never do.
+Function JaV3CursorValues(cursorText, arity)
+    Dim res, jsonText, parsed, valuesArr, count, i, item, vt
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    res.Add "ok", False
+    Set valuesArr = Server.CreateObject("Scripting.Dictionary")
+    valuesArr.Add "__count", 0
+    res.Add "values", valuesArr
+    jsonText = JaV3Base64UrlDecode(cursorText)
+    If jsonText = "" Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    On Error Resume Next
+    JaAssign parsed, JaJsonParse(jsonText)
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    On Error GoTo 0
+    If Not JaIsDict(parsed) Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    If parsed.Count <> 2 Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    If Not parsed.Exists("v") Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    If Not parsed.Exists("values") Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    Dim versionValue, rawValues
+    JaAssign versionValue, parsed("v")
+    If IsNull(versionValue) Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    If IsObject(versionValue) Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    If IsArray(versionValue) Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    If VarType(versionValue) = vbString Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    If CDbl(versionValue) <> 1 Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    JaAssign rawValues, parsed("values")
+    If Not IsArray(rawValues) Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    count = UBound(rawValues) - LBound(rawValues) + 1
+    If count <> CLng(arity) Then
+        Set JaV3CursorValues = res
+        Exit Function
+    End If
+    For i = LBound(rawValues) To UBound(rawValues)
+        JaAssign item, rawValues(i)
+        If Not JaIsScalar(item) Then
+            Set JaV3CursorValues = res
+            Exit Function
+        End If
+        If IsNull(item) Then
+            Set JaV3CursorValues = res
+            Exit Function
+        End If
+        vt = VarType(item)
+        If vt <> vbString Then
+            If vt <> vbBoolean Then
+                If vt <> vbInteger Then
+                    If vt <> vbLong Then
+                        If vt <> vbDouble Then
+                            If vt <> vbSingle Then
+                                Set JaV3CursorValues = res
+                                Exit Function
+                            End If
+                        End If
+                    End If
+                End If
+            End If
+        End If
+        valuesArr(CStr(valuesArr("__count"))) = item
+        valuesArr("__count") = CLng(valuesArr("__count")) + 1
+    Next
+    res("ok") = True
+    Set JaV3CursorValues = res
+End Function
+
+' Mints the opaque cursor of one row Dictionary: base64url of
+' { "v": 1, "values": [...] } with the row's keyset values. Returns ""
+' (with errorText set) when a keyset column is missing from the row or NULL
+' in it — a configuration error (500), never a guessed page position.
+Function JaV3MintCursor(columns, row, ByRef errorText)
+    Dim payload, valuesArr, i, entry, columnName, value, jsonText
+    JaV3MintCursor = ""
+    errorText = ""
+    Set payload = Server.CreateObject("Scripting.Dictionary")
+    payload.Add "v", 1
+    If IsArray(columns) Then
+        If UBound(columns) >= LBound(columns) Then
+            ReDim valuesArr(UBound(columns) - LBound(columns))
+            For i = LBound(columns) To UBound(columns)
+                JaAssign entry, columns(i)
+                columnName = CStr(JaDictGet(entry, "column", ""))
+                If Not row.Exists(columnName) Then
+                    errorText = "keyset column " & columnName & " is missing from the result row"
+                    Set JaV3MintCursor = ""
+                    Exit Function
+                End If
+                JaAssign value, row(columnName)
+                If IsNull(value) Then
+                    errorText = "keyset column " & columnName & " is NULL in a result row"
+                    Set JaV3MintCursor = ""
+                    Exit Function
+                End If
+                If Not JaIsScalar(value) Then
+                    errorText = "keyset column " & columnName & " is not a scalar in a result row"
+                    Set JaV3MintCursor = ""
+                    Exit Function
+                End If
+                valuesArr(i - LBound(columns)) = value
+            Next
+        Else
+            valuesArr = Array()
+        End If
+    Else
+        valuesArr = Array()
+    End If
+    payload.Add "values", valuesArr
+    jsonText = JaJsonStringify(payload)
+    JaV3MintCursor = JaV3Base64UrlEncode(jsonText)
+    If JaV3MintCursor = "" Then
+        errorText = "cursor encoding failed"
+    End If
+End Function
+
+' The keyset columns a query declares, validated the way JaV3KeysetProblems
+' (the configuration check, below) validates them: 1 to 3 {column, order}
+' entries, identifier-pattern columns, none repeated, order asc|desc.
+' Returns { error, columns } where columns is the declared array; a broken
+' declaration is a configuration error (500) on a keyset read so SQL is
+' never built from a bad column.
+Function JaV3KeysetColumnsOrError(queryDef)
+    Dim res, declared, i, entry, columnName, orderName, j, otherEntry, otherName
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    res.Add "error", ""
+    declared = JaDictGet(queryDef, "keyset", Empty)
+    If Not IsArray(declared) Then
+        res("error") = "keyset must declare 1 to 3 columns"
+        Set JaV3KeysetColumnsOrError = res
+        Exit Function
+    End If
+    If UBound(declared) - LBound(declared) + 1 < 1 Then
+        res("error") = "keyset must declare 1 to 3 columns"
+        Set JaV3KeysetColumnsOrError = res
+        Exit Function
+    End If
+    If UBound(declared) - LBound(declared) + 1 > 3 Then
+        res("error") = "keyset must declare 1 to 3 columns"
+        Set JaV3KeysetColumnsOrError = res
+        Exit Function
+    End If
+    For i = LBound(declared) To UBound(declared)
+        JaAssign entry, declared(i)
+        If Not JaIsDict(entry) Then
+            res("error") = "each keyset entry must be an object with a column and an order"
+            Set JaV3KeysetColumnsOrError = res
+            Exit Function
+        End If
+        columnName = CStr(JaDictGet(entry, "column", ""))
+        If Not JaColumnNameValid(columnName) Then
+            res("error") = "keyset column is not a valid identifier"
+            Set JaV3KeysetColumnsOrError = res
+            Exit Function
+        End If
+        For j = LBound(declared) To i - 1
+            JaAssign otherEntry, declared(j)
+            otherName = CStr(JaDictGet(otherEntry, "column", ""))
+            If otherName = columnName Then
+                res("error") = "keyset column " & columnName & " is repeated"
+                Set JaV3KeysetColumnsOrError = res
+                Exit Function
+            End If
+        Next
+        orderName = CStr(JaDictGet(entry, "order", ""))
+        If orderName <> "asc" Then
+            If orderName <> "desc" Then
+                res("error") = "keyset column " & columnName & " must declare order asc or desc"
+                Set JaV3KeysetColumnsOrError = res
+                Exit Function
+            End If
+        End If
+    Next
+    res.Add "columns", declared
+    Set JaV3KeysetColumnsOrError = res
+End Function
+
 ' Executes a plain v3 read: { "data": rows }.
 Function JaV3ExecuteRead(conn, sql, fragment, paramBindings, filterValues)
     Dim res, cmd, rs, rows, body, fv, extra
@@ -2588,6 +3106,154 @@ Function JaV3ExecuteRead(conn, sql, fragment, paramBindings, filterValues)
     body.Add "data", rows
     res.Add "body", body
     Set JaV3ExecuteRead = res
+End Function
+
+' Executes one keyset page (contract B.6). The filtered SQL is wrapped
+' exactly as page paging wraps it, plus the portable row-value condition
+' (c1 > ?) OR (c1 = ? AND c2 > ?) (with < for desc columns), the keyset
+' ORDER BY, and a size + 1 row limit in the configured paging dialect. All
+' cursor values are bound (appended after the configured SQL's own values,
+' exactly where their placeholders sit). No COUNT ever runs and no OFFSET
+' grows with depth. Returns { error, body } or { error, status, ... }:
+' a malformed cursor is the caller's 400 (status 400 here), a missing/NULL
+' keyset column in a row is this function's 500 (status 500 here).
+Function JaV3ExecuteKeyset(conn, sql, fragment, paramBindings, filterValues, columns, cursorValues, pageSize, config)
+    Dim res, dialect, cmdPage, rsPage, rows, rowCount, hasMore, nextCursor, cursorError
+    Dim fv, extra, pageSql, condition, orderBy, i, j, entry, columnName, orderName
+    Dim term, cmp, cursorDict
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    res.Add "error", ""
+    res.Add "status", 0
+
+    dialect = "limit"
+    If config.Exists("paging") Then
+        If JaIsDict(config("paging")) Then
+            dialect = LCase(JaToString(JaDictGet(config("paging"), "dialect", "limit")))
+        End If
+    End If
+
+    condition = ""
+    Set fv = JaV3FilterValues(fragment, filterValues)
+    Set extra = Server.CreateObject("Scripting.Dictionary")
+    extra.Add "__count", 0
+    If Not cursorValues Is Nothing Then
+        Set cursorDict = cursorValues
+        Dim terms, termCount
+        Set terms = Server.CreateObject("Scripting.Dictionary")
+        terms.Add "__count", 0
+        termCount = 0
+        For i = LBound(columns) To UBound(columns)
+            JaAssign entry, columns(i)
+            columnName = CStr(JaDictGet(entry, "column", ""))
+            orderName = CStr(JaDictGet(entry, "order", "asc"))
+            If orderName = "desc" Then
+                cmp = "<"
+            Else
+                cmp = ">"
+            End If
+            term = "("
+            For j = LBound(columns) To i - 1
+                JaAssign entry, columns(j)
+                term = term & CStr(JaDictGet(entry, "column", "")) & " = ? AND "
+                extra.Add CStr(extra("__count")), cursorDict(CStr(j - LBound(columns)))
+                extra("__count") = CLng(extra("__count")) + 1
+            Next
+            JaAssign entry, columns(i)
+            term = term & columnName & " " & cmp & " ?)"
+            extra.Add CStr(extra("__count")), cursorDict(CStr(i - LBound(columns)))
+            extra("__count") = CLng(extra("__count")) + 1
+            terms.Add CStr(termCount), term
+            termCount = termCount + 1
+        Next
+        condition = " WHERE " & JaJoinParts(terms, " OR ")
+    End If
+
+    orderBy = ""
+    For i = LBound(columns) To UBound(columns)
+        JaAssign entry, columns(i)
+        columnName = CStr(JaDictGet(entry, "column", ""))
+        orderName = CStr(JaDictGet(entry, "order", "asc"))
+        If orderBy <> "" Then orderBy = orderBy & ", "
+        orderBy = orderBy & columnName & " " & UCase(orderName)
+    Next
+
+    Dim limitIndex
+    limitIndex = CLng(extra("__count"))
+    If dialect = "offset_fetch" Then
+        ' OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY carries the size only.
+        pageSql = "SELECT * FROM (" & sql & ") AS ja_page" & condition & " ORDER BY " & orderBy & " OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY"
+    Else
+        pageSql = "SELECT * FROM (" & sql & ") AS ja_page" & condition & " ORDER BY " & orderBy & " LIMIT ?"
+    End If
+    extra.Add CStr(limitIndex), CLng(pageSize) + 1
+    extra("__count") = limitIndex + 1
+
+    Set cmdPage = JaV3BuildCommand(conn, pageSql, paramBindings, fv, extra, res)
+    If res("error") <> "" Then
+        res("status") = 500
+        Set JaV3ExecuteKeyset = res
+        Exit Function
+    End If
+
+    On Error Resume Next
+    Set rsPage = cmdPage.Execute
+    If Err.Number <> 0 Then
+        res("error") = "keyset query failed: " & Err.Description
+        res("status") = 500
+        Err.Clear
+        Set cmdPage = Nothing
+        On Error GoTo 0
+        Set JaV3ExecuteKeyset = res
+        Exit Function
+    End If
+    On Error GoTo 0
+
+    rows = JaRecordsetToArray(rsPage)
+    rsPage.Close
+    Set rsPage = Nothing
+    Set cmdPage = Nothing
+
+    rowCount = 0
+    If IsArray(rows) Then rowCount = UBound(rows) - LBound(rows) + 1
+    hasMore = False
+    If CLng(rowCount) > CLng(pageSize) Then
+        hasMore = True
+        Dim trimmedRows(), trimIndex
+        ReDim trimmedRows(CLng(pageSize) - 1)
+        For trimIndex = 0 To CLng(pageSize) - 1
+            Set trimmedRows(trimIndex) = rows(LBound(rows) + trimIndex)
+        Next
+        rows = trimmedRows
+    End If
+
+    nextCursor = Null
+    If hasMore Then
+        Dim lastRow
+        Set lastRow = rows(UBound(rows))
+        nextCursor = JaV3MintCursor(columns, lastRow, cursorError)
+        If cursorError <> "" Then
+            res("error") = cursorError
+            res("status") = 500
+            Set JaV3ExecuteKeyset = res
+            Exit Function
+        End If
+    End If
+
+    Dim body, pageObj
+    Set pageObj = Server.CreateObject("Scripting.Dictionary")
+    pageObj.Add "size", CLng(pageSize)
+    pageObj.Add "hasMore", hasMore
+    If IsNull(nextCursor) Then
+        pageObj.Add "next", Null
+    Else
+        pageObj.Add "next", CStr(nextCursor)
+    End If
+
+    Set body = Server.CreateObject("Scripting.Dictionary")
+    body.Add "data", rows
+    body.Add "page", pageObj
+    res.Add "body", body
+    Set JaV3ExecuteKeyset = res
 End Function
 
 ' ----------------------------------------------------------------------
@@ -2717,6 +3383,74 @@ End Sub
 ' "connection_string" on the query, or a "connection" name present in
 ' config("connections") (the same resolution JaV3ConnectionString uses;
 ' JaV3ConnectionString uses; JaV3OpenConnection raises otherwise).
+' The configuration problems of one query's "keyset" declaration (contract
+' B.3/B.6): a read-only declaration of 1 to 3 {column, order} entries, each
+' column matching the filter identifier pattern (JaColumnNameValid), none
+' repeated, order asc|desc. The columns must be NOT NULL and together
+' identify a row uniquely (end with a unique key) — a schema requirement
+' documented wherever a keyset is declared. JaV3KeysetColumnsOrError applies
+' the same rules at request time, so the two cannot drift. Returns a
+' Dictionary { "__count": n, "0": sentence, ... } (no query-name prefix).
+Function JaV3KeysetProblems(queryDef, kindValue)
+    Dim problems, declared, count, i, entry, columnName, orderName, j, otherEntry, otherName, pk
+    Set problems = Server.CreateObject("Scripting.Dictionary")
+    problems.Add "__count", 0
+    If Not queryDef.Exists("keyset") Then
+        Set JaV3KeysetProblems = problems
+        Exit Function
+    End If
+    If kindValue = "write" Then
+        JaV3AddProblem problems, "a write query must not declare a keyset."
+        Set JaV3KeysetProblems = problems
+        Exit Function
+    End If
+    declared = JaDictGet(queryDef, "keyset", Empty)
+    If Not IsArray(declared) Then
+        JaV3AddProblem problems, "the keyset must declare 1 to 3 columns."
+        Set JaV3KeysetProblems = problems
+        Exit Function
+    End If
+    count = UBound(declared) - LBound(declared) + 1
+    If count < 1 Then
+        JaV3AddProblem problems, "the keyset must declare 1 to 3 columns."
+        Set JaV3KeysetProblems = problems
+        Exit Function
+    End If
+    If count > 3 Then
+        JaV3AddProblem problems, "the keyset must declare 1 to 3 columns."
+        Set JaV3KeysetProblems = problems
+        Exit Function
+    End If
+    For i = LBound(declared) To UBound(declared)
+        JaAssign entry, declared(i)
+        If Not JaIsDict(entry) Then
+            JaV3AddProblem problems, "each keyset entry must be an object with a column and an order."
+        Else
+            columnName = CStr(JaDictGet(entry, "column", ""))
+            If Not JaColumnNameValid(columnName) Then
+                JaV3AddProblem problems, "a keyset column is not a valid identifier."
+            Else
+                For j = LBound(declared) To i - 1
+                    JaAssign otherEntry, declared(j)
+                    If JaIsDict(otherEntry) Then
+                        otherName = CStr(JaDictGet(otherEntry, "column", ""))
+                        If otherName = columnName Then
+                            JaV3AddProblem problems, "keyset column " & columnName & " is repeated."
+                        End If
+                    End If
+                Next
+                orderName = CStr(JaDictGet(entry, "order", ""))
+                If orderName <> "asc" Then
+                    If orderName <> "desc" Then
+                        JaV3AddProblem problems, "keyset column " & columnName & " must declare order asc or desc."
+                    End If
+                End If
+            End If
+        End If
+    Next
+    Set JaV3KeysetProblems = problems
+End Function
+
 Function JaV3ConnectionExists(config, queryDef)
     Dim connections, key
     JaV3ConnectionExists = False
@@ -2750,7 +3484,7 @@ End Function
 Function JaV3CheckConfig(config)
     Dim problems, connections, dialect, queries, qname, queryDef
     Dim kind, sql, hasSql, declared, serverDeclared, arrayDeclared, filters
-    Dim markerCount, placeholders, i, j, paramName
+    Dim markerCount, placeholders, i, j, paramName, keysetProblems, kp
     Set problems = Server.CreateObject("Scripting.Dictionary")
     problems.Add "__count", 0
 
@@ -2908,6 +3642,10 @@ Function JaV3CheckConfig(config)
                     If Not JaColumnNameValid(CStr(filters(i))) Then
                         JaV3AddProblem problems, CStr(qname) & ": filter column " & CStr(filters(i)) & " is not a valid identifier."
                     End If
+                Next
+                Set keysetProblems = JaV3KeysetProblems(queryDef, kind)
+                For kp = 0 To CLng(keysetProblems("__count")) - 1
+                    JaV3AddProblem problems, CStr(qname) & ": " & CStr(keysetProblems(CStr(kp)))
                 Next
 
                 If hasSql Then

@@ -106,6 +106,17 @@ final class V3Test extends TestCase
                         'params' => [],
                         'filters' => ['id', 'name', 'age', 'status', 'created_at'],
                     ],
+                    'listUsersKeyset' => [
+                        'kind' => 'read',
+                        'connection' => 'main',
+                        'sql' => 'SELECT id, name, age, status FROM users WHERE {filters}',
+                        'params' => [],
+                        'filters' => ['id', 'name', 'age', 'status'],
+                        'keyset' => [
+                            ['column' => 'age', 'order' => 'desc'],
+                            ['column' => 'id', 'order' => 'desc'],
+                        ],
+                    ],
                     'countByStatus' => [
                         'kind' => 'read',
                         'connection' => 'main',
@@ -165,6 +176,17 @@ final class V3Test extends TestCase
                         'connection' => 'other',
                         'sql' => 'INSERT INTO users (name, age, status) VALUES (:name, :age, :status)',
                         'params' => ['name', 'age', 'status'],
+                    ],
+                    'nullableKeyset' => [
+                        'kind' => 'read',
+                        'connection' => 'main',
+                        'sql' => 'SELECT id, name, age, status FROM users WHERE {filters}',
+                        'params' => [],
+                        'filters' => ['status'],
+                        'keyset' => [
+                            ['column' => 'age', 'order' => 'asc'],
+                            ['column' => 'id', 'order' => 'asc'],
+                        ],
                     ],
                 ],
             ],
@@ -479,6 +501,94 @@ final class V3Test extends TestCase
         [, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '9', 'size' => '2', 'total' => 'false']);
         self::assertSame([], $body['data']);
         self::assertSame(false, $body['page']['hasMore']);
+    }
+
+    public function testKeysetWalkReturnsEveryRowOnceInOrder(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsersKeyset', 'after' => '', 'size' => '2']);
+        self::assertSame(200, $status);
+        self::assertSame(['dave', 'bob'], array_column($body['data'], 'name'));
+        self::assertSame(2, $body['page']['size']);
+        self::assertTrue($body['page']['hasMore']);
+        $cursor = $body['page']['next'];
+        self::assertIsString($cursor);
+        self::assertMatchesRegularExpression('/^[A-Za-z0-9_-]+$/', $cursor);
+        $standard = strtr($cursor, '-_', '+/');
+        $standard .= str_repeat('=', (4 - strlen($standard) % 4) % 4);
+        $decoded = json_decode((string) base64_decode($standard, true), true);
+        self::assertSame(['v' => 1, 'values' => [40, 2]], $decoded);
+
+        [$status2, $body2] = $this->read($this->config(), ['name' => 'listUsersKeyset', 'after' => $cursor, 'size' => '2']);
+        self::assertSame(200, $status2);
+        self::assertSame(['alice', 'carol'], array_column($body2['data'], 'name'));
+        self::assertFalse($body2['page']['hasMore']);
+        self::assertNull($body2['page']['next']);
+    }
+
+    public function testKeysetWithPageIsBadRequest(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsersKeyset', 'after' => '', 'page' => '1']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testKeysetWithTotalIsBadRequest(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsersKeyset', 'after' => '', 'total' => 'false']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testKeysetOnQueryWithoutKeysetIsBadRequest(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'after' => '']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testMalformedCursorIsBadRequest(): void
+    {
+        foreach (['not a cursor!!', 'eyJ2IjoxLCJ2YWx1ZXMiOls0MF19', 'eyJ2IjoxLCJ2YWx1ZXMiOls0MCx7fV19', 'eyJ2IjoyLCJ2YWx1ZXMiOls0MCwyXX0', 'eyJ2IjoxLCJ2YWx1ZXMiOls0MCxudWxsXX0'] as $cursor) {
+            [$status, $body] = $this->read($this->config(), ['name' => 'listUsersKeyset', 'after' => $cursor]);
+            self::assertSame(400, $status, $cursor);
+            self::assertSame('bad_request', $body['code']);
+        }
+    }
+
+    public function testKeysetRunsNoCountQuery(): void
+    {
+        // The recording statement proves a keyset read never runs the COUNT
+        // half of page paging (contract B.6): exactly one statement, no COUNT.
+        JaV3TestRecordingStatement::reset();
+        $config = $this->config();
+        $config['hosts']['main']['options'] = [
+            PDO::ATTR_STATEMENT_CLASS => [JaV3TestRecordingStatement::class],
+        ];
+        [$status, $body] = $this->read($config, ['name' => 'listUsersKeyset', 'after' => '', 'size' => '2']);
+        self::assertSame(200, $status);
+        self::assertTrue($body['page']['hasMore']);
+
+        $executed = JaV3TestRecordingStatement::$executedSql;
+        self::assertCount(1, $executed);
+        self::assertStringNotContainsString('COUNT(*)', $executed[0], 'a keyset read must run no COUNT');
+    }
+
+    public function testKeysetNullColumnInRowIsServerError(): void
+    {
+        $pdo = new PDO('sqlite:' . $this->dbFile);
+        $pdo->exec("INSERT INTO users (name, age, status) VALUES ('eve', NULL, 'active')");
+
+        // Ascending keyset (nullableKeyset): eve's NULL age sorts first;
+        // minting a cursor past her must refuse as a configuration error,
+        // never a guessed page position (contract B.6).
+        [$status, $body] = $this->read($this->config(), [
+            'name' => 'nullableKeyset',
+            'filter' => json_encode([['column' => 'status', 'op' => 'eq', 'value' => 'active']]),
+            'after' => '',
+            'size' => '1',
+        ]);
+        self::assertSame(500, $status);
+        self::assertSame('server_error', $body['code']);
     }
 
     public function testTotalTrueIsTheDefaultResponseUnchanged(): void

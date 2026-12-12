@@ -62,12 +62,22 @@ export function query<T = Record<string, unknown>>(
   params: QueryParams | undefined,
   options: QueryOptions & { page: number },
 ): Promise<Paged<T>>;
+/**
+ * query runs a keyset (cursor) paged read and resolves with the rows and
+ * the keyset page envelope (`size`, `hasMore`, `next`) the adapter applied.
+ */
+export function query<T = Record<string, unknown>>(
+  name: string,
+  params: QueryParams | undefined,
+  options: QueryOptions & { after: string | null },
+): Promise<Paged<T>>;
 export async function query<T = Record<string, unknown>>(
   name: string,
   params?: QueryParams,
   options?: QueryOptions,
 ): Promise<T[] | Paged<T>> {
   const opts = options || {};
+  const paged = opts.page !== undefined || opts.after !== undefined;
   if (opts.body === true) {
     // Body read (contract B.2.5): explicitly opted in, never automatic. The
     // read object carries its real JSON types; the response is exactly what
@@ -88,6 +98,14 @@ export async function query<T = Record<string, unknown>>(
         read.total = false;
       }
     }
+    if (opts.after !== undefined) {
+      // Keyset paging (contract B.6): null is the first page, a cursor the
+      // next one. size rides beside it; page/total stay untouched.
+      read.after = opts.after;
+      if (opts.size !== undefined) {
+        read.size = opts.size;
+      }
+    }
     const body = await send<{ data: T[]; page?: Paged<T>['page'] }>({
       method: 'POST',
       url: queryEndpoint(),
@@ -96,7 +114,7 @@ export async function query<T = Record<string, unknown>>(
       signal: opts.signal,
       timeout: opts.timeout,
     });
-    if (opts.page !== undefined) {
+    if (paged) {
       return { data: body.data, page: body.page as Paged<T>['page'] };
     }
     return body.data;
@@ -120,6 +138,13 @@ export async function query<T = Record<string, unknown>>(
       url = appendParam(url, 'total', 'false');
     }
   }
+  if (opts.after !== undefined) {
+    // Keyset paging (contract B.6): present-but-empty is the first page.
+    url = appendParam(url, 'after', opts.after === null ? '' : opts.after);
+    if (opts.size !== undefined) {
+      url = appendParam(url, 'size', String(opts.size));
+    }
+  }
 
   const body = await send<{ data: T[]; page?: Paged<T>['page'] }>({
     method: 'GET',
@@ -127,10 +152,43 @@ export async function query<T = Record<string, unknown>>(
     signal: opts.signal,
     timeout: opts.timeout,
   });
-  if (opts.page !== undefined) {
+  if (paged) {
     return { data: body.data, page: body.page as Paged<T>['page'] };
   }
   return body.data;
+}
+
+/**
+ * queryKeysetPages iterates a keyset (cursor) paged read until `page.next`
+ * is null and resolves with every page's rows in order (contract B.6).
+ * Each page comes from {@link query} with `after` set to the previous
+ * page's `next` cursor (the first page uses `after: null` unless the caller
+ * supplies a starting cursor in `options.after`). Only `size` (and
+ * `options.body`/`filter`/`signal`/`timeout`) are taken from `options`;
+ * `page` and `total` are never sent.
+ */
+export async function queryKeysetPages<T = Record<string, unknown>>(
+  name: string,
+  params?: QueryParams,
+  options?: QueryOptions,
+): Promise<T[][]> {
+  const opts = options || {};
+  const pages: T[][] = [];
+  let after: string | null = opts.after ?? null;
+  for (;;) {
+    const result = await query<T>(name, params, {
+      ...opts,
+      page: undefined,
+      total: undefined,
+      after,
+    } as QueryOptions & { after: string | null });
+    pages.push(result.data);
+    const next = result.page.next ?? null;
+    if (next === null) {
+      return pages;
+    }
+    after = next;
+  }
 }
 
 /**
@@ -307,6 +365,12 @@ export interface QueryAllEntry {
    * with page.
    */
   total?: boolean;
+  /**
+   * Keyset paging cursor for this entry (contract B.6): `null` is the first
+   * page, a cursor from an earlier response's `page.next` the next one. The
+   * query must declare a keyset; `size` applies as in page paging.
+   */
+  after?: string | null;
 }
 
 /**

@@ -167,6 +167,70 @@ describe('v3 query wire format', () => {
     expect(query.get('total')).toBe(null);
   });
 
+  it('sends after as an empty value for the first keyset page', async () => {
+    db.query('listUsers', undefined, { after: null, size: 20 });
+    await tick();
+    const query = queryOf(fetchMock.calls[0].url);
+    expect(query.get('after')).toBe('');
+    expect(query.get('size')).toBe('20');
+    expect(query.get('page')).toBe(null);
+  });
+
+  it('sends a keyset cursor verbatim as after', async () => {
+    db.query('listUsers', undefined, {
+      after: 'eyJ2IjoxLCJ2YWx1ZXMiOls0MCwyXX0',
+      size: 2,
+    });
+    await tick();
+    const query = queryOf(fetchMock.calls[0].url);
+    expect(query.get('after')).toBe('eyJ2IjoxLCJ2YWx1ZXMiOls0MCwyXX0');
+    expect(query.get('size')).toBe('2');
+  });
+
+  it('resolves a keyset read with size, hasMore and next', async () => {
+    const result = db.query<{ id: number }>('listUsers', undefined, {
+      after: null,
+      size: 20,
+    });
+    await tick();
+    fetchMock.responses[0].resolve(
+      jsonResponse({
+        data: [{ id: 7 }],
+        page: { size: 20, hasMore: true, next: 'cursor-1' },
+      }),
+    );
+    await expect(result).resolves.toEqual({
+      data: [{ id: 7 }],
+      page: { size: 20, hasMore: true, next: 'cursor-1' },
+    });
+  });
+
+  it('iterates keyset pages until next is null', async () => {
+    const result = db.queryKeysetPages<{ id: number }>('listUsers', undefined, {
+      size: 2,
+    });
+    await tick();
+    expect(queryOf(fetchMock.calls[0].url).get('after')).toBe('');
+    fetchMock.responses[0].resolve(
+      jsonResponse({
+        data: [{ id: 1 }, { id: 2 }],
+        page: { size: 2, hasMore: true, next: 'cursor-1' },
+      }),
+    );
+    await tick();
+    expect(queryOf(fetchMock.calls[1].url).get('after')).toBe('cursor-1');
+    fetchMock.responses[1].resolve(
+      jsonResponse({
+        data: [{ id: 3 }],
+        page: { size: 2, hasMore: false, next: null },
+      }),
+    );
+    await expect(result).resolves.toEqual([
+      [{ id: 1 }, { id: 2 }],
+      [{ id: 3 }],
+    ]);
+  });
+
   it('omits total when page is absent, exactly like size', async () => {
     db.query('listUsers', undefined, { total: false });
     await tick();
@@ -364,6 +428,38 @@ describe('v3 body read wire format', () => {
       code: 'unknown_query',
     });
   });
+
+  it('carries after (null or a cursor) in the body read object', async () => {
+    const result = db.query<{ id: number }>('listUsers', undefined, {
+      body: true,
+      after: null,
+      size: 2,
+    });
+    await tick();
+    expect(JSON.parse(String(fetchMock.calls[0].options.body))).toEqual({
+      read: { name: 'listUsers', after: null, size: 2 },
+    });
+    fetchMock.responses[0].resolve(
+      jsonResponse({
+        data: [{ id: 7 }],
+        page: { size: 2, hasMore: true, next: 'cursor-1' },
+      }),
+    );
+    await expect(result).resolves.toEqual({
+      data: [{ id: 7 }],
+      page: { size: 2, hasMore: true, next: 'cursor-1' },
+    });
+
+    db.query('listUsers', undefined, {
+      body: true,
+      after: 'cursor-1',
+      size: 2,
+    });
+    await tick();
+    expect(JSON.parse(String(fetchMock.calls[1].options.body))).toEqual({
+      read: { name: 'listUsers', after: 'cursor-1', size: 2 },
+    });
+  });
 });
 
 describe('v3 queryAll wire format', () => {
@@ -374,6 +470,20 @@ describe('v3 queryAll wire format', () => {
     db = await freshDb();
     fetchMock = spyFetch();
     db.configure({ endpoint: '/adapter/json_adapter.php' });
+  });
+
+  it('carries after in a batch-read entry', async () => {
+    db.queryAll([
+      { name: 'listUsers', params: {}, after: 'cursor-1', size: 2 },
+      { name: 'listUsers', params: {}, after: null, size: 2 },
+    ]);
+    await tick();
+    expect(JSON.parse(String(fetchMock.calls[0].options.body))).toEqual({
+      reads: [
+        { name: 'listUsers', params: {}, after: 'cursor-1', size: 2 },
+        { name: 'listUsers', params: {}, after: null, size: 2 },
+      ],
+    });
   });
 
   it('posts the reads array', async () => {

@@ -19,7 +19,7 @@ info:
       (reserved for future versions)
 
     v3 rules (normative details in docs/backend-contract.md):
-    - Reads: GET with name/params/filter/page/size, or POST with a
+    - Reads: GET with name/params/filter/page/size/after, or POST with a
       {read: {...}} body carrying the same fields with real JSON types
       (docs/backend-contract.md B.2.5) — for long filter lists that would not
       fit in a URL, and to keep parameter values out of access logs. The
@@ -110,6 +110,25 @@ info:
       MySQL/MariaDB, PostgreSQL and SQLite; SQL Server and others keep the
       default level, where total can still drift under concurrent writes —
       prefer total=false there when exact totals are not needed).
+    - Keyset (cursor) paging: a read query may declare keyset (1 to 3 ordered
+      {column, order} entries in the adapter's config idiom; columns match the
+      filter identifier pattern and must be NOT NULL and together unique —
+      end with a unique key). The presence of `after` selects it: on GET,
+      after= is the first page and after=<cursor> the page after that cursor;
+      in a body read or batch-read entry, "after": null or "<cursor>". size
+      defaults/clamps as in page paging; after beside page or beside total is
+      400 bad_request, as is after on a query without a keyset. The adapter
+      wraps the filtered SQL and adds the portable row-value condition
+      ((c1 > ?) OR (c1 = ? AND c2 > ?), < for desc), ORDER BY the columns with
+      their directions and a size+1 limit — all cursor values bound, no
+      growing OFFSET, no COUNT. The response is {data, page:{size, hasMore,
+      next}}; next is the opaque cursor (base64url of {v:1, values:[...]} with
+      the last returned row's keyset values) when hasMore, else null. A
+      malformed cursor (not base64url, wrong version/shape, wrong number of
+      values, a non-scalar) is 400 bad_request. The cursor is unsigned by
+      design: it can only move the caller's position inside rows its query,
+      filters and server-supplied parameters already allow. A keyset column
+      missing from — or NULL in — a result row is 500 server_error.
     - Success: read {data} or {data,page}; write {affected, insertId?}; upload 201.
     - Errors: RFC 9457 application/problem+json with stable code. Each code
       has exactly one fixed title in every adapter (contract B.7).
@@ -179,6 +198,13 @@ paths:
         requested the COUNT and the page query run on one connection in one
         transaction (snapshot isolation only on MySQL/MariaDB, PostgreSQL and
         SQLite; SQL Server and others keep the default isolation level).
+        Keyset paging is selected by the presence of after instead of page:
+        after= (empty) asks for the first page, after=<cursor> for the page
+        after that cursor; after beside page or total is 400 bad_request, as
+        is after on a query without a keyset declaration. size defaults and
+        clamps as in page paging and no COUNT ever runs. The response is
+        {data, page:{size, hasMore, next}} with next the opaque cursor of the
+        last returned row when hasMore, else null.
       parameters:
         - $ref: "#/components/parameters/XJaVersionOptional"
         - name: name
@@ -243,6 +269,24 @@ paths:
               - "true"
               - "false"
             default: "true"
+        - name: after
+          in: query
+          required: false
+          description: |
+            Keyset (cursor) paging selector. Present-but-empty (after=) asks
+            for the first page; a cursor from an earlier response's page.next
+            asks for the page after it. Requires the query to declare a
+            keyset (1 to 3 ordered {column, order} entries; columns match the
+            filter identifier pattern, must be NOT NULL and together unique —
+            end with a unique key). after beside page or beside total is 400
+            bad_request, as is after on a query without a keyset. A malformed
+            cursor (not base64url of {v:1, values:[...]}, wrong version or
+            number of values, a non-scalar or null value) is 400 bad_request.
+            The cursor is opaque and unsigned by design: it can only move the
+            caller's position inside rows its query, filters and
+            server-supplied parameters already allow.
+          schema:
+            type: string
       responses:
         "200":
           description: Read result (paged or unpaged).
@@ -257,6 +301,7 @@ paths:
                 oneOf:
                   - $ref: "#/components/schemas/V3ReadSuccess"
                   - $ref: "#/components/schemas/V3PagedReadSuccess"
+                  - $ref: "#/components/schemas/V3KeysetPagedReadSuccess"
         "400":
           $ref: "#/components/responses/V3BadRequest"
         "401":
@@ -348,6 +393,7 @@ paths:
                   - $ref: "#/components/schemas/V3BatchSuccess"
                   - $ref: "#/components/schemas/V3ReadSuccess"
                   - $ref: "#/components/schemas/V3PagedReadSuccess"
+                  - $ref: "#/components/schemas/V3KeysetPagedReadSuccess"
                   - $ref: "#/components/schemas/V3BatchReadsSuccess"
         "400":
           $ref: "#/components/responses/V3BadRequest"
@@ -528,7 +574,9 @@ components:
       description: |
         Bad request (400). Includes malformed JSON/query, missing/unknown params,
         bad filter shape/operator/value, invalid paging values (non-integer page/size,
-        page < 1, size < 1), or a present X-JA-Version value other than "3" or "2".
+        page < 1, size < 1), after beside page or total, after on a query without a
+        keyset, a malformed keyset cursor, or a present X-JA-Version value other
+        than "3" or "2".
       content:
         application/problem+json:
           schema:
@@ -642,7 +690,10 @@ components:
                 status: 415
                 code: unsupported_type
     V3ServerError:
-      description: Internal server error (500).
+      description: |
+        Internal server error (500). Includes a broken keyset declaration on
+        a keyset read and a keyset column missing from (or NULL in) a result
+        row.
       content:
         application/problem+json:
           schema:
@@ -759,6 +810,40 @@ components:
       items:
         type: string
         minLength: 1
+
+    V3KeysetPage:
+      description: |
+        Keyset paging envelope. Present only when after was sent on a query
+        that declares a keyset. size reports the size actually applied.
+        next is the opaque cursor of the last returned row when hasMore is
+        true, otherwise null. The cursor is base64url of {v:1, values:[...]}
+        holding the last row's keyset values; it is unsigned by design — a
+        client can only move its own position inside rows the query, its
+        filters and its server-supplied parameters already allow.
+      type: object
+      required: [size, hasMore, next]
+      additionalProperties: false
+      properties:
+        size: { type: integer, minimum: 1 }
+        hasMore: { type: boolean }
+        next:
+          oneOf:
+            - type: string
+            - type: "null"
+          description: Opaque cursor (base64url) to send as the next after; null when no further page exists.
+
+    V3KeysetPagedReadSuccess:
+      description: v3 read success with keyset (cursor) paging.
+      type: object
+      required: [data, page]
+      additionalProperties: false
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Row"
+        page:
+          $ref: "#/components/schemas/V3KeysetPage"
 
     V3WriteRequest:
       description: v3 write request body.
@@ -977,6 +1062,16 @@ components:
             Whether a paged read also computes the total row count. false
             runs no COUNT and answers page.hasMore with no page.total.
             Meaningful only with page. Must be a JSON boolean, not a string.
+            Present beside after is 400 bad_request.
+        after:
+          oneOf:
+            - type: string
+            - type: "null"
+          description: |
+            Keyset (cursor) paging selector: null asks for the first page, a
+            cursor from an earlier response's page.next asks for the page
+            after it. Requires the query to declare a keyset. Present beside
+            page or total is 400 bad_request. Must be a JSON string or null.
 
     V3BodyReadRequest:
       description: |
@@ -1028,6 +1123,7 @@ components:
           oneOf:
             - $ref: "#/components/schemas/V3ReadSuccess"
             - $ref: "#/components/schemas/V3PagedReadSuccess"
+            - $ref: "#/components/schemas/V3KeysetPagedReadSuccess"
             - $ref: "#/components/schemas/V3ProblemDetails"
 
     V3BatchReadsSuccess:

@@ -4,6 +4,36 @@
 
 ### Added
 
+* Keyset (cursor) paging for v3 reads (contract B.6), in every adapter (PHP,
+  .NET, JSP, Classic ASP) and the client. A read query may declare a `keyset`
+  — an ordered list of 1 to 3 `{column, order}` entries in each adapter's
+  config idiom (`keyset`/`Keyset`/`JaV3Keyset(def, Array(JaV3KeysetColumn(...)))`;
+  the columns must be `NOT NULL` and together identify a row uniquely — end
+  with a unique key). The presence of `after` selects it (`after=`/`null`
+  first page, `after=<cursor>`/`"<cursor>"` later pages, in GET, body reads
+  and batch-read entries alike); `size` defaults and clamps exactly as in
+  page paging. The adapter wraps the filtered SQL and adds the portable
+  row-value condition (`(c1 > ?) OR (c1 = ? AND c2 > ?)`, `<` for desc), the
+  keyset ORDER BY and a `size + 1` limit — all cursor values bound — so deep
+  pages stay fast (no OFFSET grows with depth, no page clamp) and an insert
+  between pages cannot shift or repeat rows. The response is
+  `{ data, page: { size, hasMore, next } }` with `next` the opaque cursor
+  (base64url of `{v: 1, values: [...]}`) of the last returned row, or `null`
+  at the end; the cursor is unsigned by design (it can only move the caller's
+  position inside rows its query, filters and server parameters already
+  allow). `after` beside `page` or `total`, `after` on a query without a
+  keyset, and a malformed cursor (not base64url, wrong version/shape/arity,
+  a non-scalar or null value) are all `400 bad_request`; a keyset column
+  missing from, or `NULL` in, a result row is `500 server_error`. The
+  configuration check validates the declaration in every adapter. Page
+  paging, body/batch reads, writes, uploads and v2 are unchanged. Client:
+  read options accept `after` (string or null) with `size`, the page type
+  gains `next`, and `queryKeysetPages` iterates pages until `next` is null.
+  Shared conformance cases 115–130 (first/middle/last pages over a two-column
+  keyset, asc and desc, the insert-between-pages walk, filter/body/batch
+  forms, the refusals, malformed cursors, the size clamp) run in every
+  harness; Classic ASP is covered by the same cases on IIS via the HTTP
+  runner and by `scripts/check-asp.py` statically.
 * Reads in the request body and batch reads (contract B.2.5/B.2.6), in every
   adapter (PHP, .NET, JSP, Classic ASP) and the client. A v3 read may travel
   as `POST { "read": { name, params?, filter?, page?, size?, total? } }` with

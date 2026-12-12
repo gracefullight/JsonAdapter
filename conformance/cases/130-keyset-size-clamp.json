@@ -1,0 +1,29 @@
+{
+  "name": "130-keyset-size-clamp",
+  "description": "size above the configured maximum (3) is clamped in keyset paging exactly as in page paging; the envelope reports the clamped size and the last page carries next null.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsersKeyset",
+      "params": {},
+      "after": "",
+      "size": 99
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 4, "name": "dave", "age": 50, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" },
+        { "id": 1, "name": "alice", "age": 30, "status": "active" }
+      ],
+      "page": {
+        "size": 3,
+        "hasMore": true,
+        "next": { "$matcher": "keysetCursor", "values": [30, 1] }
+      }
+    }
+  }
+}

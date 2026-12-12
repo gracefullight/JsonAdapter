@@ -38,6 +38,11 @@ than noticed by a person.
   a multipart request instead: `request.upload` with `fields` (the form
   fields), and one optional `file` part (`name`, `content_type`, and the
   bytes as `bytes_base64` or as a `fixture` name under `conformance/files/`).
+  A keyset-walk case (contract B.6) instead carries `steps`/`expect_steps`:
+  each step replays the previous response's `page.next` as its `after` (GET
+  query, body-read object, or first batch-read entry), so a walk returns
+  every row exactly once and an insert between pages (case 118, via
+  `repeat`) proves nothing shifts or repeats.
   Uploaded files land in a per-run scratch directory each harness creates
   and removes; the HTTP runner's reset hook clears the deployed folders
   (see below).
@@ -62,6 +67,10 @@ Two families remain in use, only where a value is genuinely volatile:
   separators and double extensions), and
   the url must be the configured folder prefix plus that generated name.
   Everything else in the upload body (folder, size) is compared exactly.
+- `{"$matcher":"keysetCursor","values":[...]}` — a minted keyset cursor
+  (contract B.6) decoded as base64url `{v: 1, values: [...]}` and checked
+  against the expected values, so walk steps replay the adapter's own minted
+  cursor instead of a fixture-hardcoded one.
 
 The runners still understand one more matcher, which no case uses any more:
 
@@ -270,7 +279,11 @@ clears them between cases. The body-read and batch-read cases (98–114) run
 the same way against `json_adapter.asp` — they are the IIS coverage for the
 ASP body-read change (the Method-POST auth context, the JSON-typed paging
 fields, and the per-entry batch results), since Classic ASP cannot run in
-CI; `scripts/check-asp.py` guards the same behaviours statically.
+CI; `scripts/check-asp.py` guards the same behaviours statically. The keyset
+cases (115–130) run the same way — they are the IIS coverage for the ASP
+keyset change (the `after`-presence dispatch, the hand-rolled base64url
+cursor codec, the portable condition bound through the extra-values channel,
+and JaV3KeysetProblems in the configuration check).
 
 ## Adding a case
 

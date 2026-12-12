@@ -1,0 +1,28 @@
+{
+  "name": "117-keyset-first-page-asc",
+  "description": "Keyset first page over an ascending two-column keyset (age asc, id asc): carol (20), alice (30); the cursor carries alice's values.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsersKeysetAsc",
+      "params": {},
+      "after": "",
+      "size": 2
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" },
+        { "id": 1, "name": "alice", "age": 30, "status": "active" }
+      ],
+      "page": {
+        "size": 2,
+        "hasMore": true,
+        "next": { "$matcher": "keysetCursor", "values": [30, 1] }
+      }
+    }
+  }
+}

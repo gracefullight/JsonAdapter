@@ -1,0 +1,23 @@
+{
+  "name": "126-keyset-malformed-cursor-wrong-arity",
+  "description": "A cursor holding one value for a two-column keyset is 400 bad_request (wrong arity).",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsersKeyset",
+      "params": {},
+      "after": "eyJ2IjoxLCJ2YWx1ZXMiOls0MF19",
+      "size": 2
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

@@ -35,7 +35,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * case file name. Exact comparison by default; {"$matcher":"anyOf",...} remains
  * for rolled-back insert ids (contract B.2.2), and
  * {"$matcher":"generatedFileName"} / {"$matcher":"generatedUrl"} match the
- * server-generated upload name/path (contract B.9); {"$matcher":"problem",...}
+ * server-generated upload name/path (contract B.9);
+ * {"$matcher":"keysetCursor",...} checks a minted keyset cursor decodes to
+ * the expected values (contract B.6); {"$matcher":"problem",...}
  * is still understood but no case uses it. Upload cases run against the
  * UploadServlet with the fixture's upload policy, stored into a per-case
  * scratch directory removed afterwards.
@@ -75,12 +77,45 @@ public class V3ConformanceTest {
                 Path scratch = Files.createTempDirectory("ja_conf_uploads_");
                 try {
                     seedCaseUploads(kase, scratch);
-                    runStep(fixture, name, kase, kase.get("request"), kase.get("expect"), failures, "request", scratch);
+                    // Keyset walk (contract B.6): `steps` replay the previous
+                    // response's page.next as the next step's `after`.
+                    String[] cursor = {null};
+                    runStep(fixture, name, kase, kase.get("request"), kase.get("expect"), failures, "request", scratch, cursor);
                     if (kase.has("repeat")) {
-                        runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat", scratch);
+                        runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat", scratch, cursor);
+                    }
+                    if (kase.has("steps")) {
+                        JsonNode steps = kase.get("steps");
+                        JsonNode expectedSteps = kase.get("expect_steps");
+                        for (int i = 0; i < steps.size(); i++) {
+                            com.fasterxml.jackson.databind.node.ObjectNode step =
+                                    (com.fasterxml.jackson.databind.node.ObjectNode) steps.get(i).deepCopy();
+                            if (cursor[0] != null) {
+                                if (step.has("body") && step.get("body").has("read")) {
+                                    ((com.fasterxml.jackson.databind.node.ObjectNode) step.get("body").get("read"))
+                                            .put("after", cursor[0]);
+                                } else if (step.has("body") && step.get("body").has("reads")
+                                        && step.get("body").get("reads").isArray()
+                                        && step.get("body").get("reads").size() > 0) {
+                                    // The keyset entry is the one declaring `after`.
+                                    for (JsonNode batchEntry : step.get("body").get("reads")) {
+                                        if (batchEntry.has("after")) {
+                                            ((com.fasterxml.jackson.databind.node.ObjectNode) batchEntry)
+                                                    .put("after", cursor[0]);
+                                        }
+                                    }
+                                } else if (step.has("query")) {
+                                    ((com.fasterxml.jackson.databind.node.ObjectNode) step.get("query"))
+                                            .put("after", cursor[0]);
+                                }
+                            }
+                            JsonNode expected = expectedSteps != null && i < expectedSteps.size()
+                                    ? expectedSteps.get(i) : null;
+                            runStep(fixture, name, kase, step, expected, failures, "step " + i, scratch, cursor);
+                        }
                     }
                     if (kase.has("after")) {
-                        runStep(fixture, name, kase, kase.get("after"), kase.get("expect_after"), failures, "after", scratch);
+                        runStep(fixture, name, kase, kase.get("after"), kase.get("expect_after"), failures, "after", scratch, cursor);
                     }
                 } finally {
                     deleteTree(scratch);
@@ -94,7 +129,7 @@ public class V3ConformanceTest {
     private final Map<String, String> generatedPaths = new LinkedHashMap<>();
 
     private void runStep(JsonNode fixture, String fileName, JsonNode kase, JsonNode request, JsonNode expect,
-                         List<String> failures, String label, Path scratch) throws Exception {
+                         List<String> failures, String label, Path scratch, String[] cursor) throws Exception {
         if (request == null || expect == null) {
             return;
         }
@@ -115,11 +150,11 @@ public class V3ConformanceTest {
             servlet.service(req, resp);
         }
 
-        assertStep(fileName, label, expect, resp, failures);
+        assertStep(fileName, label, expect, resp, failures, cursor);
     }
 
     private void assertStep(String fileName, String label, JsonNode expect, FakeServletSupport.FakeResponse resp,
-                            List<String> failures) throws IOException {
+                            List<String> failures, String[] cursor) throws IOException {
         String prefix = fileName + " (" + label + ")";
         if (resp.getStatus() != expect.get("status").asInt()) {
             failures.add(prefix + ": status " + resp.getStatus() + ", expected " + expect.get("status").asInt() + "; body " + resp.body());
@@ -158,8 +193,31 @@ public class V3ConformanceTest {
                         actualBody.get("path").asText());
             }
         }
+        captureCursor(actualBody, cursor);
         if (!matches(substituteGenerated(expect.get("body")), actualBody)) {
             failures.add(prefix + ": body " + actualBody + ", expected " + expect.get("body"));
+        }
+    }
+
+    /** Captures a minted keyset cursor (page.next) for the walk's next step. */
+    private static void captureCursor(JsonNode body, String[] cursor) {
+        if (body == null) {
+            return;
+        }
+        JsonNode next = body.path("page").path("next");
+        if (next.isTextual()) {
+            cursor[0] = next.asText();
+            return;
+        }
+        JsonNode results = body.get("results");
+        if (results != null && results.isArray()) {
+            for (JsonNode entry : results) {
+                JsonNode entryNext = entry.path("body").path("page").path("next");
+                if (entryNext.isTextual()) {
+                    cursor[0] = entryNext.asText();
+                    return;
+                }
+            }
         }
     }
 
@@ -411,6 +469,18 @@ public class V3ConformanceTest {
             addStrings(qc.arrayParams, q.get("array_params"));
             addStrings(qc.serverParams, q.get("server_params"));
             addStrings(qc.filters, q.get("filters"));
+            JsonNode keyset = q.get("keyset");
+            if (keyset != null) {
+                qc.hasKeyset = true;
+                if (keyset.isArray()) {
+                    for (JsonNode keysetEntry : keyset) {
+                        AdapterConfig.KeysetColumn column = new AdapterConfig.KeysetColumn();
+                        column.column = keysetEntry.path("column").asText(null);
+                        column.order = keysetEntry.path("order").asText(null);
+                        qc.keyset.add(column);
+                    }
+                }
+            }
             cfg.hosts.get(connection).queries.put(name, qc);
         }
 
@@ -624,6 +694,31 @@ public class V3ConformanceTest {
                 return dot > 0
                         && tail.substring(0, dot).matches("[0-9a-f]{8,}")
                         && tail.substring(dot + 1).matches("[A-Za-z0-9]+");
+            }
+            if ("keysetCursor".equals(matcher)) {
+                // The minted cursor must decode to exactly the expected
+                // values (contract B.6): base64url of {v: 1, values: [...]}.
+                if (actual == null || !actual.isTextual()) {
+                    return false;
+                }
+                String cursorText = actual.asText();
+                for (int i = 0; i < cursorText.length(); i++) {
+                    char ch = cursorText.charAt(i);
+                    boolean valid = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                            || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_';
+                    if (!valid) {
+                        return false;
+                    }
+                }
+                JsonNode decoded;
+                try {
+                    decoded = MAPPER.readTree(Base64.getUrlDecoder().decode(cursorText));
+                } catch (IllegalArgumentException | IOException e) {
+                    return false;
+                }
+                return decoded != null && decoded.isObject() && decoded.size() == 2
+                        && decoded.path("v").isIntegralNumber() && decoded.path("v").intValue() == 1
+                        && matches(expected.get("values"), decoded.get("values"));
             }
             if ("problem".equals(matcher)) {
                 return actual != null && actual.isObject()

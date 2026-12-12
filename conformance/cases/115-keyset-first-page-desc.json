@@ -1,0 +1,23 @@
+{
+  "name": "115-keyset-first-page-desc",
+  "description": "Keyset first page over a two-column desc keyset (age desc, id desc): after= asks for page 1; the envelope carries size, hasMore and the cursor of the last returned row (dave, age 50 id 4).",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "listUsersKeyset", "params": {}, "after": "", "size": 2 }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 4, "name": "dave", "age": 50, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" }
+      ],
+      "page": {
+        "size": 2,
+        "hasMore": true,
+        "next": { "$matcher": "keysetCursor", "values": [40, 2] }
+      }
+    }
+  }
+}

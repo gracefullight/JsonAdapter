@@ -71,7 +71,8 @@ Function JaHandleQueryV3(config, method)
         End If
         Set body = JaV3RunRead(config, CStr(Request.QueryString("name")), paramsObj, filterObj, _
             CStr(Request.QueryString("page")), CStr(Request.QueryString("size")), _
-            CStr(Request.QueryString("total")))
+            CStr(Request.QueryString("total")), _
+            Request.QueryString("after").Count > 0, CStr(Request.QueryString("after")))
     Else
         ' Classify the body shape first (B.2.5): a `read`/`reads` body is a
         ' read over POST and ignores the Idempotency-Key entirely, exactly

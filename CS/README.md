@@ -170,7 +170,19 @@ The v3 wire format is specified in
   COUNT: it fetches `size + 1` rows, returns at most `size`, and answers
   `page.hasMore` with no `total`. Any other `total` value with `page`
   present is `400 bad_request`; `total` without `page` is ignored exactly
-  like `size`.
+  like `size`. A read query may instead declare `Keyset` — an ordered list
+  of 1 to 3 `{ Column, Order }` entries (`Order` is `asc` or `desc`) — and
+  the client selects cursor paging by sending `after` (empty for the first
+  page, then the previous `page.next` cursor; `size` defaults and clamps as
+  above, and no COUNT ever runs). The adapter wraps the filtered SQL and
+  adds the portable row-value condition
+  (`(c1 > ?) OR (c1 = ? AND c2 > ?)`, `<` for desc), the ORDER BY and a
+  `size + 1` limit in the configured paging dialect, all cursor values
+  bound — no OFFSET grows with depth. `after` beside `page` or `total`, or
+  on a query without a keyset, is `400 bad_request`, as is a malformed
+  cursor. The keyset columns MUST be `NOT NULL` and together identify a row
+  uniquely (end with a unique key); a keyset column missing from, or `NULL`
+  in, a result row is `500 server_error`.
 - Writes are `POST` with an `application/json` body `{ name, params }` (a
   non-JSON content type is `415 unsupported_type`) and answer
   `{ affected, insertId? }`, with `insertId` only for an `INSERT`/`REPLACE`

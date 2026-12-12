@@ -1,0 +1,23 @@
+{
+  "name": "129-keyset-malformed-cursor-null-value",
+  "description": "A cursor holding a null value is 400 bad_request (values must be non-null scalars).",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsersKeyset",
+      "params": {},
+      "after": "eyJ2IjoxLCJ2YWx1ZXMiOls0MCxudWxsXX0",
+      "size": 2
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

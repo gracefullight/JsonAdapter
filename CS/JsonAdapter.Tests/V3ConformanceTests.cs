@@ -22,8 +22,10 @@ namespace JsonAdapter.Tests;
 /// <c>{"$matcher":"anyOf",...}</c> remains for rolled-back insert ids
 /// (contract B.2.2), and <c>{"$matcher":"generatedFileName"}</c> /
 /// <c>{"$matcher":"generatedUrl"}</c> match the server-generated upload
-/// name/path (contract B.9); <c>{"$matcher":"problem",...}</c> is still
-/// understood but no case uses it. Upload cases go to the /upload endpoint
+/// name/path (contract B.9); <c>{"$matcher":"keysetCursor",...}</c> checks a
+/// minted keyset cursor decodes to the expected values (contract B.6);
+/// <c>{"$matcher":"problem",...}</c> is still understood but no case uses
+/// it. Upload cases go to the /upload endpoint
 /// with the fixture's upload policy, stored into a per-case scratch directory
 /// removed with the factory.
 /// </summary>
@@ -127,6 +129,7 @@ public sealed class V3ConformanceTests
         using var client = factory.CreateClient();
         SeedCaseUploads(caseJson, dbFile, uploadScratch);
 
+        string? keysetCursor = null;
         async Task RunStepAsync(JsonObject? request, JsonObject? expect, string label)
         {
             if (request is null || expect is null)
@@ -146,6 +149,11 @@ public sealed class V3ConformanceTests
                     var extension = Path.GetExtension(storedFile).TrimStart('.');
                     generatedPaths[folderName.ToLowerInvariant() + "|" + extension.ToLowerInvariant()] = generatedPath;
                 }
+            }
+            var foundCursor = FindKeysetCursor(body);
+            if (foundCursor is not null)
+            {
+                keysetCursor = foundCursor;
             }
             if ((int)response.StatusCode != (int?)expect["status"])
             {
@@ -183,6 +191,43 @@ public sealed class V3ConformanceTests
             {
                 await RunStepAsync(repeat, caseJson["expect_repeat"]?.AsObject(), "repeat");
             }
+            if (caseJson["steps"] is JsonArray steps)
+            {
+                // Keyset walk (contract B.6): each step replays the previous
+                // response's page.next as its `after` (after the repeat, so
+                // an insert between pages is already in place).
+                var cursor = keysetCursor;
+                var expectSteps = caseJson["expect_steps"] as JsonArray;
+                for (var i = 0; i < steps.Count; i++)
+                {
+                    var step = steps[i]!.AsObject();
+                    if (cursor is not null)
+                    {
+                        if (step["body"]?["read"] is JsonObject bodyRead)
+                        {
+                            bodyRead["after"] = cursor;
+                        }
+                        else if (step["body"]?["reads"] is JsonArray batchEntries && batchEntries.Count > 0)
+                        {
+                            // The keyset entry is the one declaring `after`.
+                            foreach (var entryNode in batchEntries)
+                            {
+                                var entry = entryNode!.AsObject();
+                                if (entry.ContainsKey("after"))
+                                {
+                                    entry["after"] = cursor;
+                                }
+                            }
+                        }
+                        else if (step["query"] is JsonObject query)
+                        {
+                            query["after"] = cursor;
+                        }
+                    }
+                    await RunStepAsync(step, expectSteps?[i]?.AsObject(), $"step {i}");
+                    cursor = keysetCursor;
+                }
+            }
             if (caseJson["after"] is JsonObject after)
             {
                 await RunStepAsync(after, caseJson["expect_after"]?.AsObject(), "after");
@@ -195,6 +240,30 @@ public sealed class V3ConformanceTests
         }
 
         Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>Finds a minted keyset cursor (page.next), descending into batch-read results.</summary>
+    private static string? FindKeysetCursor(JsonNode? node)
+    {
+        if (node is JsonObject obj)
+        {
+            if (obj["page"]?["next"] is JsonValue nextValue && nextValue.TryGetValue(out string? nextText) && nextText is not null)
+            {
+                return nextText;
+            }
+            if (obj["results"] is JsonArray results)
+            {
+                foreach (var entry in results)
+                {
+                    var found = FindKeysetCursor(entry?["body"]);
+                    if (found is not null)
+                    {
+                        return found;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     /// <summary>
@@ -326,6 +395,15 @@ public sealed class V3ConformanceTests
             IndexList(config, $"{prefix}:ArrayParams", q["array_params"]);
             IndexList(config, $"{prefix}:ServerParams", q["server_params"]);
             IndexList(config, $"{prefix}:Filters", q["filters"]);
+            if (q["keyset"] is JsonArray keyset)
+            {
+                for (var i = 0; i < keyset.Count; i++)
+                {
+                    var entry = keyset[i]!.AsObject();
+                    config[$"{prefix}:Keyset:{i}:Column"] = (string?)entry["column"];
+                    config[$"{prefix}:Keyset:{i}:Order"] = (string?)entry["order"];
+                }
+            }
         }
 
         // Upload policy from the fixture: folders point at the per-case
@@ -623,6 +701,41 @@ public sealed class V3ConformanceTests
                     && tail[..dot].Length >= 8
                     && tail[..dot].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
                     && tail[(dot + 1)..].All(c => char.IsLetterOrDigit(c));
+            }
+            if (matcher == "keysetCursor")
+            {
+                // The minted cursor must decode to exactly the expected
+                // values (contract B.6): base64url of {v: 1, values: [...]}.
+                if (actual is not JsonValue cursorValue || !cursorValue.TryGetValue(out string? cursor) || cursor is null)
+                {
+                    return false;
+                }
+                foreach (var ch in cursor)
+                {
+                    if (ch is not (>= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '-' or '_'))
+                    {
+                        return false;
+                    }
+                }
+                try
+                {
+                    var standard = cursor.Replace('-', '+').Replace('_', '/');
+                    standard += new string('=', (4 - standard.Length % 4) % 4);
+                    var bytes = Convert.FromBase64String(standard);
+                    var decoded = JsonNode.Parse(bytes) as JsonObject;
+                    return decoded is not null
+                        && decoded.Count == 2
+                        && (int?)decoded["v"] == 1
+                        && Matches(expectedObject["values"], decoded["values"]);
+                }
+                catch (FormatException)
+                {
+                    return false;
+                }
+                catch (JsonException)
+                {
+                    return false;
+                }
             }
             if (matcher == "problem")
             {

@@ -185,8 +185,9 @@ try {
 | Call | Purpose |
 | --- | --- |
 | `db.configure(options)` | merge settings and return them: `endpoint`, `uploadEndpoint`, `headers` (object or per-request function), `credentials`, `timeout`, `logLevel`, `fetch` |
-| `db.query<T>(name, params?, options?)` | read; `options`: `filter`, `page`, `size`, `total`, `body`, `signal`, `timeout`. `body: true` sends the read in the POST body (never automatic) |
-| `db.queryAll(entries, options?)` | 1–20 reads in one round trip; resolves with one `{ status, body }` result per entry, in order. Entry: `{ name, params?, filter?, page?, size?, total? }` |
+| `db.query<T>(name, params?, options?)` | read; `options`: `filter`, `page`, `size`, `total`, `after`, `body`, `signal`, `timeout`. `body: true` sends the read in the POST body (never automatic) |
+| `db.queryAll(entries, options?)` | 1–20 reads in one round trip; resolves with one `{ status, body }` result per entry, in order. Entry: `{ name, params?, filter?, page?, size?, total?, after? }` |
+| `db.queryKeysetPages(name, params?, options?)` | walks a keyset read until `page.next` is null; resolves with every page's rows in order. Takes `size` (and `body`/`filter`/`signal`/`timeout`) from `options`; `page`/`total` are never sent |
 | `db.mutate(name, params?, options?)` | write; `options`: `signal`, `timeout`, `idempotencyKey`, `uploads` |
 | `db.batch(steps, options?)` | 1–50 write steps in one transaction; resolves with one result per step. Step: `{ name, params?, expect? }`; a param value may be `{ $insertId: k }`. `options` takes the same `idempotencyKey` and `uploads` |
 | `db.createIdempotencyKey()` | a fresh random idempotency key (`crypto.randomUUID()` with a fallback) for `options.idempotencyKey` |
@@ -205,6 +206,18 @@ skip the COUNT entirely: the adapter fetches `size + 1` rows, returns at most
 need to know whether a next page exists, and prefer it on SQL Server when an
 exact total is not needed. The `Page` type marks both fields optional
 accordingly, and the default request is unchanged.
+
+For a query that declares a keyset (1 to 3 ordered columns in the server
+config — see the adapter READMEs), pass `after` instead of `page`:
+`after: null` asks for the first page and the previous response's
+`page.next` for the next one. Keyset paging adds a row-value condition
+instead of a growing OFFSET, so deep pages stay fast and rows inserted
+between pages cannot shift or repeat what you already saw. The response
+`page` carries `size`, `hasMore` and `next` (the opaque cursor of the last
+returned row, or `null` on the last page); `size` defaults and clamps exactly
+as in page paging, and no COUNT ever runs. `after` beside `page` or `total`
+is refused with 400. `queryKeysetPages(name, params, options)` walks the
+whole set for you, one page at a time.
 
 Without a `configure` call the endpoint comes from the directory the script was
 served from, so the IIFE build keeps working as before. In ESM/CJS bundles there

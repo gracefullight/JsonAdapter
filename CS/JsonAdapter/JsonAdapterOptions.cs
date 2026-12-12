@@ -162,6 +162,23 @@ public sealed class JsonAdapterV3QueryOptions
 
     /// <summary>Columns read filters may use; null or empty refuses every filter.</summary>
     public List<string>? Filters { get; set; }
+
+    /// <summary>
+    /// Keyset (cursor) paging declaration (contract B.6): 1 to 3 ordered
+    /// columns with a direction each. The columns MUST be NOT NULL and
+    /// together identify a row uniquely — end with a unique key. Null while
+    /// unset: a read carrying `after` is refused with 400.
+    /// </summary>
+    public List<JsonAdapterKeysetColumnOptions>? Keyset { get; set; }
+}
+
+/// <summary>One keyset column with its sort direction (contract B.6).</summary>
+public sealed class JsonAdapterKeysetColumnOptions
+{
+    public string Column { get; set; } = "";
+
+    /// <summary>asc or desc.</summary>
+    public string Order { get; set; } = "";
 }
 
 /// <summary>The upload policy; client claims are ignored.</summary>

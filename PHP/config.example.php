@@ -190,6 +190,22 @@ return [
                 'params' => [],
                 'filters' => ['id', 'name', 'age', 'created_at'],
             ],
+            // keyset: cursor paging on reads (contract B.6). Ordered list of
+            // 1 to 3 {column, order} entries; the client selects it with
+            // `after` (empty for the first page, then the page.next cursor).
+            // The columns MUST be NOT NULL and together identify a row
+            // uniquely — end with a unique key (here the primary key id).
+            'listUsersKeyset' => [
+                'kind' => 'read',
+                'connection' => 'main',
+                'sql' => 'SELECT id, name, age, created_at FROM users WHERE {filters}',
+                'params' => [],
+                'filters' => ['id', 'name', 'age', 'status', 'created_at'],
+                'keyset' => [
+                    ['column' => 'created_at', 'order' => 'desc'],
+                    ['column' => 'id', 'order' => 'desc'],
+                ],
+            ],
             // write: the WHERE clause (if any) belongs to the definition;
             // clients cannot send filters.
             'updateUser' => [

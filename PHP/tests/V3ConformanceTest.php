@@ -16,7 +16,8 @@ use PHPUnit\Framework\TestCase;
  * case file name. Exact comparison by default; {"$matcher":"anyOf",...} remains
  * for rolled-back insert ids (contract B.2.2), and {"$matcher":"generatedFileName"}
  * / {"$matcher":"generatedUrl"} match the server-generated upload name/path
- * (contract B.9); {"$matcher":"problem",...} is still understood but no case
+ * (contract B.9); {"$matcher":"keysetCursor",...} checks a minted keyset cursor decodes to the expected values (contract B.6);
+ * {"$matcher":"problem",...} is still understood but no case
  * uses it. Upload cases run in process through ja_handle_upload /
  * ja_handle_upload_v3 with the fixture's upload policy, stored into a per-run
  * scratch directory removed in tearDown.
@@ -77,10 +78,20 @@ final class V3ConformanceTest extends TestCase
         $this->reseed();
         $case = json_decode((string) file_get_contents($file), true, 512, JSON_THROW_ON_ERROR);
         $this->seedCaseUploads($case);
-        $this->runStep($case, $case['request'], $case['expect'] ?? null, basename($file));
+        $cursor = null;
+        $this->runStep($case, $case['request'], $case['expect'] ?? null, basename($file), $cursor);
 
         if (isset($case['repeat'])) {
-            $this->runStep($case, $case['repeat'], $case['expect_repeat'] ?? null, basename($file) . ' (repeat)');
+            $this->runStep($case, $case['repeat'], $case['expect_repeat'] ?? null, basename($file) . ' (repeat)', $cursor);
+        }
+        if (isset($case['steps'])) {
+            // Keyset walk (contract B.6): each step replays the previous
+            // response's page.next as its `after` (GET query or body read /
+            // batch entry), so a walk returns every row exactly once. The
+            // step still runs against the state the earlier steps left.
+            foreach ($case['steps'] as $index => $step) {
+                $this->runStep($case, $this->keysetStepRequest($step, $cursor), $case['expect_steps'][$index] ?? null, basename($file) . ' (step ' . $index . ')', $cursor);
+            }
         }
         if (isset($case['after'])) {
             $this->runStep($case, $case['after'], $case['expect_after'] ?? null, basename($file) . ' (after)');
@@ -189,6 +200,9 @@ final class V3ConformanceTest extends TestCase
             if (!empty($query['filters'])) {
                 $def['filters'] = $query['filters'];
             }
+            if (!empty($query['keyset'])) {
+                $def['keyset'] = $query['keyset'];
+            }
             $queries[$name] = $def;
         }
 
@@ -262,7 +276,7 @@ final class V3ConformanceTest extends TestCase
     /** Generated upload paths captured from earlier steps of the current case. */
     private array $generatedPaths = [];
 
-    private function runStep(array $case, array $request, ?array $expect, string $label): array
+    private function runStep(array $case, array $request, ?array $expect, string $label, mixed &$cursor = null): array
     {
         [$status, $body, $contentType, $headers] = $this->dispatch($case, $request);
         // Remember every generated upload path this case produced, by folder
@@ -274,6 +288,10 @@ final class V3ConformanceTest extends TestCase
             $extension = ltrim($extension, '.');
             $this->generatedPaths[$folder . '|' . $extension] = $body['path'];
             $this->generatedPaths['file|' . $body['file']] = $body['file'];
+        }
+        $next = $this->findKeysetCursor($body);
+        if ($next !== null) {
+            $cursor = $next;
         }
         if ($expect === null) {
             return [$status, $body];
@@ -442,6 +460,52 @@ final class V3ConformanceTest extends TestCase
                 $_SERVER['HTTP_X_CONF_AUTH'] = $previousHttpAuth;
             }
         }
+    }
+
+    /** Finds a minted keyset cursor (page.next), descending into batch-read results. */
+    private function findKeysetCursor(mixed $body): ?string
+    {
+        if (!is_array($body)) {
+            return null;
+        }
+        $next = $body['page']['next'] ?? null;
+        if (is_string($next)) {
+            return $next;
+        }
+        foreach (($body['results'] ?? []) as $entry) {
+            $found = $this->findKeysetCursor(is_array($entry) ? ($entry['body'] ?? null) : null);
+            if ($found !== null) {
+                return $found;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Builds one keyset-walk step's request: the step's own shape with
+     * `after` replaced by the previous response's cursor (the first step
+     * keeps its declared `after`, usually null/empty).
+     */
+    private function keysetStepRequest(array $step, ?string $cursor): array
+    {
+        if ($cursor === null) {
+            return $step;
+        }
+        if (isset($step['body']['read']) && is_array($step['body']['read'])) {
+            $step['body']['read']['after'] = $cursor;
+            return $step;
+        }
+        if (isset($step['body']['reads']) && is_array($step['body']['reads'])) {
+            // The keyset entry is the one declaring `after`.
+            foreach ($step['body']['reads'] as $index => $entry) {
+                if (is_array($entry) && array_key_exists('after', $entry)) {
+                    $step['body']['reads'][$index]['after'] = $cursor;
+                }
+            }
+            return $step;
+        }
+        $step['query']['after'] = $cursor;
+        return $step;
     }
 
     /**
@@ -632,6 +696,22 @@ final class V3ConformanceTest extends TestCase
                     return;
                 }
                 self::fail($path . ': expected a url under ' . $prefix . ' ending in a generated name, got ' . json_encode($actual));
+            }
+            if ($kind === 'keysetCursor') {
+                // The minted cursor must decode to exactly the expected
+                // values (contract B.6): base64url of {v: 1, values: [...]}.
+                // Adapters mint byte-identical cursors, but decoding here
+                // keeps the check about the encoded values, not the encoder.
+                $expectedValues = $expected['values'] ?? [];
+                if (is_string($actual) && preg_match('/^[A-Za-z0-9_-]+$/', $actual) === 1) {
+                    $standard = strtr($actual, '-_', '+/');
+                    $standard .= str_repeat('=', (4 - strlen($standard) % 4) % 4);
+                    $decoded = json_decode((string) base64_decode($standard, true), true);
+                    if (is_array($decoded) && ($decoded['v'] ?? null) === 1 && ($decoded['values'] ?? null) === $expectedValues) {
+                        return;
+                    }
+                }
+                self::fail($path . ': expected a keyset cursor for ' . json_encode($expectedValues) . ', got ' . json_encode($actual));
             }
             if ($kind === 'problem') {
                 $actual = is_array($actual) ? $actual : [];

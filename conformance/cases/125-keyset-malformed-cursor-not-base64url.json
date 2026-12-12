@@ -1,0 +1,23 @@
+{
+  "name": "125-keyset-malformed-cursor-not-base64url",
+  "description": "A cursor that is not base64url is 400 bad_request.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsersKeyset",
+      "params": {},
+      "after": "not a cursor!!",
+      "size": 2
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}
