@@ -240,25 +240,64 @@ Function JaDetectMime(bytes)
     End If
 End Function
 
+' The byte value (0..255) a windows-1252 string char came from:
+' identity below 128 and from 128's neighbours the 1252 table and
+' latin1 agree except the 0x80-0x9F specials, which map back here.
+Function JaByteValueFrom1252Char(charCode)
+    JaByteValueFrom1252Char = 63
+    Select Case charCode
+        Case 8364: JaByteValueFrom1252Char = 128
+        Case 8218: JaByteValueFrom1252Char = 130
+        Case 402: JaByteValueFrom1252Char = 131
+        Case 8222: JaByteValueFrom1252Char = 132
+        Case 8230: JaByteValueFrom1252Char = 133
+        Case 8224: JaByteValueFrom1252Char = 134
+        Case 8225: JaByteValueFrom1252Char = 135
+        Case 710: JaByteValueFrom1252Char = 136
+        Case 8240: JaByteValueFrom1252Char = 137
+        Case 352: JaByteValueFrom1252Char = 138
+        Case 8249: JaByteValueFrom1252Char = 139
+        Case 338: JaByteValueFrom1252Char = 140
+        Case 381: JaByteValueFrom1252Char = 142
+        Case 8216: JaByteValueFrom1252Char = 145
+        Case 8217: JaByteValueFrom1252Char = 146
+        Case 8220: JaByteValueFrom1252Char = 147
+        Case 8221: JaByteValueFrom1252Char = 148
+        Case 8226: JaByteValueFrom1252Char = 149
+        Case 8211: JaByteValueFrom1252Char = 150
+        Case 8212: JaByteValueFrom1252Char = 151
+        Case 732: JaByteValueFrom1252Char = 152
+        Case 8482: JaByteValueFrom1252Char = 153
+        Case 353: JaByteValueFrom1252Char = 154
+        Case 8250: JaByteValueFrom1252Char = 155
+        Case 339: JaByteValueFrom1252Char = 156
+        Case 382: JaByteValueFrom1252Char = 158
+        Case 376: JaByteValueFrom1252Char = 159
+        Case Else:
+            If charCode >= 0 And charCode <= 255 Then JaByteValueFrom1252Char = charCode
+    End Select
+End Function
+
 Function JaBytesToHexPrefix(bytes, n)
+    ' Via the iso-8859-1 string form (each char code == byte value):
+    ' ADODB.Stream.Read's byte-array elements cannot be read back in
+    ' VBScript (Err 13), and AscB on a Read(1) array throws as well, so
+    ' the old byte-at-a-time stream read always failed and MIME
+    ' detection saw no bytes at all.
     On Error Resume Next
-    Dim stm, b, i, limit, hexStr
-    Set stm = Server.CreateObject("ADODB.Stream")
-    stm.Mode = 3
-    stm.Type = 1
-    stm.Open
-    stm.Write bytes
-    stm.Position = 0
-    limit = n
-    If CLng(stm.Size) < limit Then limit = CLng(stm.Size)
+    Dim iso, i, limit, hexStr
+    iso = JaBytesToIso8859(bytes)
+    If Err.Number <> 0 Then
+        Err.Clear
+        JaBytesToHexPrefix = ""
+        Exit Function
+    End If
+    limit = CLng(n)
+    If Len(iso) < limit Then limit = Len(iso)
     hexStr = ""
-    For i = 0 To limit - 1
-        stm.Position = i
-        b = AscB(stm.Read(1))
-        hexStr = hexStr & Right("0" & Hex(b), 2)
+    For i = 1 To limit
+        hexStr = hexStr & Right("0" & Hex(JaByteValueFrom1252Char(AscW(Mid(iso, i, 1)))), 2)
     Next
-    stm.Close
-    Set stm = Nothing
     If Err.Number <> 0 Then
         Err.Clear
         JaBytesToHexPrefix = ""
@@ -269,35 +308,29 @@ Function JaBytesToHexPrefix(bytes, n)
 End Function
 
 Function JaLooksLikeText(bytes)
+    ' Same iso-8859-1 route as JaBytesToHexPrefix above.
     On Error Resume Next
-    Dim stm, i, limit, b, nonPrintable
-    Set stm = Server.CreateObject("ADODB.Stream")
-    stm.Mode = 3
-    stm.Type = 1
-    stm.Open
-    stm.Write bytes
-    limit = CLng(stm.Size)
+    Dim iso, i, limit, b, nonPrintable
+    iso = JaBytesToIso8859(bytes)
+    If Err.Number <> 0 Then
+        Err.Clear
+        JaLooksLikeText = False
+        Exit Function
+    End If
+    limit = Len(iso)
     If limit > 512 Then limit = 512
     nonPrintable = 0
-    For i = 0 To limit - 1
-        stm.Position = i
-        b = AscB(stm.Read(1))
-        If b = 0 Then
-            stm.Close
-            Set stm = Nothing
-            JaLooksLikeText = False
-            Exit Function
-        End If
+    JaLooksLikeText = False
+    For i = 1 To limit
+        b = JaByteValueFrom1252Char(AscW(Mid(iso, i, 1)))
+        If b = 0 Then Exit Function
         ' allow tab(9), LF(10), CR(13), and printable ASCII/UTF-8 lead bytes
         If b < 7 Or (b > 13 And b < 32) Then
             nonPrintable = nonPrintable + 1
         End If
     Next
-    stm.Close
-    Set stm = Nothing
     If Err.Number <> 0 Then
         Err.Clear
-        JaLooksLikeText = False
         Exit Function
     End If
     On Error GoTo 0

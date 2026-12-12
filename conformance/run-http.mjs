@@ -66,9 +66,16 @@ const args = process.argv.slice(2);
 const baseUrlArg = args[0];
 const resetIndex = args.indexOf('--reset');
 const resetArg = resetIndex >= 0 ? args[resetIndex + 1] : null;
-if (!baseUrlArg || (resetIndex >= 0 && !resetArg)) {
+const seedUploadsIndex = args.indexOf('--seed-uploads');
+const seedUploadsArg =
+  seedUploadsIndex >= 0 ? args[seedUploadsIndex + 1] : null;
+if (
+  !baseUrlArg ||
+  (resetIndex >= 0 && !resetArg) ||
+  (seedUploadsIndex >= 0 && !seedUploadsArg)
+) {
   console.error(
-    'usage: node conformance/run-http.mjs <base-url> [--reset <reset-url-or-command>]',
+    'usage: node conformance/run-http.mjs <base-url> [--reset <reset-url-or-command>] [--seed-uploads <url>]',
   );
   process.exit(2);
 }
@@ -82,6 +89,33 @@ function resetDatabase() {
   }
   execFileSync(resetArg, { shell: true, stdio: 'inherit' });
   return Promise.resolve();
+}
+
+// Seeds one case's tracking rows/files (contract B.9: `seed_uploads` /
+// `seed_files`, the same fields the in-process harnesses insert directly)
+// through the deployment's seed endpoint: a POST of
+// { uploads: [...], files: [...] } JSON to --seed-uploads, which must
+// insert the rows into the tracking table (created_at defaulting to now
+// when a row omits it) and create the files in the upload folders. The
+// reset hook already recreated the empty tables, so seeding after it is
+// enough; cases without seed data send nothing.
+async function seedCaseUploads(kase) {
+  const uploads = kase.seed_uploads ?? [];
+  const files = kase.seed_files ?? [];
+  if (uploads.length === 0 && files.length === 0) return;
+  if (!seedUploadsArg) {
+    throw new Error(
+      'case carries seed_uploads/seed_files but no --seed-uploads endpoint was given',
+    );
+  }
+  const res = await fetch(seedUploadsArg, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ uploads, files }),
+  });
+  if (!res.ok) {
+    throw new Error(`seed-uploads ${seedUploadsArg} answered ${res.status}`);
+  }
 }
 
 function uploadUrl() {
@@ -450,6 +484,7 @@ for (const file of files) {
   // the request step left (idempotency keys, batch commits/rollbacks);
   // resetting between steps would erase what those steps exist to prove.
   await resetDatabase();
+  await seedCaseUploads(kase);
   resetGeneratedPaths();
   const first = await runStep(kase, kase.request, kase.expect, 'request', file);
   failures = failures.concat(first.failures);

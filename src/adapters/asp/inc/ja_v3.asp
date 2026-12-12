@@ -146,7 +146,10 @@ Function JaHandleQueryV3(config, method)
         ' JaV3RunWrite / JaV3RunBatch.
         Dim uploadsPresent, uploadsValue, uploadsParsed, uploadsPaths, uploadsCount
         uploadsPresent = False
-        uploadsPaths = Nothing
+        ' Empty, never Nothing: a Nothing object passed ByRef into
+        ' JaV3RunBatch raises "object variable not set" (91) on entry
+        ' paths that never touch uploads (the 51-step refusal included).
+        uploadsPaths = Empty
         uploadsCount = 0
         If payload.Exists("uploads") Then
             JaAssign uploadsValue, payload("uploads")

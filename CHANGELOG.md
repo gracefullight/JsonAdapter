@@ -4,6 +4,38 @@
 
 ### Fixed
 
+* Classic ASP adapter: fixes from the second real IIS run (all 140 shared
+  conformance cases through IIS Express + SQLite ODBC; 17 passed before,
+  140/140 since). The generator's per-folder/per-type variables were never
+  `Dim`'d (every generated config failed under `Option Explicit`) and its
+  manifest path resolved against the wrong directory; the query endpoint
+  never included `ja_upload_helpers.asp`, so `JaRandomHex` was undefined
+  and every v3 query failed; the upload endpoint lacked the DB includes
+  its tracking code needs. The effective-timeout reader collided with the
+  config builder helper of the same name (VBScript keeps the last
+  definition) and is now `JaV3EffectiveTimeout`. Empty manifest lists
+  (`"params": []`) returned un-dimensioned arrays whose `UBound` throws,
+  killing the configuration check; the keyset condition's terms count was
+  never maintained (empty `WHERE`); keyset columns were `Set` from an
+  array (Err 424); base64url cursors went through `ADODB.Stream`, whose
+  byte elements VBScript cannot read — mint/decode now hand-roll UTF-8.
+  The manifest loader was not idempotent per config (a second load read
+  its own merged entries as inline duplicates) and its mtime comparison
+  ran the Then branch on conversion error, so a manifest that appeared
+  after a failed first read was never picked up until recycle — both
+  fixed and hand-verified on IIS (missing → restored → edited, no
+  recycle). Upload MIME detection read bytes via `AscB(stream.Read)`
+  (always empty) and the iso-8859-1 round trip corrupted 0x80–0x9F bytes
+  (every PNG); byte inspection now uses the windows-1252 string form
+  with a reverse map. Upload claiming pre-seeded `res("paths")` then
+  `Add`ed it (raises), and `adExecuteNoRecords` fails through MSDASQL —
+  both claim/sweep executes are plain `Execute` now. Absent uploads
+  travel as `Empty`, never a `Nothing` object (ByRef entry raised 91).
+  `conformance/run-http.mjs` gains `--seed-uploads`: deployed runs now
+  seed `seed_uploads`/`seed_files` (cases 90–97) like the in-process
+  harnesses. `scripts/check-asp.py` guards each bug class. No client or
+  other-adapter behaviour changes; v2 responses are unchanged.
+
 * Build output names now match `package.json`. `npm run build` (tsup with
   an unnamed `src/index.ts` entry) emitted `dist/index.mjs`,
   `dist/index.cjs` and `dist/index.js`, while `main`, `module`,

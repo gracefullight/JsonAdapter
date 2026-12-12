@@ -480,7 +480,9 @@ Sub JaV3DeleteTrackingRow(conn, trackedPath, tableValue)
     cmd.CommandText = "DELETE FROM " & CStr(tableValue) & " WHERE path = ? AND claimed = 0"
     cmd.Parameters.Append JaCreateParam(cmd, "p", CStr(trackedPath))
     On Error Resume Next
-    cmd.Execute , , 128 ' adExecuteNoRecords
+    ' Plain Execute (no adExecuteNoRecords): see JaV3ClaimUploads.
+    Dim deleteAffected
+    cmd.Execute deleteAffected
     If Err.Number <> 0 Then Err.Clear
     On Error GoTo 0
     Set cmd = Nothing

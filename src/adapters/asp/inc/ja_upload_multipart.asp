@@ -173,8 +173,16 @@ Function JaBasename(path)
     End If
 End Function
 
-' Convert a VBScript byte array (from BinaryRead) to an iso-8859-1 string
-' where each char code == byte value. This makes boundary/header parsing safe.
+' Convert a VBScript byte array (from BinaryRead) to a string form for
+' parsing, and back — through charset windows-1252 both ways (the
+' charset ADODB.Stream actually maps with; its "iso-8859-1" is the
+' same mapping on read but lossy on write: byte 0x89 read as U+2030
+' writes back as '?' under iso-8859-1, corrupting every PNG). The
+' round trip is byte-exact except bytes 0x81/8D/8F/90/9D, which
+' windows-1252 leaves undefined (they read as '?'). Boundary/header
+' parsing only touches ASCII, where every mapping agrees. Callers
+' that need numeric byte values from the string form must map the
+' 0x80-0x9F specials back (JaByteValueFrom1252Char).
 Function JaBytesToIso8859(bytes)
     Dim stm
     Set stm = Server.CreateObject("ADODB.Stream")
@@ -184,7 +192,7 @@ Function JaBytesToIso8859(bytes)
     stm.Write bytes
     stm.Position = 0
     stm.Type = 2 ' text
-    stm.Charset = "iso-8859-1"
+    stm.Charset = "windows-1252"
     JaBytesToIso8859 = stm.ReadText
     stm.Close
     Set stm = Nothing
@@ -195,7 +203,7 @@ Function JaIso8859ToBytes(str)
     Set stm = Server.CreateObject("ADODB.Stream")
     stm.Mode = 3
     stm.Type = 2 ' text
-    stm.Charset = "iso-8859-1"
+    stm.Charset = "windows-1252"
     stm.Open
     stm.WriteText str
     stm.Position = 0
