@@ -191,10 +191,17 @@ public class V3ConformanceTest {
         String dialectFile = fixture.path("schema").path("dialects").path("h2").asText(
                 fixture.path("schema").path("file").asText("test/conformance-schema.sql"));
         String sql = Files.readString(ROOT.resolve("conformance").resolve(dialectFile));
+        StringBuilder cleaned = new StringBuilder();
+        for (String line : sql.split("\n")) {
+            String trimmed = line.trim();
+            if (!trimmed.startsWith("--")) {
+                cleaned.append(line).append("\n");
+            }
+        }
         String url = "jdbc:h2:mem:v3conformance;DB_CLOSE_DELAY=-1";
         try (Connection conn = DriverManager.getConnection(url, "sa", "");
              Statement st = conn.createStatement()) {
-            for (String statement : sql.split(";")) {
+            for (String statement : cleaned.toString().split(";")) {
                 String text = statement.trim();
                 if (!text.isEmpty()) {
                     st.execute(text);

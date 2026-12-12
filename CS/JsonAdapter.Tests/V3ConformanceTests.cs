@@ -140,7 +140,7 @@ public sealed class V3ConformanceTests
     {
         using var connection = new SqliteConnection("Data Source=" + path + ";Pooling=False");
         connection.Open();
-        var schema = File.ReadAllText(SchemaPath());
+        var schema = string.Join("\n", File.ReadAllLines(SchemaPath()).Where(line => !line.TrimStart().StartsWith("--", StringComparison.Ordinal)));
         foreach (var statement in schema.Split(';'))
         {
             var text = statement.Trim();
@@ -301,7 +301,7 @@ public sealed class V3ConformanceTests
         }
         if (expected is null)
         {
-            return actual is null || actual is JsonValue { TryGetValueKind(out var kind) } && kind == JsonValueKind.Null;
+            return actual is null || (actual is JsonValue value && value.GetValueKind() == JsonValueKind.Null);
         }
         if (actual is null)
         {

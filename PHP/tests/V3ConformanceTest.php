@@ -73,7 +73,9 @@ final class V3ConformanceTest extends TestCase
         foreach ([$this->dbFile, $this->otherDbFile] as $dbFile) {
             $pdo = new PDO('sqlite:' . $dbFile);
             $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-            foreach (explode(';', (string) file_get_contents($this->schemaPath())) as $statement) {
+            $schema = (string) file_get_contents($this->schemaPath());
+            $schema = implode("\n", array_filter(explode("\n", $schema), static fn (string $line): bool => !str_starts_with(ltrim($line), '--')));
+            foreach (explode(';', $schema) as $statement) {
                 $statement = trim($statement);
                 if ($statement !== '') {
                     $pdo->exec($statement);
@@ -314,7 +316,7 @@ final class V3ConformanceTest extends TestCase
             $kind = $expected['$matcher'];
             if ($kind === 'anyOf') {
                 foreach ($expected['of'] ?? [] as $option) {
-                    if ($this->matches($option, $actual)) {
+                    if ($this->matchesValue($option, $actual)) {
                         return;
                     }
                 }
@@ -369,7 +371,7 @@ final class V3ConformanceTest extends TestCase
         self::assertSame($expected, $actual, $path);
     }
 
-    private function matches(mixed $expected, mixed $actual): bool
+    private function matchesValue(mixed $expected, mixed $actual): bool
     {
         try {
             $this->assertMatches($expected, $actual, 'anyOf');
