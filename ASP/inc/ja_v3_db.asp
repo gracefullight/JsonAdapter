@@ -249,6 +249,8 @@ Function JaV3FingerprintStep(nameValue, paramsObj, serverParams, queryDef, expec
     End If
     If hasExpect Then
         JaAssign step("expect"), expectObj
+    Else
+        step.Add "expect", Null
     End If
     Set serverNames = Server.CreateObject("Scripting.Dictionary")
     If Not serverParams Is Nothing Then

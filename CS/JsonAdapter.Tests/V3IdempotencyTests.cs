@@ -177,6 +177,7 @@ public sealed class V3IdempotencyTests
         flip.Allow = false;
         using var denied = await KeyedPostAsync(harness, InsertBody("eve", 22), "order-1007");
         await V3Http.AssertProblemAsync(denied, 403, "forbidden");
+        flip.Allow = true;
         Assert.Equal(5, await CountUsersAsync(harness));
     }
 

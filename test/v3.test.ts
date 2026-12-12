@@ -337,9 +337,7 @@ describe('v3 idempotency keys', () => {
       { idempotencyKey: 'order-1003' },
     );
     await tick();
-    fetchMock.responses[0].resolve(
-      jsonResponse({ affected: 1, insertId: 42 }),
-    );
+    fetchMock.responses[0].resolve(jsonResponse({ affected: 1, insertId: 42 }));
     await expect(result).resolves.toEqual({
       affected: 1,
       insertId: 42,

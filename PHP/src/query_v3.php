@@ -395,13 +395,17 @@ function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey 
                 'references' => $references,
                 'expect' => $expect,
                 // Fingerprint input only (contract B.2.4): the client's own
-                // step shape, with $insertId references as sent.
+                // step shape, with $insertId references as sent. An absent
+                // expect and an explicit expect of null fingerprint alike.
                 'fingerprintStep' => [
                     'name' => $name,
                     'params' => $params,
                     'expect' => is_array($step['expect'] ?? null) ? $step['expect'] : null,
                     'server' => ja_v3_bound_server_values($queryDef, $serverParams),
                 ],
+                // Whether the client declared an expectation at all, for the
+                // canonical fingerprint (see ja_v3_fingerprint_steps).
+                'hasExpect' => array_key_exists('expect', $step),
             ];
         } catch (JaV3Problem $e) {
             throw new JaV3Problem($e->title, $e->status, $e->errorCode, $e->getMessage(), $index);
@@ -415,7 +419,7 @@ function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey 
     $fingerprint = null;
     if ($idempotencyKey !== null) {
         $idempotencyTable = ja_v3_idempotency_table($host);
-        $fingerprint = ja_v3_fingerprint(array_column($prepared, 'fingerprintStep'));
+        $fingerprint = ja_v3_fingerprint(ja_v3_fingerprint_steps($prepared));
     }
     $pdo = ja_open_database($host);
     $results = [];
@@ -533,6 +537,24 @@ function ja_v3_bound_server_values(array $queryDef, array $serverParams): array
         }
     }
     return $values;
+}
+
+/**
+ * The fingerprint steps for a batch: the client's own step shapes, with an
+ * absent `expect` (and an explicit `expect: null`) both canonicalized as
+ * absent. Prepared steps carry 'hasExpect' from phase 1.
+ */
+function ja_v3_fingerprint_steps(array $prepared): array
+{
+    $steps = [];
+    foreach ($prepared as $step) {
+        $fingerprintStep = $step['fingerprintStep'];
+        $fingerprintStep['expect'] = ($step['hasExpect'] ?? false)
+            ? (is_array($fingerprintStep['expect'] ?? null) ? $fingerprintStep['expect'] : null)
+            : null;
+        $steps[] = $fingerprintStep;
+    }
+    return $steps;
 }
 
 /**

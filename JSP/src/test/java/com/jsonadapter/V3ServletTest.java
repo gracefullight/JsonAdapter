@@ -697,6 +697,8 @@ public class V3ServletTest {
         JsonNode body = MAPPER.readTree(denied.body());
         assertEquals(403, denied.getStatus());
         assertProblem(body, 403, "forbidden");
+        // Restore the allow hook so the count below reads through it.
+        servlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.ALLOW);
         assertEquals(5, userCount());
     }
 

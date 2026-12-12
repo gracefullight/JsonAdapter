@@ -1032,12 +1032,9 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         {
             ["name"] = name,
             ["params"] = requestParams,
+            ["expect"] = step.TryGetValue("expect", out var expectForFingerprint) ? expectForFingerprint : null,
             ["server"] = BoundServerValues(queryDef, serverParams),
         };
-        if (step.TryGetValue("expect", out var expectForFingerprint))
-        {
-            fingerprintStep["expect"] = expectForFingerprint;
-        }
         var preparedStep = new PreparedBatchStep(queryDef.Sql, validated.Bindings, validated.ArrayValues, validated.InsertIdRefs, expectedAffected, fingerprintStep);
         return (preparedStep, connectionName, connectionOptions);
     }
@@ -1225,6 +1222,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     {
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var committed = false;
+        var rolledBack = false;
         try
         {
             try
@@ -1234,6 +1232,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             catch (Exception insertFailure)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
+                rolledBack = true;
                 return await ResolveIdempotencyConflictAsync(connection, table, key, fingerprint, insertFailure, cancellationToken);
             }
             var body = await run(transaction);
@@ -1244,7 +1243,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
         catch
         {
-            if (!committed)
+            if (!committed && !rolledBack)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
             }

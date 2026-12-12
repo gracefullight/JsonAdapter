@@ -972,9 +972,7 @@ public final class V3Engine {
                 ObjectNode fingerprintNode = MAPPER.createObjectNode();
                 fingerprintNode.set("name", MAPPER.valueToTree(name));
                 fingerprintNode.set("params", step.get("params") == null ? MAPPER.createObjectNode() : step.get("params"));
-                if (step.has("expect")) {
-                    fingerprintNode.set("expect", step.get("expect"));
-                }
+                fingerprintNode.set("expect", step.has("expect") ? step.get("expect") : MAPPER.nullNode());
                 Map<String, Object> serverValues = new LinkedHashMap<>();
                 for (String serverName : query.serverParams) {
                     if (serverParams.containsKey(serverName)) {
