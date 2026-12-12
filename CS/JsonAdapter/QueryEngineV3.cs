@@ -250,7 +250,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             }
         }
 
-        return await ExecuteSingleAsync(http, method, name, requestParams, rawFilters, pageText, sizeText, totalText, idempotencyKey, cancellationToken);
+        return await ExecuteSingleAsync(http, method, name, requestParams, rawFilters, pageText, sizeText, totalText, idempotencyKey, cancellationToken, uploadsClaim: uploadsClaim);
     }
 
     /// <summary>
@@ -267,7 +267,8 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         string? pageText, string? sizeText, string? totalText,
         string? idempotencyKey, CancellationToken cancellationToken,
         Func<(Dictionary<string, object?> Params, List<object?>? Filters, bool Paged, long? Page, long? Size, bool? WantTotal)>? deferredParse = null,
-        bool isBodyRead = false)
+        bool isBodyRead = false,
+        List<string>? uploadsClaim = null)
     {
 
         if (name.Length == 0 || !config.V3.Queries.TryGetValue(name, out var queryDef))
