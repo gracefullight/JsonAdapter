@@ -111,7 +111,7 @@ info:
 
 externalDocs:
   description: docs/backend-contract.md, the normative v2+v3 contract
-  url: https://github.com/gracefullight/json-adapter/blob/master/docs/backend-contract.md
+  url: https://github.com/gracefullight/json-adapter/blob/main/docs/backend-contract.md
 
 security: []
 

@@ -73,7 +73,7 @@ info:
 
 externalDocs:
   description: docs/backend-contract.md, the contract this document describes
-  url: https://github.com/gracefullight/json-adapter/blob/master/docs/backend-contract.md
+  url: https://github.com/gracefullight/json-adapter/blob/main/docs/backend-contract.md
 
 # The adapter authorizes through the integrating site's own hook (see above),
 # not through an HTTP authentication scheme, so no security requirement applies.
