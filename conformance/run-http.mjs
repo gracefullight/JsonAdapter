@@ -146,14 +146,20 @@ function substituteGenerated(node) {
     }
     return out;
   }
-  if (typeof node === 'string' && node.startsWith('$GENERATED_')) {
-    const parts = node.split('_');
-    if (parts.length === 3) {
-      const captured = GENERATED_PATHS.get(
-        `${parts[1].toLowerCase()}|${parts[2].toLowerCase()}`,
-      );
-      if (captured) return captured;
-    }
+  if (typeof node === 'string' && node.includes('$GENERATED_')) {
+    // The token may be embedded ("doc/$GENERATED_DOC_TXT"): replace it with
+    // the captured path's file name.
+    return node.replace(
+      /\$GENERATED_([A-Za-z0-9]+)_([A-Za-z0-9]+)/g,
+      (_m, folder, ext) => {
+        const captured = GENERATED_PATHS.get(
+          `${folder.toLowerCase()}|${ext.toLowerCase()}`,
+        );
+        if (!captured) return _m;
+        const slash = captured.lastIndexOf('/');
+        return slash < 0 ? captured : captured.slice(slash + 1);
+      },
+    );
   }
   return node;
 }

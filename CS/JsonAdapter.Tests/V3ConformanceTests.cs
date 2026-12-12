@@ -90,16 +90,29 @@ public sealed class V3ConformanceTests
                 return arr;
             }
             if (node is JsonValue value && value.TryGetValue(out string? text) && text is not null
-                && text.StartsWith("$GENERATED_", StringComparison.Ordinal))
+                && text.Contains("$GENERATED_", StringComparison.Ordinal))
             {
-                // "$GENERATED_<FOLDER>_<EXTENSION>" (case-insensitive folder/ext).
-                var parts = text.Split('_');
-                if (parts.Length == 3 && generatedPaths.TryGetValue(parts[1].ToLowerInvariant() + "|" + parts[2].ToLowerInvariant(), out var captured))
+                // The token may be embedded ("doc/$GENERATED_DOC_TXT"):
+                // replace it with the captured path's file name.
+                var replaced = System.Text.RegularExpressions.Regex.Replace(
+                    text,
+                    @"\$GENERATED_([A-Za-z0-9]+)_([A-Za-z0-9]+)",
+                    match =>
+                    {
+                        var key = match.Groups[1].Value.ToLowerInvariant() + "|" + match.Groups[2].Value.ToLowerInvariant();
+                        if (generatedPaths.TryGetValue(key, out var captured))
+                        {
+                            var slash = captured.LastIndexOf('/');
+                            return slash < 0 ? captured : captured[(slash + 1)..];
+                        }
+                        return match.Value;
+                    });
+                if (replaced != text)
                 {
-                    return JsonValue.Create(captured);
+                    return JsonValue.Create(replaced);
                 }
             }
-            return node;
+            return node?.DeepClone();
         }
 
         var uploadScratch = Path.Combine(Path.GetTempPath(), "ja_conf_uploads_" + Guid.NewGuid().ToString("N"));

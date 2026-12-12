@@ -546,14 +546,21 @@ final class V3ConformanceTest extends TestCase
             }
             return $out;
         }
-        if (is_string($value) && str_starts_with($value, '$GENERATED_')) {
-            $parts = explode('_', $value);
-            if (count($parts) === 3) {
-                $captured = $this->generatedPaths[strtolower($parts[1]) . '|' . strtolower($parts[2])] ?? null;
-                if (is_string($captured)) {
-                    return $captured;
-                }
-            }
+        if (is_string($value) && str_contains($value, '$GENERATED_')) {
+            // The token may be embedded ("doc/$GENERATED_DOC_TXT"): replace
+            // it with the captured path's file name.
+            return preg_replace_callback(
+                '/\$GENERATED_([A-Za-z0-9]+)_([A-Za-z0-9]+)/',
+                function (array $match): string {
+                    $captured = $this->generatedPaths[strtolower($match[1]) . '|' . strtolower($match[2])] ?? null;
+                    if (!is_string($captured)) {
+                        return $match[0];
+                    }
+                    $slash = strrpos($captured, '/');
+                    return $slash === false ? $captured : substr($captured, $slash + 1);
+                },
+                $value,
+            ) ?? $value;
         }
         return $value;
     }

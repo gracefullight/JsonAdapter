@@ -306,14 +306,22 @@ public class V3ConformanceTest {
             }
             return copy;
         }
-        if (node.isTextual() && node.asText().startsWith("$GENERATED_")) {
-            String[] parts = node.asText().split("_");
-            if (parts.length == 3) {
-                String captured = generatedPaths.get(parts[1].toLowerCase(Locale.ROOT)
-                        + "|" + parts[2].toLowerCase(Locale.ROOT));
-                if (captured != null) {
-                    return MAPPER.getNodeFactory().textNode(captured);
-                }
+        if (node.isTextual() && node.asText().contains("$GENERATED_")) {
+            // The token may be embedded ("doc/$GENERATED_DOC_TXT"): replace
+            // it with the captured path's file name.
+            String replaced = node.asText().replaceAll(
+                    "\\$GENERATED_([A-Za-z0-9]+)_([A-Za-z0-9]+)",
+                    match -> {
+                        String captured = generatedPaths.get(match.group(1).toLowerCase(Locale.ROOT)
+                                + "|" + match.group(2).toLowerCase(Locale.ROOT));
+                        if (captured == null) {
+                            return match.group(0);
+                        }
+                        int slash = captured.lastIndexOf('/');
+                        return slash < 0 ? captured : captured.substring(slash + 1);
+                    });
+            if (!replaced.equals(node.asText())) {
+                return MAPPER.getNodeFactory().textNode(replaced);
             }
         }
         return node;
