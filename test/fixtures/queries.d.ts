@@ -11,7 +11,7 @@ export interface JsonAdapterQueries {
   };
   listUsers: {
     kind: 'read';
-    params: {};
+    params: Record<string, never>;
     filters: 'id' | 'name' | 'age' | 'status';
     keyset: false;
     row: Record<string, unknown>;
@@ -25,14 +25,14 @@ export interface JsonAdapterQueries {
   };
   listUsersKeyset: {
     kind: 'read';
-    params: {};
+    params: Record<string, never>;
     filters: 'id' | 'name' | 'age' | 'status';
     keyset: true;
     row: Record<string, unknown>;
   };
   listUsersKeysetAsc: {
     kind: 'read';
-    params: {};
+    params: Record<string, never>;
     filters: 'id' | 'name' | 'age' | 'status';
     keyset: true;
     row: Record<string, unknown>;
@@ -53,7 +53,7 @@ export interface JsonAdapterQueries {
   };
   getOwnUser: {
     kind: 'read';
-    params: {};
+    params: Record<string, never>;
     filters: never;
     keyset: false;
     row: Record<string, unknown>;
@@ -90,21 +90,21 @@ export interface JsonAdapterQueries {
   };
   nocontactList: {
     kind: 'read';
-    params: {};
+    params: Record<string, never>;
     filters: never;
     keyset: false;
     row: Record<string, unknown>;
   };
   listUploads: {
     kind: 'read';
-    params: {};
+    params: Record<string, never>;
     filters: never;
     keyset: false;
     row: Record<string, unknown>;
   };
   listUsersWithPhoto: {
     kind: 'read';
-    params: {};
+    params: Record<string, never>;
     filters: never;
     keyset: false;
     row: Record<string, unknown>;

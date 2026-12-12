@@ -1,5 +1,5 @@
-import { createTypedClient } from '../src/v3/typed';
 import type { TypedJsonAdapter } from '../src/v3/typed';
+import { createTypedClient } from '../src/v3/typed';
 
 /**
  * A generated table in the shape `json-adapter-gen-types` emits (contract

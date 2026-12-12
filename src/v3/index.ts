@@ -22,6 +22,13 @@ export {
   where,
 } from './query';
 export { configure } from './settings';
+export { createTypedClient } from './typed';
+export type {
+  JsonAdapterQueryTable,
+  TypedFilter,
+  TypedJsonAdapter,
+  TypedRow,
+} from './typed';
 export type {
   Filter,
   FilterOp,
@@ -38,10 +45,3 @@ export type {
   UploadResult,
 } from './types';
 export { upload } from './upload';
-export { createTypedClient } from './typed';
-export type {
-  JsonAdapterQueryTable,
-  TypedJsonAdapter,
-  TypedRow,
-  TypedFilter,
-} from './typed';

@@ -123,31 +123,31 @@ if (manifestOnly) {
   lines.push(`    cfg.Add "query_manifest", ${aspString(manifestPath)}`);
   lines.push('');
 } else {
-lines.push('    Set queries3 = Server.CreateObject("Scripting.Dictionary")');
-for (const [name, query] of Object.entries(manifestFixture.queries)) {
-  let def = `JaV3QueryDef(${aspString(query.kind)}, ${aspString(query.connection)}, ${aspString(query.sql)}, ${arrayLiteral(query.params)}, ${arrayLiteral(query.filters)})`;
-  if (query.array_params?.length) {
-    def = `JaV3ArrayParams(${def}, ${arrayLiteral(query.array_params)})`;
+  lines.push('    Set queries3 = Server.CreateObject("Scripting.Dictionary")');
+  for (const [name, query] of Object.entries(manifestFixture.queries)) {
+    let def = `JaV3QueryDef(${aspString(query.kind)}, ${aspString(query.connection)}, ${aspString(query.sql)}, ${arrayLiteral(query.params)}, ${arrayLiteral(query.filters)})`;
+    if (query.array_params?.length) {
+      def = `JaV3ArrayParams(${def}, ${arrayLiteral(query.array_params)})`;
+    }
+    if (query.server_params?.length) {
+      def = `JaV3ServerParams(${def}, ${arrayLiteral(query.server_params)})`;
+    }
+    if (query.keyset?.length) {
+      const columns = query.keyset
+        .map(
+          (entry) =>
+            `JaV3KeysetColumn(${aspString(entry.column)}, ${aspString(entry.order)})`,
+        )
+        .join(', ');
+      def = `JaV3Keyset(${def}, Array(${columns}))`;
+    }
+    if (query.timeout !== undefined && query.timeout !== null) {
+      def = `JaV3QueryTimeout(${def}, ${Number(query.timeout)})`;
+    }
+    lines.push(`    queries3.Add ${aspString(name)}, ${def}`);
   }
-  if (query.server_params?.length) {
-    def = `JaV3ServerParams(${def}, ${arrayLiteral(query.server_params)})`;
-  }
-  if (query.keyset?.length) {
-    const columns = query.keyset
-      .map(
-        (entry) =>
-          `JaV3KeysetColumn(${aspString(entry.column)}, ${aspString(entry.order)})`,
-      )
-      .join(', ');
-    def = `JaV3Keyset(${def}, Array(${columns}))`;
-  }
-  if (query.timeout !== undefined && query.timeout !== null) {
-    def = `JaV3QueryTimeout(${def}, ${Number(query.timeout)})`;
-  }
-  lines.push(`    queries3.Add ${aspString(name)}, ${def}`);
-}
-lines.push('    cfg.Add "queries", queries3');
-lines.push('');
+  lines.push('    cfg.Add "queries", queries3');
+  lines.push('');
 }
 const uploadsFixture = fixture.uploads ?? {};
 lines.push('    Set uploads = Server.CreateObject("Scripting.Dictionary")');
