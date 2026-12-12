@@ -766,7 +766,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                     await using var command = Prepare(connection, step.Sql, bindings, step.ArrayValues, transaction);
                     var affected = await command.ExecuteNonQueryAsync(cancellationToken);
                     result = new Dictionary<string, object?> { ["affected"] = affected };
-                    var insertId = await JaDatabase.GetInsertIdAsync(connection, cancellationToken);
+                    var insertId = await JaDatabase.GetInsertIdAsync(connection, cancellationToken, transaction);
                     if (insertId is not null)
                     {
                         result["insertId"] = insertId.Value;

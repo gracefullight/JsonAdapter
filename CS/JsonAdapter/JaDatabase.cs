@@ -55,7 +55,7 @@ internal static class JaDatabase
     /// the same connection. Providers with neither report no insert id, as
     /// the contract allows.
     /// </summary>
-    public static async Task<long?> GetInsertIdAsync(DbConnection connection, CancellationToken cancellationToken)
+    public static async Task<long?> GetInsertIdAsync(DbConnection connection, CancellationToken cancellationToken, DbTransaction? transaction = null)
     {
         foreach (var propertyName in (string[])["LastInsertRowId", "LastInsertedId", "LastInsertId"])
         {
@@ -79,6 +79,12 @@ internal static class JaDatabase
             return null;
         }
         await using var command = connection.CreateCommand();
+        if (transaction is not null)
+        {
+            // Providers (Microsoft.Data.Sqlite included) refuse a command that
+            // is not enlisted while the connection has an active transaction.
+            command.Transaction = transaction;
+        }
         command.CommandText = "SELECT last_insert_rowid()";
         var reported = await command.ExecuteScalarAsync(cancellationToken);
         if (reported is null or DBNull)
