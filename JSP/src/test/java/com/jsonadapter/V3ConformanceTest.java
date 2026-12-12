@@ -81,6 +81,9 @@ public class V3ConformanceTest {
                     // response's page.next as the next step's `after`.
                     String[] cursor = {null};
                     runStep(fixture, name, kase, kase.get("request"), kase.get("expect"), failures, "request", scratch, cursor);
+                    if (kase.has("repeat")) {
+                        runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat", scratch, cursor);
+                    }
                     if (kase.has("steps")) {
                         JsonNode steps = kase.get("steps");
                         JsonNode expectedSteps = kase.get("expect_steps");
@@ -105,9 +108,6 @@ public class V3ConformanceTest {
                                     ? expectedSteps.get(i) : null;
                             runStep(fixture, name, kase, step, expected, failures, "step " + i, scratch, cursor);
                         }
-                    }
-                    if (kase.has("repeat")) {
-                        runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat", scratch, cursor);
                     }
                     if (kase.has("after")) {
                         runStep(fixture, name, kase, kase.get("after"), kase.get("expect_after"), failures, "after", scratch, cursor);
@@ -145,11 +145,11 @@ public class V3ConformanceTest {
             servlet.service(req, resp);
         }
 
-        assertStep(fileName, label, expect, resp, failures);
+        assertStep(fileName, label, expect, resp, failures, cursor);
     }
 
     private void assertStep(String fileName, String label, JsonNode expect, FakeServletSupport.FakeResponse resp,
-                            List<String> failures) throws IOException {
+                            List<String> failures, String[] cursor) throws IOException {
         String prefix = fileName + " (" + label + ")";
         if (resp.getStatus() != expect.get("status").asInt()) {
             failures.add(prefix + ": status " + resp.getStatus() + ", expected " + expect.get("status").asInt() + "; body " + resp.body());
@@ -457,10 +457,10 @@ public class V3ConformanceTest {
             if (keyset != null) {
                 qc.hasKeyset = true;
                 if (keyset.isArray()) {
-                    for (JsonNode entry : keyset) {
+                    for (JsonNode keysetEntry : keyset) {
                         AdapterConfig.KeysetColumn column = new AdapterConfig.KeysetColumn();
-                        column.column = entry.path("column").asText(null);
-                        column.order = entry.path("order").asText(null);
+                        column.column = keysetEntry.path("column").asText(null);
+                        column.order = keysetEntry.path("order").asText(null);
                         qc.keyset.add(column);
                     }
                 }

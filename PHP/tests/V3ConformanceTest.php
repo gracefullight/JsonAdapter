@@ -78,17 +78,17 @@ final class V3ConformanceTest extends TestCase
         $this->reseed();
         $case = json_decode((string) file_get_contents($file), true, 512, JSON_THROW_ON_ERROR);
         $this->seedCaseUploads($case);
-        $this->runStep($case, $case['request'], $case['expect'] ?? null, basename($file));
+        $cursor = null;
+        $this->runStep($case, $case['request'], $case['expect'] ?? null, basename($file), $cursor);
 
         if (isset($case['repeat'])) {
-            $this->runStep($case, $case['repeat'], $case['expect_repeat'] ?? null, basename($file) . ' (repeat)');
+            $this->runStep($case, $case['repeat'], $case['expect_repeat'] ?? null, basename($file) . ' (repeat)', $cursor);
         }
         if (isset($case['steps'])) {
             // Keyset walk (contract B.6): each step replays the previous
             // response's page.next as its `after` (GET query or body read /
             // batch entry), so a walk returns every row exactly once. The
             // step still runs against the state the earlier steps left.
-            $cursor = null;
             foreach ($case['steps'] as $index => $step) {
                 $this->runStep($case, $this->keysetStepRequest($step, $cursor), $case['expect_steps'][$index] ?? null, basename($file) . ' (step ' . $index . ')', $cursor);
             }

@@ -150,9 +150,10 @@ public sealed class V3ConformanceTests
                     generatedPaths[folderName.ToLowerInvariant() + "|" + extension.ToLowerInvariant()] = generatedPath;
                 }
             }
-            if (body?["page"]?["next"] is JsonValue nextValue && nextValue.TryGetValue(out string? nextText) && nextText is not null)
+            var foundCursor = FindKeysetCursor(body);
+            if (foundCursor is not null)
             {
-                keysetCursor = nextText;
+                keysetCursor = foundCursor;
             }
             if ((int)response.StatusCode != (int?)expect["status"])
             {
@@ -186,10 +187,15 @@ public sealed class V3ConformanceTests
         try
         {
             await RunStepAsync(caseJson["request"]?.AsObject(), caseJson["expect"]?.AsObject(), "request");
+            if (caseJson["repeat"] is JsonObject repeat)
+            {
+                await RunStepAsync(repeat, caseJson["expect_repeat"]?.AsObject(), "repeat");
+            }
             if (caseJson["steps"] is JsonArray steps)
             {
                 // Keyset walk (contract B.6): each step replays the previous
-                // response's page.next as its `after`.
+                // response's page.next as its `after` (after the repeat, so
+                // an insert between pages is already in place).
                 var cursor = keysetCursor;
                 var expectSteps = caseJson["expect_steps"] as JsonArray;
                 for (var i = 0; i < steps.Count; i++)
@@ -214,10 +220,6 @@ public sealed class V3ConformanceTests
                     cursor = keysetCursor;
                 }
             }
-            if (caseJson["repeat"] is JsonObject repeat)
-            {
-                await RunStepAsync(repeat, caseJson["expect_repeat"]?.AsObject(), "repeat");
-            }
             if (caseJson["after"] is JsonObject after)
             {
                 await RunStepAsync(after, caseJson["expect_after"]?.AsObject(), "after");
@@ -230,6 +232,30 @@ public sealed class V3ConformanceTests
         }
 
         Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>Finds a minted keyset cursor (page.next), descending into batch-read results.</summary>
+    private static string? FindKeysetCursor(JsonNode? node)
+    {
+        if (node is JsonObject obj)
+        {
+            if (obj["page"]?["next"] is JsonValue nextValue && nextValue.TryGetValue(out string? nextText) && nextText is not null)
+            {
+                return nextText;
+            }
+            if (obj["results"] is JsonArray results)
+            {
+                foreach (var entry in results)
+                {
+                    var found = FindKeysetCursor(entry?["body"]);
+                    if (found is not null)
+                    {
+                        return found;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     /// <summary>
