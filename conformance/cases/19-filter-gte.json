@@ -1,0 +1,21 @@
+{
+  "name": "19-filter-gte",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsers",
+      "params": {},
+      "filter": [{ "column": "age", "op": "gte", "value": 40 }]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 2, "name": "bob", "age": 40, "status": "active" },
+        { "id": 4, "name": "dave", "age": 50, "status": "active" }
+      ]
+    }
+  }
+}

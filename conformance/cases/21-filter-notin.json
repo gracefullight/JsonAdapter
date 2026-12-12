@@ -1,0 +1,21 @@
+{
+  "name": "21-filter-notin",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsers",
+      "params": {},
+      "filter": [{ "column": "id", "op": "notin", "value": [1, 3] }]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 2, "name": "bob", "age": 40, "status": "active" },
+        { "id": 4, "name": "dave", "age": 50, "status": "active" }
+      ]
+    }
+  }
+}

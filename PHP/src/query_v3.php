@@ -123,7 +123,7 @@ function ja_v3_read(array $config, array $query): array
     $paging = ja_v3_paging($config, $query);
 
     [$sql, $bindings] = ja_v3_bind_params($config, $queryDef, $params, $serverParams);
-    [$sql, $filterBindings] = ja_v3_build_filters($queryDef, $sql, $filters);
+    [$sql, $filterBindings] = ja_v3_build_filters($config, $queryDef, $sql, $filters);
     $bindings = array_merge($bindings, $filterBindings);
 
     $pdo = ja_open_database($host);
@@ -932,7 +932,7 @@ function ja_v3_scalar(mixed $value, string $what): mixed
  *
  * @return array{0: string, 1: array<string, mixed>}
  */
-function ja_v3_build_filters(array $queryDef, string $sql, array $filters): array
+function ja_v3_build_filters(array $config, array $queryDef, string $sql, array $filters): array
 {
     $allowed = is_array($queryDef['filters'] ?? null) ? $queryDef['filters'] : [];
     $markerCount = substr_count($sql, '{filters}');
@@ -981,6 +981,12 @@ function ja_v3_build_filters(array $queryDef, string $sql, array $filters): arra
         if ($operator === 'IN' || $operator === 'NOT IN') {
             if (!is_array($value) || !array_is_list($value) || count($value) < 1) {
                 throw new JaV3Problem('Bad request', 400, 'bad_request', "$op needs a non-empty array");
+            }
+            // The same bound the array parameters use (contract B.4/B.5):
+            // filters.max_in_values, default 100.
+            $maxInValues = max(1, (int) ($config['filters']['max_in_values'] ?? 100));
+            if (count($value) > $maxInValues) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', "$op allows at most $maxInValues values");
             }
             $placeholders = [];
             foreach ($value as $position => $item) {

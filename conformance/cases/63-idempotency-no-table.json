@@ -1,0 +1,22 @@
+{
+  "name": "63-idempotency-no-table",
+  "description": "A keyed write whose connection names no idempotency table (the fixture's 'other' connection) is 400 bad_request and the write never runs.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "Idempotency-Key": "conf-order-63" },
+    "body": {
+      "name": "insertUserOther",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

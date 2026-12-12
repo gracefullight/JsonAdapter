@@ -1,0 +1,25 @@
+{
+  "name": "06-read-without-params",
+  "description": "A read whose query declares no params runs with params absent.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "nocontactList" }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "data": [
+        { "id": 1, "name": "alice" },
+        { "id": 2, "name": "bob" },
+        { "id": 3, "name": "carol" },
+        { "id": 4, "name": "dave" }
+      ]
+    }
+  }
+}

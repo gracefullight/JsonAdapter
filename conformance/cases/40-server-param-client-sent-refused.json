@@ -1,0 +1,19 @@
+{
+  "name": "40-server-param-client-sent-refused",
+  "description": "A client that sends a declared server parameter is refused with 400 bad_request, never bound from the client.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-Conformance-Auth": "allow-server" },
+    "query": { "name": "getOwnUser", "params": { "userId": 1 } }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

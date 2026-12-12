@@ -1,0 +1,22 @@
+{
+  "name": "25-filter-refused-operator",
+  "description": "An unknown filter operator is 400 bad_request.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsers",
+      "params": {},
+      "filter": [{ "column": "name", "op": "regex", "value": ".*" }]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

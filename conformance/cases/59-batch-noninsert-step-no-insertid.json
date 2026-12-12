@@ -1,0 +1,21 @@
+{
+  "name": "59-batch-noninsert-step-no-insertid",
+  "description": "A non-INSERT step after an INSERT reports no insertId (never a stale connection-scoped id); the INSERT step reports its own.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "batch": [
+        {
+          "name": "insertUser",
+          "params": { "name": "eve", "age": 22, "status": "active" }
+        },
+        { "name": "renameUser", "params": { "name": "robert", "id": 2 } }
+      ]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": { "results": [{ "affected": 1, "insertId": 5 }, { "affected": 1 }] }
+  }
+}

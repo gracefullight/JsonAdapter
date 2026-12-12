@@ -1,0 +1,22 @@
+{
+  "name": "28-filter-on-query-without-filters",
+  "description": "A filter sent to a query that does not allow filters is 400 bad_request.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "getUser",
+      "params": { "id": 1 },
+      "filter": [{ "column": "id", "op": "eq", "value": 1 }]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

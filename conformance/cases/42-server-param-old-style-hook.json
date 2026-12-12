@@ -1,0 +1,19 @@
+{
+  "name": "42-server-param-old-style-hook",
+  "description": "An old-style hook that returns only its decision (allow-bare, the fixture's old_style value) still runs a plain read and supplies nothing, so a server-parameter query is 403.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-Conformance-Auth": "allow-bare" },
+    "query": { "name": "getOwnUser", "params": {} }
+  },
+  "expect": {
+    "status": 403,
+    "body": {
+      "type": "about:blank",
+      "title": "Forbidden",
+      "status": 403,
+      "code": "forbidden"
+    }
+  }
+}

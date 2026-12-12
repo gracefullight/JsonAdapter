@@ -1,0 +1,22 @@
+{
+  "name": "26-filter-in-empty",
+  "description": "An in/notin filter needs a non-empty array; an empty one is 400 bad_request.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsers",
+      "params": {},
+      "filter": [{ "column": "id", "op": "in", "value": [] }]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

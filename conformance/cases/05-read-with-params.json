@@ -1,0 +1,20 @@
+{
+  "name": "05-read-with-params",
+  "description": "A v3 read binds its named params and answers {data} with no paging envelope.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "getUser", "params": { "id": 3 } }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "data": [{ "id": 3, "name": "carol", "age": 20, "status": "inactive" }]
+    }
+  }
+}

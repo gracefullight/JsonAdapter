@@ -1,0 +1,20 @@
+{
+  "name": "01-version-no-header",
+  "description": "No X-JA-Version header selects v3 (the default).",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "getUser", "params": { "id": 1 } }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "data": [{ "id": 1, "name": "alice", "age": 30, "status": "active" }]
+    }
+  }
+}

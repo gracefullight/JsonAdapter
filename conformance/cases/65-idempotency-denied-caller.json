@@ -1,0 +1,34 @@
+{
+  "name": "65-idempotency-denied-caller",
+  "description": "Authorization runs first on replays too: a denied caller gets 403 even for a stored key.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "Idempotency-Key": "conf-order-65" },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "repeat": {
+    "method": "POST",
+    "headers": {
+      "Idempotency-Key": "conf-order-65",
+      "X-Conformance-Auth": "deny"
+    },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "expect": { "status": 200, "body": { "affected": 1, "insertId": 5 } },
+  "expect_repeat": {
+    "status": 403,
+    "body": {
+      "type": "about:blank",
+      "title": "Forbidden",
+      "status": 403,
+      "code": "forbidden"
+    }
+  }
+}

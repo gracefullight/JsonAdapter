@@ -1,0 +1,30 @@
+{
+  "name": "54-batch-forward-reference",
+  "description": "A $insertId reference to a later step is 400 bad_request with the step index, before anything runs.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "batch": [
+        {
+          "name": "renameUser",
+          "params": { "name": "x", "id": { "$insertId": 1 } }
+        },
+        {
+          "name": "insertUser",
+          "params": { "name": "eve", "age": 22, "status": "active" }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request",
+      "step": 0
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "27-filter-in-too-many",
+  "description": "More than filters.max_in_values (3 in the fixture) values in an in filter is 400 bad_request.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsers",
+      "params": {},
+      "filter": [{ "column": "id", "op": "in", "value": [1, 2, 3, 4] }]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

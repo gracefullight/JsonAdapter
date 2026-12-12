@@ -1,0 +1,19 @@
+{
+  "name": "29-paging-default-total",
+  "description": "A paged read without total runs the COUNT and reports total over the filtered rows.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "listUsers", "params": {}, "page": 2, "size": 2 }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" },
+        { "id": 4, "name": "dave", "age": 50, "status": "active" }
+      ],
+      "page": { "page": 2, "size": 2, "total": 4 }
+    }
+  }
+}

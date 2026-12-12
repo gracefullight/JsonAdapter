@@ -1,0 +1,30 @@
+{
+  "name": "55-batch-mixed-connections",
+  "description": "Steps on different connections are 400 bad_request with the step index and nothing runs.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "batch": [
+        {
+          "name": "insertUser",
+          "params": { "name": "eve", "age": 22, "status": "active" }
+        },
+        {
+          "name": "insertUserOther",
+          "params": { "name": "frank", "age": 23, "status": "active" }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request",
+      "step": 1
+    }
+  }
+}

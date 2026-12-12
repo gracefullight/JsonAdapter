@@ -1,0 +1,40 @@
+{
+  "name": "60-idempotency-first-and-replay",
+  "description": "First keyed write runs and stores its body; the same key with the same fingerprint runs nothing and answers the stored body with Idempotency-Replayed: true.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "Idempotency-Key": "conf-order-60" },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "repeat": {
+    "method": "POST",
+    "headers": { "Idempotency-Key": "conf-order-60" },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "after": { "method": "GET", "query": { "name": "listUsers", "params": {} } },
+  "expect": { "status": 200, "body": { "affected": 1, "insertId": 5 } },
+  "expect_repeat": {
+    "status": 200,
+    "headers": { "idempotency-replayed": "true" },
+    "body": { "affected": 1, "insertId": 5 }
+  },
+  "expect_after": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 1, "name": "alice", "age": 30, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" },
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" },
+        { "id": 4, "name": "dave", "age": 50, "status": "active" },
+        { "id": 5, "name": "eve", "age": 22, "status": "active" }
+      ]
+    }
+  }
+}
