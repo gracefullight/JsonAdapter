@@ -59,6 +59,7 @@ public class V3ConformanceTest {
             for (Path file : stream.filter(p -> p.getFileName().toString().endsWith(".json")).sorted().toList()) {
                 JsonNode kase = MAPPER.readTree(Files.readString(file));
                 String name = file.getFileName().toString();
+                reseed(fixture);
                 runStep(fixture, name, kase, kase.get("request"), kase.get("expect"), failures, "request");
                 if (kase.has("repeat")) {
                     runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat");
@@ -76,7 +77,8 @@ public class V3ConformanceTest {
         if (request == null || expect == null) {
             return;
         }
-        reseed(fixture);
+        // The caller reseeds once per case; repeat/after steps run against
+        // the state the first request left behind.
         AdapterConfig config = buildConfig(fixture);
         String authMode = authModeOf(request, fixture);
         JsonAdapterServlet servlet = new JsonAdapterServlet();
@@ -295,7 +297,18 @@ public class V3ConformanceTest {
             Iterator<Map.Entry<String, JsonNode>> fields = expected.fields();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
-                if (!actual.has(field.getKey()) || !matches(field.getValue(), actual.get(field.getKey()))) {
+                // Row labels arrive in the database's casing (H2 uppercases
+                // them; SQLite/.NET keep the SQL spelling). Keys are still
+                // compared exactly apart from case, and the key *count* must
+                // match, so a stray or missing field still fails.
+                JsonNode actualValue = actual.get(field.getKey());
+                if (actualValue == null) {
+                    actualValue = actual.get(field.getKey().toUpperCase());
+                }
+                if (actualValue == null) {
+                    actualValue = actual.get(field.getKey().toLowerCase());
+                }
+                if (actualValue == null || !matches(field.getValue(), actualValue)) {
                     return false;
                 }
             }

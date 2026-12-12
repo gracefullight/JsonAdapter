@@ -121,7 +121,7 @@
     "file": "test/conformance-schema.sql",
     "dialects": {
       "sqlite": "test/conformance-schema.sql",
-      "h2": "test/conformance-schema.sql",
+      "h2": "test/conformance-schema-h2.sql",
       "sqlserver": "test/conformance-schema-sqlserver.sql",
       "mysql": "test/conformance-schema.sql",
       "postgresql": "test/conformance-schema.sql"

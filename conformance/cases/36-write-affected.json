@@ -1,10 +1,22 @@
 {
   "name": "36-write-affected",
-  "description": "An UPDATE write reports its affected count and no insertId on a fresh connection.",
+  "description": "An UPDATE write reports its affected count. A single write reports whatever insert id the driver returns for it (contract B.2.2/B.2.3: only batch steps suppress non-insert ids), so insertId may be present or absent here; the batch cases pin the no-stale-id rule exactly.",
   "state": "seed",
   "request": {
     "method": "POST",
     "body": { "name": "renameUser", "params": { "name": "robert", "id": 2 } }
   },
-  "expect": { "status": 200, "body": { "affected": 1 } }
+  "expect": {
+    "status": 200,
+    "body": {
+      "$matcher": "anyOf",
+      "of": [
+        { "affected": 1 },
+        {
+          "affected": 1,
+          "insertId": { "$matcher": "anyOf", "of": [0, 1, 2, 3, 4, 5] }
+        }
+      ]
+    }
+  }
 }

@@ -1,6 +1,6 @@
 {
   "name": "03-version-2",
-  "description": "X-JA-Version: 2 selects the legacy v2 rules; the v2 shape is answered (code 1, data rows), not a v3 envelope.",
+  "description": "X-JA-Version: 2 selects the legacy v2 rules; the v2 shape is answered (code 1, data rows), not a v3 envelope. The v2 query string uses the jQuery $.param ja_param[] shape, as a real v2 client sends it.",
   "state": "seed",
   "request": {
     "method": "GET",
@@ -9,7 +9,7 @@
       "ja_host": "main",
       "ja_type": "getDBFunc",
       "ja_name": "getUser",
-      "ja_param": [1]
+      "ja_param[]": 1
     }
   },
   "expect": {

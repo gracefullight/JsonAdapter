@@ -298,6 +298,11 @@ final class V3ConformanceTest extends TestCase
         if (isset($query['ja_param'])) {
             $payload['ja_param'] = $query['ja_param'];
         }
+        if (isset($query['ja_param[]'])) {
+            // The $.param shape a real v2 client sends; the in-process
+            // payload is the parsed list.
+            $payload['ja_param'] = [$query['ja_param[]']];
+        }
         return $payload;
     }
 
