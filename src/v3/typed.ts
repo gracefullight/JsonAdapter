@@ -32,7 +32,7 @@ import type {
  * This is the structural minimum the typed client below needs; a generated
  * table satisfies it exactly.
  */
-export interface JsonAdapterQueryTable {
+export type JsonAdapterQueryTable = {
   readonly [name: string]: {
     readonly kind: 'read' | 'write';
     readonly params: object;
@@ -40,7 +40,7 @@ export interface JsonAdapterQueryTable {
     readonly keyset: boolean;
     readonly row?: object;
   };
-}
+};
 
 /** The row type a read of query `N` in table `Q` resolves with. */
 export type TypedRow<
