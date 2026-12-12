@@ -78,6 +78,26 @@ public class V3ConfigCheckTest {
     }
 
     @Test
+    void timeoutMustBePositiveWholeSeconds() {
+        query("getUser").timeout = 0;
+        assertTrue(V3ConfigCheck.check(config).contains("getUser: timeout must be a positive integer in whole seconds."),
+                String.valueOf(V3ConfigCheck.check(config)));
+        query("getUser").timeout = -5;
+        assertTrue(V3ConfigCheck.check(config).contains("getUser: timeout must be a positive integer in whole seconds."));
+        query("getUser").timeout = 10;
+        assertFalse(V3ConfigCheck.check(config).stream().anyMatch(p -> p.contains("timeout")),
+                String.valueOf(V3ConfigCheck.check(config)));
+    }
+
+    @Test
+    void defaultTimeoutMustBePositive() {
+        config.queryTimeout = 0;
+        assertTrue(V3ConfigCheck.check(config).contains(
+                "the configured default query timeout (queryTimeout) must be a positive integer in whole seconds."),
+                String.valueOf(V3ConfigCheck.check(config)));
+    }
+
+    @Test
     void validConfigReturnsNoProblems() {
         assertEquals(List.of(), V3ConfigCheck.check(config));
     }

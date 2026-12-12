@@ -22,6 +22,65 @@ Function JaFileExists(path)
     Set fso = Nothing
 End Function
 
+' The request id of the v3 request being handled (contract B.8), or "" outside
+' one: v2 requests never set it, so v2 responses, log lines and hook contexts
+' stay exactly as before. Set once per v3 request by JaResolveRequestId;
+' read by the response senders, JaLog and the v3 auth hook context.
+Dim JA_REQUEST_ID
+JA_REQUEST_ID = ""
+
+Function JaCurrentRequestId()
+    JaCurrentRequestId = CStr(JA_REQUEST_ID)
+End Function
+
+' True when a value is a usable client request id (contract B.8): 1 to 64
+' characters from A-Z a-z 0-9 . _ -. VBScript RegExp has no POSIX classes,
+' so the character test is spelled out per character.
+Function JaRequestIdValid(value)
+    Dim s, i, ch
+    JaRequestIdValid = False
+    s = CStr(value)
+    If Len(s) < 1 Then Exit Function
+    If Len(s) > 64 Then Exit Function
+    For i = 1 To Len(s)
+        ch = Mid(s, i, 1)
+        If ch >= "A" And ch <= "Z" Then
+            ' ok
+        ElseIf ch >= "a" And ch <= "z" Then
+            ' ok
+        ElseIf ch >= "0" And ch <= "9" Then
+            ' ok
+        ElseIf ch = "." Then
+            ' ok
+        ElseIf ch = "_" Then
+            ' ok
+        ElseIf ch = "-" Then
+            ' ok
+        Else
+            Exit Function
+        End If
+    Next
+    JaRequestIdValid = True
+End Function
+
+' The request id for this v3 request (contract B.8): the valid client header
+' verbatim, else a generated random id (JaRandomHex, 16 bytes = 32 lowercase
+' hex characters). Resolved once here and stored for the senders, JaLog and
+' the auth hook context; bodies never carry it.
+Function JaResolveRequestId(config)
+    Dim headerValue
+    headerValue = ""
+    If Not IsEmpty(Request.ServerVariables("HTTP_X_REQUEST_ID")) Then
+        headerValue = CStr(Request.ServerVariables("HTTP_X_REQUEST_ID"))
+    End If
+    If JaRequestIdValid(headerValue) Then
+        JA_REQUEST_ID = headerValue
+    Else
+        JA_REQUEST_ID = JaRandomHex(16, config)
+    End If
+    JaResolveRequestId = JA_REQUEST_ID
+End Function
+
 Sub JaSendJson(statusCode, body)
     Response.Status = CStr(statusCode)
     ' The charset rides in ContentType only: also setting Response.Charset
@@ -31,6 +90,11 @@ Sub JaSendJson(statusCode, body)
     ' The CacheControl property, not AddHeader: IIS appends ",private" to a
     ' Cache-Control set through AddHeader, but sends the property verbatim.
     Response.CacheControl = "no-store"
+    ' The v3 request id rides every v3 response (contract B.8); outside a v3
+    ' request the id is empty and nothing is added (v2 unchanged).
+    If JaCurrentRequestId() <> "" Then
+        Response.AddHeader "X-Request-Id", JaCurrentRequestId()
+    End If
     Response.Write JaJsonStringify(body)
 End Sub
 
@@ -40,6 +104,9 @@ Sub JaSendProblem(statusCode, body)
     Response.ContentType = "application/problem+json; charset=utf-8"
     Response.AddHeader "X-Content-Type-Options", "nosniff"
     Response.CacheControl = "no-store"
+    If JaCurrentRequestId() <> "" Then
+        Response.AddHeader "X-Request-Id", JaCurrentRequestId()
+    End If
     Response.Write JaJsonStringify(body)
 End Sub
 
@@ -61,6 +128,9 @@ Sub JaSendReplay(body)
     Response.AddHeader "X-Content-Type-Options", "nosniff"
     Response.CacheControl = "no-store"
     Response.AddHeader "Idempotency-Replayed", "true"
+    If JaCurrentRequestId() <> "" Then
+        Response.AddHeader "X-Request-Id", JaCurrentRequestId()
+    End If
     Response.Write JaJsonStringify(wireBody)
 End Sub
 
@@ -206,6 +276,9 @@ Sub JaLog(config, eventName, detail)
     On Error Resume Next
     Dim lineText, logPath, fso, f
     lineText = "[" & JaIsoNowUtc() & "] json_adapter: " & CStr(eventName)
+    If JaCurrentRequestId() <> "" Then
+        lineText = lineText & " request_id=" & JaCurrentRequestId()
+    End If
     If CStr(Request.ServerVariables("REMOTE_ADDR")) <> "" Then
         lineText = lineText & " ip=" & CStr(Request.ServerVariables("REMOTE_ADDR"))
     End If
@@ -531,6 +604,7 @@ Function JaAuthCheckV3(config, method, operation, queryName)
         ctx.Add "name", CStr(queryName)
     End If
     ctx.Add "headers", JaRequestHeaders()
+    ctx.Add "request_id", JaCurrentRequestId()
     ' v2-compatible context fields
     ctx.Add "is_write", (operation <> "read")
     ctx.Add "server", Request.ServerVariables

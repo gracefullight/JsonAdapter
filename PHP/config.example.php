@@ -149,6 +149,14 @@ return [
     // connection — in ONE transaction (all or nothing; contract B.2.3).
     // See ../docs/backend-contract.md Part B.
     'v3' => [
+        // Optional default query time limit in whole seconds for every v3
+        // query (contract B.3.1); a query's own 'timeout' overrides it.
+        // Unset means no limit. PHP enforcement is per PDO driver: pgsql
+        // (SET LOCAL statement_timeout inside a transaction), mysql
+        // (MAX_EXECUTION_TIME, SELECT statements only) and sqlsrv (the
+        // query-timeout attribute) enforce it; sqlite and every other
+        // driver do NOT — the configuration check reports that.
+        // 'query_timeout' => 30,
         'queries' => [
             // read with named params and filters. contains the {filters}
             // marker exactly once (after WHERE) when it accepts filters;
@@ -158,6 +166,11 @@ return [
                 'connection' => 'main',
                 'sql' => 'SELECT id, name, age FROM users WHERE id = :id',
                 'params' => ['id'],
+                // Optional per-statement time limit in whole seconds
+                // (contract B.3.1); overrides v3.query_timeout. A statement
+                // stopped by it answers 504 timeout where the driver
+                // reports it. Unset means no limit.
+                // 'timeout' => 10,
             ],
             // array_params: the client sends a JSON array of scalars for
             // `ids` and the adapter expands :ids into one bound placeholder

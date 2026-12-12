@@ -57,6 +57,23 @@ function problemResponse(
   );
 }
 
+function headerResponse(
+  body: unknown,
+  headers: Record<string, string>,
+  status = 200,
+): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 200 ? 'OK' : 'HTTP ' + status,
+    headers: {
+      get: (name: string) =>
+        headers[name.toLowerCase()] ?? headers[name] ?? null,
+    },
+    json: () => Promise.resolve(body),
+  } as unknown as Response;
+}
+
 function brokenJsonResponse(status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
@@ -1381,6 +1398,116 @@ describe('v3 upload', () => {
     expect(db.configure().uploadEndpoint).toBe(
       'https://files.example.com/store',
     );
+  });
+});
+
+
+describe('v3 request ids', () => {
+  let db: Db;
+  let fetchMock: FetchMock;
+
+  beforeEach(async () => {
+    db = await freshDb();
+    fetchMock = spyFetch();
+    db.configure({ endpoint: '/adapter/json_adapter.php' });
+  });
+
+  it('sends a caller requestId as X-Request-Id and exposes the echoed id on the result rows', async () => {
+    const result = db.query('getUser', { id: 7 }, { requestId: 'client-req-1' });
+    await tick();
+    expect(headersOf(fetchMock.calls[0].options)['X-Request-Id']).toBe(
+      'client-req-1',
+    );
+    fetchMock.responses[0].resolve(
+      headerResponse({ data: [{ id: 7 }] }, { 'x-request-id': 'srv-req-1' }),
+    );
+    const rows = (await result) as unknown as {
+      requestId?: string;
+      [index: number]: unknown;
+    };
+    expect(rows[0]).toEqual({ id: 7 });
+    expect(rows.requestId).toBe('srv-req-1');
+  });
+
+  it('exposes requestId on paged results, mutate, batch and queryAll', async () => {
+    const paged = db.query('listUsers', {}, { page: 1, requestId: 'r-1' });
+    await tick();
+    fetchMock.responses[0].resolve(
+      headerResponse(
+        { data: [], page: { page: 1, size: 2, total: 0 } },
+        { 'x-request-id': 'r-1' },
+      ),
+    );
+    await expect(paged).resolves.toMatchObject({ requestId: 'r-1' });
+
+    const mutated = db.mutate('insertUser', { name: 'eve' }, { requestId: 'r-2' });
+    await tick();
+    expect(headersOf(fetchMock.calls[1].options)['X-Request-Id']).toBe('r-2');
+    fetchMock.responses[1].resolve(
+      headerResponse({ affected: 1 }, { 'x-request-id': 'r-2' }),
+    );
+    await expect(mutated).resolves.toEqual({ affected: 1, requestId: 'r-2' });
+
+    const batched = db.batch([{ name: 'insertUser' }]);
+    await tick();
+    fetchMock.responses[2].resolve(
+      headerResponse({ results: [{ affected: 1 }] }, { 'x-request-id': 'r-3' }),
+    );
+    await expect(batched).resolves.toEqual([{ affected: 1, requestId: 'r-3' }]);
+
+    const all = db.queryAll([{ name: 'getUser' }]);
+    await tick();
+    fetchMock.responses[3].resolve(
+      headerResponse(
+        { results: [{ status: 200, body: { data: [] } }] },
+        { 'x-request-id': 'r-4' },
+      ),
+    );
+    const entries = await all;
+    expect(entries[0].requestId).toBe('r-4');
+  });
+
+  it('exposes requestId on JsonAdapterError from the response header', async () => {
+    const result = db.query('missing');
+    await tick();
+    fetchMock.responses[0].resolve(
+      headerResponse(
+        {
+          type: 'about:blank',
+          title: 'Unknown query',
+          status: 404,
+          code: 'unknown_query',
+        },
+        { 'x-request-id': 'err-req-5' },
+        404,
+      ),
+    );
+    await expect(result).rejects.toMatchObject({
+      status: 404,
+      code: 'unknown_query',
+      requestId: 'err-req-5',
+    });
+  });
+
+  it('leaves requestId undefined when the header is not readable', async () => {
+    const result = db.mutate('insertUser', { name: 'eve' });
+    await tick();
+    fetchMock.responses[0].resolve(jsonResponse({ affected: 1 }));
+    await expect(result).resolves.toEqual({ affected: 1, requestId: undefined });
+  });
+
+  it('sends requestId on uploads and exposes the echoed id', async () => {
+    const file = new File(['hi'], 'a.txt', { type: 'text/plain' });
+    const result = db.upload(file, { folder: 'doc', requestId: 'up-1' });
+    await tick();
+    expect(headersOf(fetchMock.calls[0].options)['X-Request-Id']).toBe('up-1');
+    fetchMock.responses[0].resolve(
+      headerResponse(
+        { file: 'a.txt', folder: 'doc', size: 2 },
+        { 'x-request-id': 'up-1' },
+      ),
+    );
+    await expect(result).resolves.toMatchObject({ requestId: 'up-1' });
   });
 });
 

@@ -93,4 +93,11 @@ public sealed class JsonAdapterAuthContext
 
     /// <summary>v3 only: the query name for read and write; null for uploads and v2 calls.</summary>
     public string? Name { get; init; }
+
+    /// <summary>
+    /// v3 only (contract B.8): the request id of this request — the valid
+    /// client-supplied X-Request-Id header value, or the generated one the
+    /// response carries. Null on v2 calls.
+    /// </summary>
+    public string? RequestId { get; init; }
 }

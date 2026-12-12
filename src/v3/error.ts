@@ -24,6 +24,12 @@ export class JsonAdapterError extends Error {
    * problem body's `step` field. Undefined for every other failure.
    */
   readonly step?: number;
+  /**
+   * The X-Request-Id the server answered with (contract B.8), read from the
+   * response header. Undefined when the header is not readable — a
+   * cross-origin response that does not expose it, or a transport failure.
+   */
+  readonly requestId?: string;
   /** the response for HTTP errors; undefined for transport failures */
   readonly response?: Response;
 
@@ -35,6 +41,7 @@ export class JsonAdapterError extends Error {
       title?: string;
       detail?: string;
       step?: number;
+      requestId?: string;
       response?: Response;
     },
   ) {
@@ -45,6 +52,7 @@ export class JsonAdapterError extends Error {
     this.title = init.title ?? message;
     this.detail = init.detail;
     this.step = init.step;
+    this.requestId = init.requestId;
     this.response = init.response;
   }
 }
@@ -57,6 +65,22 @@ export interface ProblemDetails {
   detail?: string;
   /** Batch failures only: the zero-based failing step index. */
   step?: number;
+}
+
+/**
+ * Reads the X-Request-Id response header when the response exposes it
+ * (contract B.8). A cross-origin response only exposes it when the site
+ * sends `Access-Control-Expose-Headers: X-Request-Id`; anything unreadable
+ * (no headers object, a throwing getter, an absent header) yields
+ * undefined, exactly like a transport failure.
+ */
+export function responseRequestId(response: Response): string | undefined {
+  try {
+    const value = response.headers?.get?.('X-Request-Id');
+    return value ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -76,6 +100,7 @@ export function problemError(
     title,
     detail: problem?.detail,
     step: problem?.step,
+    requestId: responseRequestId(response),
     response,
   });
 }

@@ -87,7 +87,54 @@ function ja_request_payload(string $method): array
 }
 
 /**
- * Every response is JSON with the contract headers.
+ * The request id of the v3 request being handled (contract B.8), or null
+ * outside one: v2 requests never set it, so v2 responses, log lines and
+ * hook contexts stay byte-for-byte as before. Set once per v3 request by
+ * ja_set_request_id(); read by the response sender, the logger and the v3
+ * auth hook context.
+ */
+function ja_current_request_id(): ?string
+{
+    $id = $GLOBALS['JA_V3_REQUEST_ID'] ?? null;
+    return is_string($id) && $id !== '' ? $id : null;
+}
+
+function ja_set_request_id(string $id): void
+{
+    $GLOBALS['JA_V3_REQUEST_ID'] = $id;
+}
+
+/** Clears the request id (a v3 request has ended); v2 handling never sets one. */
+function ja_clear_request_id(): void
+{
+    unset($GLOBALS['JA_V3_REQUEST_ID']);
+}
+
+/** True when $value is a usable client request id (contract B.8): 1 to 64 characters from A-Z a-z 0-9 . _ -. */
+function ja_request_id_valid(?string $value): bool
+{
+    return $value !== null && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $value) === 1;
+}
+
+/** A fresh random request id (contract B.8): 32 lowercase hex characters from random_bytes(). */
+function ja_generate_request_id(): string
+{
+    return bin2hex(random_bytes(16));
+}
+
+/**
+ * The request id for this request: the client-supplied X-Request-Id header
+ * verbatim when it has the valid shape, otherwise a freshly generated one.
+ * An invalid value is ignored, never a refusal.
+ */
+function ja_resolve_request_id(?string $headerValue): string
+{
+    return ja_request_id_valid($headerValue) ? $headerValue : ja_generate_request_id();
+}
+
+/**
+ * Every response is JSON with the contract headers. A v3 request id set for
+ * this request rides along as X-Request-Id; v2 responses never carry it.
  */
 function ja_send_json(int $status, array $body, string $contentType = 'application/json; charset=utf-8', array $extraHeaders = []): void
 {
@@ -95,6 +142,10 @@ function ja_send_json(int $status, array $body, string $contentType = 'applicati
     header('Content-Type: ' . $contentType);
     header('X-Content-Type-Options: nosniff');
     header('Cache-Control: no-store');
+    $requestId = ja_current_request_id();
+    if ($requestId !== null) {
+        header('X-Request-Id: ' . $requestId);
+    }
     foreach ($extraHeaders as $name => $value) {
         header($name . ': ' . $value);
     }
@@ -165,6 +216,10 @@ function ja_protocol_version(array $headers): string
 function ja_log(?array $config, string $event, string $detail = ''): void
 {
     $line = sprintf('[%s] json_adapter: %s', gmdate('c'), $event);
+    $requestId = ja_current_request_id();
+    if ($requestId !== null) {
+        $line .= sprintf(' request_id=%s', $requestId);
+    }
     if (isset($_SERVER['REMOTE_ADDR'])) {
         $line .= sprintf(' ip=%s', $_SERVER['REMOTE_ADDR']);
     }
@@ -242,6 +297,7 @@ function ja_auth_outcome(array $config, string $method, bool $isWrite, string $o
         // v3 context fields
         'operation' => $operation,
         'name' => $name,
+        'request_id' => ja_current_request_id(),
     ];
 
     try {

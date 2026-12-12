@@ -137,6 +137,14 @@ public final class V3ConfigCheck {
             }
         }
 
+        // Query time limits (contract B.3.1): the adapter-wide default and
+        // every per-query timeout must be positive integers in whole
+        // seconds when set (the 0 sentinel marks a present-but-invalid
+        // value). Unset means no limit.
+        if (config.queryTimeout != null && config.queryTimeout <= 0) {
+            problems.add("the configured default query timeout (queryTimeout) must be a positive integer in whole seconds.");
+        }
+
         // JSP pages with LIMIT/OFFSET only and has no paging dialect setting;
         // the rule is still written out for adapters that carry one (.NET
         // Paging.Dialect, Classic ASP paging.dialect) — see the other
@@ -164,6 +172,9 @@ public final class V3ConfigCheck {
         boolean write = query.isV3Write();
         if (!read && !write) {
             problems.add(name + ": kind must be read or write.");
+        }
+        if (query.timeout != null && query.timeout <= 0) {
+            problems.add(name + ": timeout must be a positive integer in whole seconds.");
         }
         String sql = query.sql == null ? "" : query.sql;
         boolean hasSql = !sql.isBlank();

@@ -25,6 +25,7 @@ public static class JaProblem
         ["idempotency_mismatch"] = "Idempotency mismatch",
         ["idempotency_in_progress"] = "Idempotency in progress",
         ["upload_unclaimed"] = "Upload not claimable",
+        ["timeout"] = "Query timeout",
         ["too_large"] = "Upload too large",
         ["unsupported_type"] = "Unsupported type",
         ["server_error"] = "Server error",
@@ -71,11 +72,15 @@ public static class JaProblem
             };
 
     /// <summary>Writes a problem response with the safety headers every v3 response carries.</summary>
-    public static async Task WriteAsync(HttpContext http, int status, Dictionary<string, object?> body, CancellationToken cancellationToken)
+    public static async Task WriteAsync(HttpContext http, int status, Dictionary<string, object?> body, CancellationToken cancellationToken, string? requestId = null)
     {
         http.Response.StatusCode = status;
         http.Response.Headers["X-Content-Type-Options"] = "nosniff";
         http.Response.Headers.CacheControl = "no-store";
+        if (!string.IsNullOrEmpty(requestId))
+        {
+            http.Response.Headers["X-Request-Id"] = requestId;
+        }
         http.Response.ContentType = ContentType;
         await http.Response.WriteAsync(JsonSerializer.Serialize(body), cancellationToken);
     }
@@ -93,12 +98,22 @@ public sealed record JaV3Response(int Status, Dictionary<string, object?> Body, 
     /// </summary>
     public bool Replayed { get; init; }
 
+    /// <summary>
+    /// The request id of this v3 request (contract B.8), answered as the
+    /// X-Request-Id response header on success, problem and replay alike.
+    /// </summary>
+    public string? RequestId { get; init; }
+
     public async Task WriteAsync(HttpContext http, CancellationToken cancellationToken)
     {
         if (IsProblem)
         {
-            await JaProblem.WriteAsync(http, Status, Body, cancellationToken);
+            await JaProblem.WriteAsync(http, Status, Body, cancellationToken, RequestId);
             return;
+        }
+        if (!string.IsNullOrEmpty(RequestId))
+        {
+            http.Response.Headers["X-Request-Id"] = RequestId;
         }
         if (Replayed)
         {

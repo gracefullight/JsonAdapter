@@ -130,9 +130,10 @@ public class JsonAdapterServlet extends HttpServlet {
     protected void service(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         if (hasUnsupportedVersion(req)) {
             String version = req.getHeader(VERSION_HEADER);
-            HttpSupport.log(config, "unsupported protocol version", String.valueOf(version));
+            String requestId = JaRequestId.resolveFor(req);
+            HttpSupport.log(config, "unsupported protocol version", String.valueOf(version), requestId);
             HttpSupport.writeProblem(resp, 400, "bad_request", "Bad request",
-                    debugDetail("unsupported " + VERSION_HEADER + " value: " + version));
+                    debugDetail("unsupported " + VERSION_HEADER + " value: " + version), null, requestId);
             return;
         }
         if (isV3(req)) {
@@ -154,27 +155,33 @@ public class JsonAdapterServlet extends HttpServlet {
     }
 
     private void serviceV3(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        String requestId = JaRequestId.resolveFor(req);
         try {
             V3Engine.Result result = v3Engine.handleResult(req);
+            String id = result.requestId() != null ? result.requestId() : requestId;
             if (result.replayed()) {
                 // Idempotency replay (contract B.2.4): the stored body is
                 // answered without running the write again.
                 resp.setHeader("Idempotency-Replayed", "true");
             }
-            HttpSupport.writeJson(resp, 200, result.body());
+            HttpSupport.writeJson(resp, 200, result.body(), id);
         } catch (JaException e) {
-            writeV3Error(req, resp, e);
+            writeV3Error(req, resp, e, requestId);
         } catch (Exception e) {
             String detail = e.getClass().getName() + ": " + e.getMessage();
-            HttpSupport.log(config, "v3 query failed", detail);
-            HttpSupport.writeProblem(resp, 500, "server_error", "Server error", debugDetail(detail));
+            HttpSupport.log(config, "v3 query failed", detail, requestId);
+            HttpSupport.writeProblem(resp, 500, "server_error", "Server error", debugDetail(detail), null, requestId);
         }
     }
 
     private void writeV3Error(HttpServletRequest req, HttpServletResponse resp, JaException e) throws IOException {
-        HttpSupport.log(config, "v3 query refused: " + e.getClientMessage(), e.getLogDetail());
+        writeV3Error(req, resp, e, JaRequestId.resolveFor(req));
+    }
+
+    private void writeV3Error(HttpServletRequest req, HttpServletResponse resp, JaException e, String requestId) throws IOException {
+        HttpSupport.log(config, "v3 query refused: " + e.getClientMessage(), e.getLogDetail(), requestId);
         if (e.isV3()) {
-            HttpSupport.writeProblem(resp, e.getStatus(), e.getProblemCode(), e.getProblemTitle(), debugDetail(e.getLogDetail()), e.getStep());
+            HttpSupport.writeProblem(resp, e.getStatus(), e.getProblemCode(), e.getProblemTitle(), debugDetail(e.getLogDetail()), e.getStep(), requestId);
             return;
         }
         // A v2-shaped refusal raised while handling a v3 request: map it onto
@@ -196,7 +203,7 @@ public class JsonAdapterServlet extends HttpServlet {
                 title = "Bad request";
             }
         }
-        HttpSupport.writeProblem(resp, status == 200 ? 400 : status, code, title, debugDetail(e.getLogDetail()));
+        HttpSupport.writeProblem(resp, status == 200 ? 400 : status, code, title, debugDetail(e.getLogDetail()), null, requestId);
     }
 
     private String debugDetail(String detail) {

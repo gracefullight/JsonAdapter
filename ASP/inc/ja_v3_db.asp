@@ -58,6 +58,66 @@ Function JaV3OpenConnection(config, queryDef)
     Set JaV3OpenConnection = conn
 End Function
 
+' A configured time limit value as a positive whole-second Long, or 0 when
+' unset/invalid (contract B.3.1). 0 means no limit; the configuration check
+' reports an invalid configured value, the request path treats it as unset.
+' Integers pass (CLng); a Double with a fractional part, a string or
+' anything else is invalid (0). Booleans never count (CDbl(True) is -1, and
+' CLng of a string reads digits the config never wrote).
+Function JaV3TimeoutValue(value)
+    Dim num
+    JaV3TimeoutValue = 0
+    If IsObject(value) Then Exit Function
+    If IsNull(value) Then Exit Function
+    If IsEmpty(value) Then Exit Function
+    If VarType(value) = vbBoolean Then Exit Function
+    On Error Resume Next
+    If VarType(value) = vbString Then
+        ' A string is never a configured limit: JaV3QueryTimeout takes the
+        ' seconds as a number, so a string here is a config mistake.
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    num = CDbl(value)
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+    If num <> CLng(num) Then Exit Function
+    If CLng(num) < 1 Then Exit Function
+    JaV3TimeoutValue = CLng(num)
+End Function
+
+' The adapter-wide default time limit (contract B.3.1): the top-level
+' config "query_timeout" entry (whole seconds), or 0 (unset) when absent
+' or invalid.
+Function JaV3DefaultTimeout(config)
+    JaV3DefaultTimeout = 0
+    If config Is Nothing Then Exit Function
+    If Not config.Exists("query_timeout") Then Exit Function
+    JaV3DefaultTimeout = JaV3TimeoutValue(config("query_timeout"))
+End Function
+
+' The effective per-statement time limit for one query (contract B.3.1):
+' the query's own "timeout" entry when it is a positive whole-second
+' value, else the adapter-wide "query_timeout" default, else 0 (no limit).
+Function JaV3QueryTimeout(config, queryDef)
+    Dim own
+    JaV3QueryTimeout = 0
+    If queryDef Is Nothing Then Exit Function
+    If queryDef.Exists("timeout") Then
+        own = JaV3TimeoutValue(queryDef("timeout"))
+        If own > 0 Then
+            JaV3QueryTimeout = own
+            Exit Function
+        End If
+    End If
+    JaV3QueryTimeout = JaV3DefaultTimeout(config)
+End Function
+
 ' Runs a v3 read (B.2.1) over GET. Returns the success body Dictionary, or a
 ' problem Dictionary (it carries a "status" key).
 Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText, totalText, hasAfter, afterText)
@@ -253,12 +313,16 @@ Function JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText,
             End If
             Set cursorDict = cursorRes("values")
         End If
-        Set execRes = JaV3ExecuteKeyset(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), keysetColumns, cursorDict, sizeForKeyset, config)
+        Set execRes = JaV3ExecuteKeyset(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), keysetColumns, cursorDict, sizeForKeyset, config, JaV3QueryTimeout(config, queryDef))
         conn.Close
         Set conn = Nothing
         If execRes("error") <> "" Then
             JaLog config, "v3 keyset read failed", execRes("error")
-            Set JaV3RunReadCore = JaProblemBody(config, CInt(execRes("status")), "server_error", "Server error", execRes("error"))
+            If CInt(execRes("status")) = 504 Then
+                Set JaV3RunReadCore = JaProblemBody(config, 504, "timeout", "Query timeout", execRes("error"))
+            Else
+                Set JaV3RunReadCore = JaProblemBody(config, CInt(execRes("status")), "server_error", "Server error", execRes("error"))
+            End If
             Exit Function
         End If
         Set JaV3RunReadCore = execRes("body")
@@ -266,15 +330,21 @@ Function JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText,
     End If
 
     If wantsPaging Then
-        Set execRes = JaV3ExecutePaged(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), pageApplied, sizeApplied, wantTotal, config)
+        Set execRes = JaV3ExecutePaged(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), pageApplied, sizeApplied, wantTotal, config, JaV3QueryTimeout(config, queryDef))
     Else
-        Set execRes = JaV3ExecuteRead(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"))
+        Set execRes = JaV3ExecuteRead(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), JaV3QueryTimeout(config, queryDef))
     End If
     conn.Close
     Set conn = Nothing
 
     If execRes("error") <> "" Then
         JaLog config, "v3 read failed", execRes("error")
+        If execRes.Exists("status") Then
+            If CInt(execRes("status")) = 504 Then
+                Set JaV3RunReadCore = JaProblemBody(config, 504, "timeout", "Query timeout", execRes("error"))
+                Exit Function
+            End If
+        End If
         Set JaV3RunReadCore = JaProblemBody(config, 500, "server_error", "Server error", execRes("error"))
         Exit Function
     End If
@@ -1233,12 +1303,18 @@ Function JaV3RunWrite(config, name, paramsObj, uploadsPresent, uploadsPaths, upl
 
     If Not idemPresent Then
         If Not uploadsPresent Then
-            Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config)
+            Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config, JaV3QueryTimeout(config, queryDef))
             conn.Close
             Set conn = Nothing
 
             If execRes("error") <> "" Then
                 JaLog config, "v3 write failed", execRes("error")
+                If execRes.Exists("status") Then
+                    If CInt(execRes("status")) = 504 Then
+                        Set JaV3RunWrite = JaProblemBody(config, 504, "timeout", "Query timeout", execRes("error"))
+                        Exit Function
+                    End If
+                End If
                 Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", execRes("error"))
                 Exit Function
             End If
@@ -1263,7 +1339,7 @@ Function JaV3RunWrite(config, name, paramsObj, uploadsPresent, uploadsPaths, upl
         End If
         On Error GoTo 0
 
-        Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config)
+        Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config, JaV3QueryTimeout(config, queryDef))
         Dim claimWriteBody, claimRes
         If execRes("error") <> "" Then
             On Error Resume Next
@@ -1273,6 +1349,12 @@ Function JaV3RunWrite(config, name, paramsObj, uploadsPresent, uploadsPaths, upl
             conn.Close
             Set conn = Nothing
             JaLog config, "v3 claiming write failed", CStr(execRes("error"))
+            If execRes.Exists("status") Then
+                If CInt(execRes("status")) = 504 Then
+                    Set JaV3RunWrite = JaProblemBody(config, 504, "timeout", "Query timeout", CStr(execRes("error")))
+                    Exit Function
+                End If
+            End If
             Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", CStr(execRes("error")))
             Exit Function
         End If
@@ -1360,7 +1442,7 @@ Function JaV3RunWrite(config, name, paramsObj, uploadsPresent, uploadsPaths, upl
         Exit Function
     End If
 
-    Set writeRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config)
+    Set writeRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config, JaV3QueryTimeout(config, queryDef))
     If CStr(writeRes("error")) <> "" Then
         On Error Resume Next
         conn.RollbackTrans
@@ -1370,6 +1452,12 @@ Function JaV3RunWrite(config, name, paramsObj, uploadsPresent, uploadsPaths, upl
         conn.Close
         Set conn = Nothing
         JaLog config, "v3 write failed", CStr(writeRes("error"))
+        If writeRes.Exists("status") Then
+            If CInt(writeRes("status")) = 504 Then
+                Set JaV3RunWrite = JaProblemBody(config, 504, "timeout", "Query timeout", CStr(writeRes("error")))
+                Exit Function
+            End If
+        End If
         Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", CStr(writeRes("error")))
         Exit Function
     End If
@@ -1617,6 +1705,7 @@ Function JaV3RunBatch(config, batchValue, uploadsPresent, uploadsPaths, uploadsC
         prepared.Add "sql_" & CStr(i), sqlText
         prepared.Add "bindings_" & CStr(i), bindRes("bindings")
         prepared.Add "expect_" & CStr(i), expectAffected
+        prepared.Add "timeout_" & CStr(i), CLng(JaV3QueryTimeout(config, queryDef))
         prepared.Add "name_" & CStr(i), nameValue
         ' Fingerprint step (contract B.2.4): the client's own step shape,
         ' with $insertId references and expect as sent.
@@ -1737,7 +1826,7 @@ Function JaV3RunBatch(config, batchValue, uploadsPresent, uploadsPaths, uploadsC
             End If
         End If
         For i = 0 To stepCount - 1
-            Set res = JaV3ExecuteBatchStep(conn, CStr(prepared("sql_" & CStr(i))), prepared("bindings_" & CStr(i)), results, i, config, CLng(prepared("expect_" & CStr(i))))
+            Set res = JaV3ExecuteBatchStep(conn, CStr(prepared("sql_" & CStr(i))), prepared("bindings_" & CStr(i)), results, i, config, CLng(prepared("expect_" & CStr(i))), CLng(prepared("timeout_" & CStr(i))))
             If res("error") <> "" Then
                 JaLog config, "v3 batch step failed", "step " & CStr(i) & ": " & CStr(res("error"))
                 failStatus = CInt(res("status"))
@@ -1900,7 +1989,7 @@ End Function
 ' and a mismatched expect.affected is 409 batch_failed. Returns
 ' { error, status, code, title, body } where body is the step result
 ' { affected [, insertId] }.
-Function JaV3ExecuteBatchStep(conn, sql, bindings, results, stepIndex, config, expectAffected)
+Function JaV3ExecuteBatchStep(conn, sql, bindings, results, stepIndex, config, expectAffected, timeoutSeconds)
     Dim res, execBindings, refName, refIndex, resultBody, execRes
     Set res = Server.CreateObject("Scripting.Dictionary")
     res.Add "error", ""
@@ -1953,9 +2042,12 @@ Function JaV3ExecuteBatchStep(conn, sql, bindings, results, stepIndex, config, e
         End If
     Next
 
-    Set execRes = JaV3ExecuteWrite(conn, sql, execBindings, config)
+    Set execRes = JaV3ExecuteWrite(conn, sql, execBindings, config, timeoutSeconds)
     If execRes("error") <> "" Then
         res("error") = execRes("error")
+        If execRes.Exists("status") Then res("status") = execRes("status")
+        If execRes.Exists("code") Then res("code") = execRes("code")
+        If execRes.Exists("title") Then res("title") = execRes("title")
         Set JaV3ExecuteBatchStep = res
         Exit Function
     End If
@@ -2544,11 +2636,20 @@ End Function
 ' {filters} marker becomes the filter fragment with its values appended in
 ' order. extraValues (if any) are appended last. This keeps ADO parameter order
 ' identical to the placeholder order in the final statement.
-Function JaV3BuildCommand(conn, sql, paramBindings, filterValues, extraValues, ByRef res)
+Function JaV3BuildCommand(conn, sql, paramBindings, filterValues, extraValues, ByRef res, timeoutSeconds)
     Dim cmd, finalSql, i, ch, nameBuf, inName, s, count, prevCh
     Set cmd = Server.CreateObject("ADODB.Command")
     Set cmd.ActiveConnection = conn
     cmd.CommandType = 1 ' adCmdText
+    ' The per-statement time limit (contract B.3.1): CommandTimeout is in
+    ' whole seconds, exactly the configured shape. 0 leaves the ADO
+    ' default (30) untouched, which is exactly today's behaviour.
+    If CLng(timeoutSeconds) > 0 Then
+        On Error Resume Next
+        cmd.CommandTimeout = CLng(timeoutSeconds)
+        If Err.Number <> 0 Then Err.Clear
+        On Error GoTo 0
+    End If
 
     s = CStr(sql)
     finalSql = ""
@@ -3068,18 +3169,57 @@ Function JaV3KeysetColumnsOrError(queryDef)
     Next
     res.Add "columns", declared
     Set JaV3KeysetColumnsOrError = res
+' True when an ADO execution failure reports a command stopped by its
+' CommandTimeout (contract B.3.1) — where the provider can tell it apart:
+' SQL Server error -2 (timeout expired) / 105, the OLE DB timeout HRESULT
+' &H80004005 is deliberately NOT matched (every failure carries it), and
+' the provider-neutral "execution timeout" wording. Anything else keeps
+' the generic 500. timeoutSeconds is the statement's configured limit;
+' 0 (unset) never matches, so an unlimited statement can never become a
+' false 504.
+Function JaV3IsTimeoutError(conn, errNumber, errDescription, timeoutSeconds)
+    Dim descLow
+    JaV3IsTimeoutError = False
+    If CLng(timeoutSeconds) <= 0 Then Exit Function
+    If CLng(errNumber) = -2 Then
+        JaV3IsTimeoutError = True
+        Exit Function
+    End If
+    ' SQL Server surfaces the expired-timeout error -2 as the native error
+    ' 105 on the connection's Errors collection.
+    On Error Resume Next
+    Dim nativeNum
+    nativeNum = CLng(conn.Errors(0).NativeError)
+    If Err.Number <> 0 Then Err.Clear
+    On Error GoTo 0
+    If nativeNum = 105 Then
+        JaV3IsTimeoutError = True
+        Exit Function
+    End If
+    descLow = LCase(CStr(errDescription))
+    If InStr(descLow, "timeout expired") > 0 Then
+        JaV3IsTimeoutError = True
+        Exit Function
+    End If
+    If InStr(descLow, "execution timeout") > 0 Then
+        JaV3IsTimeoutError = True
+        Exit Function
+    End If
 End Function
 
 ' Executes a plain v3 read: { "data": rows }.
-Function JaV3ExecuteRead(conn, sql, fragment, paramBindings, filterValues)
+Function JaV3ExecuteRead(conn, sql, fragment, paramBindings, filterValues, timeoutSeconds)
     Dim res, cmd, rs, rows, body, fv, extra
     Set res = Server.CreateObject("Scripting.Dictionary")
     res.Add "error", ""
+    res.Add "status", 500
+    res.Add "code", "server_error"
+    res.Add "title", "Server error"
 
     Set fv = JaV3FilterValues(fragment, filterValues)
     Set extra = Server.CreateObject("Scripting.Dictionary")
     extra.Add "__count", 0
-    Set cmd = JaV3BuildCommand(conn, sql, paramBindings, fv, extra, res)
+    Set cmd = JaV3BuildCommand(conn, sql, paramBindings, fv, extra, res, timeoutSeconds)
     If res("error") <> "" Then
         Set JaV3ExecuteRead = res
         Exit Function
@@ -3087,9 +3227,18 @@ Function JaV3ExecuteRead(conn, sql, fragment, paramBindings, filterValues)
 
     On Error Resume Next
     Set rs = cmd.Execute
-    If Err.Number <> 0 Then
-        res("error") = "execute failed: " & Err.Description
+    Dim execErrNum, execErrDesc
+    execErrNum = Err.Number
+    execErrDesc = Err.Description
+    If execErrNum <> 0 Then
         Err.Clear
+        res("error") = "execute failed: " & execErrDesc
+        If JaV3IsTimeoutError(conn, execErrNum, execErrDesc, CLng(timeoutSeconds)) Then
+            res("status") = 504
+            res("code") = "timeout"
+            res("title") = "Query timeout"
+            res("error") = res("error") & " (query timeout after " & CStr(CLng(timeoutSeconds)) & "s)"
+        End If
         Set cmd = Nothing
         On Error GoTo 0
         Set JaV3ExecuteRead = res
@@ -3117,7 +3266,7 @@ End Function
 ' grows with depth. Returns { error, body } or { error, status, ... }:
 ' a malformed cursor is the caller's 400 (status 400 here), a missing/NULL
 ' keyset column in a row is this function's 500 (status 500 here).
-Function JaV3ExecuteKeyset(conn, sql, fragment, paramBindings, filterValues, columns, cursorValues, pageSize, config)
+Function JaV3ExecuteKeyset(conn, sql, fragment, paramBindings, filterValues, columns, cursorValues, pageSize, config, timeoutSeconds)
     Dim res, dialect, cmdPage, rsPage, rows, rowCount, hasMore, nextCursor, cursorError
     Dim fv, extra, pageSql, condition, orderBy, i, j, entry, columnName, orderName
     Dim term, cmp, cursorDict
@@ -3188,7 +3337,7 @@ Function JaV3ExecuteKeyset(conn, sql, fragment, paramBindings, filterValues, col
     extra.Add CStr(limitIndex), CLng(pageSize) + 1
     extra("__count") = limitIndex + 1
 
-    Set cmdPage = JaV3BuildCommand(conn, pageSql, paramBindings, fv, extra, res)
+    Set cmdPage = JaV3BuildCommand(conn, pageSql, paramBindings, fv, extra, res, timeoutSeconds)
     If res("error") <> "" Then
         res("status") = 500
         Set JaV3ExecuteKeyset = res
@@ -3197,10 +3346,17 @@ Function JaV3ExecuteKeyset(conn, sql, fragment, paramBindings, filterValues, col
 
     On Error Resume Next
     Set rsPage = cmdPage.Execute
-    If Err.Number <> 0 Then
-        res("error") = "keyset query failed: " & Err.Description
-        res("status") = 500
+    Dim keysetErrNum, keysetErrDesc
+    keysetErrNum = Err.Number
+    keysetErrDesc = Err.Description
+    If keysetErrNum <> 0 Then
         Err.Clear
+        res("error") = "keyset query failed: " & keysetErrDesc
+        res("status") = 500
+        If JaV3IsTimeoutError(conn, keysetErrNum, keysetErrDesc, CLng(timeoutSeconds)) Then
+            res("status") = 504
+            res("error") = res("error") & " (query timeout after " & CStr(CLng(timeoutSeconds)) & "s)"
+        End If
         Set cmdPage = Nothing
         On Error GoTo 0
         Set JaV3ExecuteKeyset = res
@@ -3538,6 +3694,17 @@ Function JaV3CheckConfig(config)
         On Error GoTo 0
     End If
 
+    ' Query time limits (contract B.3.1): the adapter-wide default
+    ' (query_timeout) and every per-query "timeout" must be positive
+    ' integers in whole seconds when set. JaV3TimeoutValue is the single
+    ' reading: 0 means unset OR invalid, so validity is tested against
+    ' presence -- a present entry whose value reads 0 is invalid.
+    If config.Exists("query_timeout") Then
+        If JaV3TimeoutValue(config("query_timeout")) = 0 Then
+            JaV3AddProblem problems, "the configured default query timeout (query_timeout) must be a positive integer in whole seconds."
+        End If
+    End If
+
     ' The paging dialect (paging.dialect here and in .NET; the other
     ' adapters page with LIMIT/OFFSET only) must name a known dialect. An
     ' unknown value falls back to LIMIT at request time in .NET, so this
@@ -3566,6 +3733,11 @@ Function JaV3CheckConfig(config)
             If Not JaIsDict(queryDef) Then
                 JaV3AddProblem problems, CStr(qname) & ": the query definition is not an object."
             Else
+                If queryDef.Exists("timeout") Then
+                    If JaV3TimeoutValue(queryDef("timeout")) = 0 Then
+                        JaV3AddProblem problems, CStr(qname) & ": timeout must be a positive integer in whole seconds."
+                    End If
+                End If
                 kind = CStr(JaDictGet(queryDef, "kind", ""))
                 If kind <> "read" Then
                     If kind <> "write" Then
@@ -3799,13 +3971,16 @@ Const JA_ADACT_REPEATABLE_READ = 65536
 ' back on every path. With total=false: no COUNT runs, size + 1 rows are
 ' fetched, at most size returned, and the envelope is
 ' { page, size, hasMore } with no total field.
-Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, pageNum, pageSize, wantTotal, config)
+Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, pageNum, pageSize, wantTotal, config, timeoutSeconds)
     Dim res, countSql, cmdCount, rsCount, total, dialect
     Dim cmdPage, rsPage, rows, body, pageObj, offset, fv, extra, pagingExtra, pageSql
     Dim inTrans, transErr, hasMore, fetchSize, rowCount, beginErr
 
     Set res = Server.CreateObject("Scripting.Dictionary")
     res.Add "error", ""
+    res.Add "status", 500
+    res.Add "code", "server_error"
+    res.Add "title", "Server error"
     Set fv = JaV3FilterValues(fragment, filterValues)
 
     dialect = "limit"
@@ -3855,7 +4030,7 @@ Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, page
         Set extra = Server.CreateObject("Scripting.Dictionary")
         extra.Add "__count", 0
         ' The fragment marker inside the count template is replaced by the walk.
-        Set cmdCount = JaV3BuildCommand(conn, countSql, paramBindings, fv, extra, res)
+        Set cmdCount = JaV3BuildCommand(conn, countSql, paramBindings, fv, extra, res, timeoutSeconds)
         If res("error") <> "" Then
             If inTrans Then
                 On Error Resume Next
@@ -3869,8 +4044,17 @@ Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, page
 
         On Error Resume Next
         Set rsCount = cmdCount.Execute
-        If Err.Number <> 0 Then
-            res("error") = "count failed: " & Err.Description
+        Dim countErrNum, countErrDesc
+        countErrNum = Err.Number
+        countErrDesc = Err.Description
+        If countErrNum <> 0 Then
+            res("error") = "count failed: " & countErrDesc
+            If JaV3IsTimeoutError(conn, countErrNum, countErrDesc, CLng(timeoutSeconds)) Then
+                res("status") = 504
+                res("code") = "timeout"
+                res("title") = "Query timeout"
+                res("error") = res("error") & " (query timeout after " & CStr(CLng(timeoutSeconds)) & "s)"
+            End If
             Err.Clear
             Set cmdCount = Nothing
             If inTrans Then
@@ -3904,7 +4088,7 @@ Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, page
     End If
     pagingExtra.Add "__count", 2
 
-    Set cmdPage = JaV3BuildCommand(conn, pageSql, paramBindings, fv, pagingExtra, res)
+    Set cmdPage = JaV3BuildCommand(conn, pageSql, paramBindings, fv, pagingExtra, res, timeoutSeconds)
     If res("error") <> "" Then
         If inTrans Then
             On Error Resume Next
@@ -3919,8 +4103,17 @@ Function JaV3ExecutePaged(conn, sql, fragment, paramBindings, filterValues, page
 
     On Error Resume Next
     Set rsPage = cmdPage.Execute
-    If Err.Number <> 0 Then
-        res("error") = "page query failed: " & Err.Description
+    Dim pageErrNum, pageErrDesc
+    pageErrNum = Err.Number
+    pageErrDesc = Err.Description
+    If pageErrNum <> 0 Then
+        res("error") = "page query failed: " & pageErrDesc
+        If JaV3IsTimeoutError(conn, pageErrNum, pageErrDesc, CLng(timeoutSeconds)) Then
+            res("status") = 504
+            res("code") = "timeout"
+            res("title") = "Query timeout"
+            res("error") = res("error") & " (query timeout after " & CStr(CLng(timeoutSeconds)) & "s)"
+        End If
         Err.Clear
         Set cmdPage = Nothing
         If inTrans Then
@@ -3991,10 +4184,13 @@ End Function
 
 ' Executes a v3 write: { "affected": n } (+ "insertId" only for an
 ' INSERT/REPLACE whose id the database reported, contract B.2.2/B.2.3).
-Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
+Function JaV3ExecuteWrite(conn, sql, paramBindings, config, timeoutSeconds)
     Dim res, cmd, affected, body, idVal, fv, extra, isSqlServer, rsWrite, finalSql, firstKeyword, isInsert
     Set res = Server.CreateObject("Scripting.Dictionary")
     res.Add "error", ""
+    res.Add "status", 500
+    res.Add "code", "server_error"
+    res.Add "title", "Server error"
 
     Set fv = Server.CreateObject("Scripting.Dictionary")
     fv.Add "__fragment", ""
@@ -4021,7 +4217,7 @@ Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
         ' trigger's insert into another table.
         finalSql = finalSql & "; SELECT SCOPE_IDENTITY() AS insert_id"
     End If
-    Set cmd = JaV3BuildCommand(conn, finalSql, paramBindings, fv, extra, res)
+    Set cmd = JaV3BuildCommand(conn, finalSql, paramBindings, fv, extra, res, timeoutSeconds)
     If res("error") <> "" Then
         Set JaV3ExecuteWrite = res
         Exit Function
@@ -4033,8 +4229,17 @@ Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
     Else
         cmd.Execute affected
     End If
-    If Err.Number <> 0 Then
-        res("error") = "execute failed: " & Err.Description
+    Dim writeErrNum, writeErrDesc
+    writeErrNum = Err.Number
+    writeErrDesc = Err.Description
+    If writeErrNum <> 0 Then
+        res("error") = "execute failed: " & writeErrDesc
+        If JaV3IsTimeoutError(conn, writeErrNum, writeErrDesc, CLng(timeoutSeconds)) Then
+            res("status") = 504
+            res("code") = "timeout"
+            res("title") = "Query timeout"
+            res("error") = res("error") & " (query timeout after " & CStr(CLng(timeoutSeconds)) & "s)"
+        End If
         Err.Clear
         Set cmd = Nothing
         On Error GoTo 0

@@ -183,6 +183,35 @@ function ja_v3_check_config(array $config): array
         }
     }
 
+    // Query time limits (contract B.3.1): the adapter-wide default and every
+    // per-query `timeout` must be positive integers in whole seconds when
+    // set. PHP enforces a limit only on pgsql, mysql (SELECTs) and sqlsrv;
+    // on sqlite and every other driver the check says the limit is NOT
+    // enforced, so a site never believes a limit holds where it does not.
+    $defaultTimeout = $config['v3']['query_timeout'] ?? null;
+    if ($defaultTimeout !== null && ja_v3_timeout_value($defaultTimeout) === null) {
+        $problems[] = 'the configured default query timeout (v3.query_timeout) must be a positive integer in whole seconds.';
+    }
+    $defaultTimeoutSeconds = ja_v3_timeout_value($defaultTimeout);
+    foreach ($queries as $name => $queryDef) {
+        if (!is_array($queryDef)) {
+            continue;
+        }
+        $effective = ja_v3_timeout_value($queryDef['timeout'] ?? null) ?? $defaultTimeoutSeconds;
+        $timeout = $queryDef['timeout'] ?? null;
+        if ($timeout !== null && ja_v3_timeout_value($timeout) === null) {
+            $problems[] = (string) $name . ': timeout must be a positive integer in whole seconds.';
+        }
+        if ($effective !== null) {
+            $connection = $queryDef['connection'] ?? null;
+            $dsn = is_string($connection) && is_array($hosts[$connection] ?? null) ? ($hosts[$connection]['dsn'] ?? '') : '';
+            $driver = is_string($dsn) && str_contains($dsn, ':') ? strtolower(trim(explode(':', $dsn, 2)[0])) : '';
+            if ($driver !== '' && !ja_v3_timeout_supported_driver($driver)) {
+                $problems[] = (string) $name . ": timeout is not enforced on the $driver PDO driver (only pgsql, mysql SELECTs and sqlsrv enforce a limit).";
+            }
+        }
+    }
+
     // The paging dialect (an adapter that has one: .NET Paging.Dialect,
     // Classic ASP paging.dialect) must name a known dialect; PHP pages with
     // LIMIT/OFFSET only, so a `dialect` key here is not read. The check is

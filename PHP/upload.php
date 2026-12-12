@@ -20,7 +20,7 @@ ja_run_endpoint(static function (array $config): array {
         if ($method !== 'POST') {
             throw new JaV3Problem('Wrong method', 405, 'wrong_method', "upload.php got $method");
         }
-        return ja_handle_upload_v3($config, $_FILES, $_POST, true, ja_request_header_value(ja_request_headers(), 'Idempotency-Key'));
+        return ja_handle_upload_v3($config, $_FILES, $_POST, true, ja_request_header_value(ja_request_headers(), 'Idempotency-Key'), ja_request_header_value(ja_request_headers(), 'X-Request-Id'));
     }
     if ($method !== 'POST') {
         throw new JaError('method not allowed', "upload.php got $method", 405);

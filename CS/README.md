@@ -214,6 +214,22 @@ The v3 wire format is specified in
   Reads ignore the header; uploads carrying it are `400 bad_request`.
   Cross-origin, allow the header in `Access-Control-Allow-Headers`
   wherever `X-JA-Version` is allowed. See contract B.2.4.
+- Query time limits (contract B.3.1): a query may declare `Timeout` (whole
+  seconds) and `V3.QueryTimeout` sets one default for all v3 queries; a
+  query's own value wins and unset means no limit. The limit is applied per
+  statement as `DbCommand.CommandTimeout` (a paged read's COUNT and page
+  query each get it; bookkeeping statements never carry it). A statement the
+  driver reports as stopped answers `504 timeout` (title `Query timeout`;
+  a batch timeout rolls back and carries `step`, a batch-read timeout fails
+  only that entry); where no timeout can be told apart it stays `500`. The
+  configuration check requires positive integers.
+- Every v3 response carries `X-Request-Id` (contract B.8): a request header
+  of 1 to 64 characters from `A-Z a-z 0-9 . _ -` is echoed, anything else
+  generates a random id. The same id appears in every log line and in the
+  auth hook context (`RequestId`); bodies gain no field and v2 is untouched.
+  Cross-origin, expose it through `Access-Control-Expose-Headers:
+  X-Request-Id` and allow the request header through
+  `Access-Control-Allow-Headers`.
 - Upload tracking (contract B.9) is opt-in: set `Uploads.Tracking`
   (`Connection`, `Table`, optional `TtlHours`) — the site creates the table
   (path primary key, `claimed` as an integer 0/1 flag, created-at; see

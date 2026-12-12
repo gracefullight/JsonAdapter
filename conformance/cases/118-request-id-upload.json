@@ -1,0 +1,45 @@
+{
+  "name": "118-request-id-upload",
+  "description": "A v3 upload response carries X-Request-Id echoing a valid client id (contract B.8).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": {
+      "X-Request-Id": "conf-upload-118"
+    },
+    "upload": {
+      "fields": {
+        "folder": "images",
+        "type": "image"
+      },
+      "file": {
+        "name": "cat.png",
+        "content_type": "image/png",
+        "bytes_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+      }
+    }
+  },
+  "expect": {
+    "status": 201,
+    "headers": {
+      "x-request-id": "conf-upload-118"
+    },
+    "body": {
+      "file": {
+        "$matcher": "generatedFileName",
+        "extension": "png"
+      },
+      "folder": "images",
+      "size": 67,
+      "url": {
+        "$matcher": "generatedUrl",
+        "prefix": "/storage/images/"
+      },
+      "path": {
+        "$matcher": "generatedUploadPath",
+        "folder": "images",
+        "extension": "png"
+      }
+    }
+  }
+}

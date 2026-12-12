@@ -46,6 +46,7 @@ If Not versionProblem Is Nothing Then
 End If
 
 If JaIsV3Request() Then
+    JaResolveRequestId cfg
     On Error Resume Next
     Set result = JaHandleUploadV3(cfg)
     If Err.Number <> 0 Then

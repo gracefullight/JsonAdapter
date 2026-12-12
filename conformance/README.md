@@ -74,6 +74,19 @@ Two families remain in use, only where a value is genuinely volatile:
 
 The runners still understand one more matcher, which no case uses any more:
 
+- `{"$matcher":"requestId"}` — used only for the `x-request-id` response
+  header expectation (contract B.8): the actual value must be present and
+  match `^[A-Za-z0-9._-]{1,64}$`. A generated id is random, so its exact
+  value is never compared; a valid client-supplied id is compared exactly
+  like any other header. The HTTP runner and all three in-process harnesses
+  understand it. Cases 115–121 cover the header on a read, a write, a
+  problem, an upload and a replay, a valid id echoed, an invalid one
+  replaced, and the generated shape. No conformance case exercises a time
+  limit (B.3.1): a real limit needs a slow statement, so each adapter pins
+  its timeout path in its own tests (PHP driver-error classification, .NET
+  provider-exception classification, JSP JDBC `setQueryTimeout` on H2) and
+  the fixture's `timeout: 30` entries on `getUser`/`insertUser` only prove
+  a configured limit leaves fast queries unchanged.
 - `{"$matcher":"problem","status":415,"code":"unsupported_type","title":{...}}`
   — a problem body checked field by field: `type` is `about:blank`, the
   status and code match, the title matches (itself possibly an `anyOf`), and

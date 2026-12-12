@@ -92,6 +92,9 @@ public sealed class V3ConfigCheckTests
     [InlineData("keysetBadColumn", "listUsers: a keyset column is not a valid identifier.")]
     [InlineData("keysetRepeated", "listUsers: keyset column age is repeated.")]
     [InlineData("keysetBadOrder", "listUsers: keyset column age must declare order asc or desc.")]
+    [InlineData("timeoutZero", "getUser: timeout must be a positive integer in whole seconds.")]
+    [InlineData("timeoutNegative", "getUser: timeout must be a positive integer in whole seconds.")]
+    [InlineData("defaultTimeout", "the configured default query timeout (V3.QueryTimeout) must be a positive integer in whole seconds.")]
     public void OneProblemPerRule(string rule, string expected)
     {
         var problems = Problems(options =>

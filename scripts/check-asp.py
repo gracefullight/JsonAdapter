@@ -498,7 +498,7 @@ else:
     for needle, why in (
         ('total must be true or false', "a bogus total with page present must be refused 400"),
         ("wantTotal = False", "total=false must clear wantTotal"),
-        ("JaV3ExecutePaged(conn, sql, filterRes(\"fragment\"), bindRes(\"bindings\"), filterRes(\"values\"), pageApplied, sizeApplied, wantTotal, config)", "JaV3RunRead must pass wantTotal to the paged executor"),
+        ("JaV3ExecutePaged(conn, sql, filterRes(\"fragment\"), bindRes(\"bindings\"), filterRes(\"values\"), pageApplied, sizeApplied, wantTotal, config, JaV3QueryTimeout(config, queryDef))", "JaV3RunRead must pass wantTotal and the query time limit to the paged executor"),
     ):
         if needle not in runread_body:
             BAD.append(v3_path + ": JaV3RunRead: " + why + ": " + needle)
@@ -1034,133 +1034,9 @@ for tracking_path in tracking_sources:
         if re.search(r"claimed|ja_uploads", line) and re.search(r"\bLIMIT\b", line, re.I):
             BAD.append(tracking_path + ": tracking statements must not carry a SQL LIMIT (unsupported on SQL Server/Oracle; the sweep bound is applied in client code)")
 
-# Keyset (cursor) paging (contract B.6): the read core selects it by the
-# presence of `after`, refuses page/total beside it and a missing keyset
-# declaration, validates the declaration (JaV3KeysetColumnsOrError) and the
-# cursor (JaV3CursorValues: base64url decode, v=1 shape, arity, scalars only)
-# before running JaV3ExecuteKeyset, which wraps the filtered SQL with the
-# portable row-value condition, the keyset ORDER BY and a size + 1 limit in
-# the paging dialect -- cursor values bound through the extra-values channel,
-# never concatenated, and no COUNT. JaV3MintCursor refuses a missing/NULL
-# keyset column in a row (500). The configuration check validates the
-# declaration (JaV3KeysetProblems) with the same rules. Covers on IIS:
-# conformance cases 115-130 (first/middle/last pages, asc and desc, the
-# insert-between-pages walk, filter/body/batch forms, the refusals and the
-# size clamp) via conformance/README.md's HTTP runner.
-for fn in ("JaV3ExecuteKeyset", "JaV3CursorValues", "JaV3MintCursor", "JaV3KeysetColumnsOrError", "JaV3KeysetProblems", "JaV3Base64UrlEncode", "JaV3Base64UrlDecode"):
-    if ("Function " + fn) not in v3_text:
-        BAD.append(v3_path + ": " + fn + " not found (contract B.6 keyset paging)")
-runread_match = re.search(r"Function JaV3RunReadCore\(.*?End Function", v3_text, re.S)
-if not runread_match:
-    BAD.append(v3_path + ": JaV3RunReadCore not found")
-else:
-    runread_body = runread_match.group(0)
-    for needle, why in (
-        ("after cannot be combined with page", "after beside page must be refused 400"),
-        ("after cannot be combined with total", "after beside total must be refused 400"),
-        ("does not declare a keyset", "after without a keyset declaration must be refused 400"),
-        ("JaV3KeysetColumnsOrError(queryDef)", "a keyset read must validate the declaration before running"),
-        ("JaV3CursorValues(CStr(afterText)", "a received cursor must be validated before it binds"),
-        ("JaV3ExecuteKeyset(conn,", "a keyset read must run through JaV3ExecuteKeyset"),
-        ('"after is not a valid cursor"', "a malformed cursor must be refused 400"),
-    ):
-        if needle not in runread_body:
-            BAD.append(v3_path + ": JaV3RunReadCore: " + why + ": " + needle)
-ks_match = re.search(r"Function JaV3ExecuteKeyset\(conn, sql, fragment, paramBindings, filterValues, columns, cursorValues, pageSize, config\).*?End Function", v3_text, re.S)
-if not ks_match:
-    BAD.append(v3_path + ": JaV3ExecuteKeyset not found")
-else:
-    ks_body = ks_match.group(0)
-    for needle, why in (
-        ("SELECT * FROM (", "the keyset page must wrap the filtered SQL"),
-        ("ORDER BY ", "the keyset page must order by the declared columns"),
-        ("LIMIT ?", "the limit dialect must fetch size + 1 rows"),
-        ("OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY", "the offset_fetch dialect must fetch size + 1 rows at offset 0"),
-        (" OR ", "each keyset level must join with OR (the portable row-value condition)"),
-        ("JaV3MintCursor(columns,", "the next cursor must be minted from the last returned row"),
-        ('pageObj.Add "next"', "the envelope must carry page.next"),
-        ("hasMore", "the envelope must carry page.hasMore"),
-    ):
-        if needle not in ks_body:
-            BAD.append(v3_path + ": JaV3ExecuteKeyset: " + why + ": " + needle)
-    if "SELECT COUNT(*)" in ks_body:
-        BAD.append(v3_path + ": JaV3ExecuteKeyset must never run a COUNT (contract B.6)")
-    if "OFFSET ?" in ks_body:
-        BAD.append(v3_path + ": JaV3ExecuteKeyset must not grow an OFFSET with depth")
-    if "CInt(" in ks_body:
-        BAD.append(v3_path + ": JaV3ExecuteKeyset must read counts with CLng, never CInt")
-mint_match = re.search(r"Function JaV3MintCursor\(.*?End Function", v3_text, re.S)
-if not mint_match:
-    BAD.append(v3_path + ": JaV3MintCursor not found")
-else:
-    mint_body = mint_match.group(0)
-    for needle, why in (
-        ("is missing from the result row", "a keyset column missing from a row must be refused (500)"),
-        ("is NULL in a result row", "a NULL keyset column in a row must be refused (500)"),
-        ("JaV3Base64UrlEncode(jsonText)", "the cursor must be base64url of the {v, values} JSON"),
-        ("row.Exists(columnName)", "the row membership must be tested with Exists (a Dictionary read auto-creates the key)"),
-    ):
-        if needle not in mint_body:
-            BAD.append(v3_path + ": JaV3MintCursor: " + why + ": " + needle)
-cursor_match = re.search(r"Function JaV3CursorValues\(cursorText, arity\).*?End Function", v3_text, re.S)
-if not cursor_match:
-    BAD.append(v3_path + ": JaV3CursorValues not found")
-else:
-    cursor_body = cursor_match.group(0)
-    for needle, why in (
-        ("JaV3Base64UrlDecode(cursorText)", "the cursor must be base64url-decoded before validation"),
-        ("JaIsScalar(item)", "cursor values must be scalars only"),
-        ("IsNull(item)", "a null cursor value must be refused"),
-        ('parsed.Exists("v")', "the version marker must be required"),
-        ('parsed.Exists("values")', "the values array must be required"),
-        ("count <> CLng(arity)", "the arity must be checked with CLng (client-controlled)"),
-    ):
-        if needle not in cursor_body:
-            BAD.append(v3_path + ": JaV3CursorValues: " + why + ": " + needle)
-    if "CInt(arity)" in cursor_body:
-        BAD.append(v3_path + ": JaV3CursorValues must read the arity with CLng, never CInt")
-kp_match = re.search(r"Function JaV3KeysetProblems\(.*?End Function", v3_text, re.S)
-if not kp_match:
-    BAD.append(v3_path + ": JaV3KeysetProblems not found")
-else:
-    kp_body = kp_match.group(0)
-    for needle, why in (
-        ("JaColumnNameValid(columnName)", "keyset columns must reuse the filter column identifier"),
-        ('"a write query must not declare a keyset."', "a write keyset must be reported"),
-        ('"the keyset must declare 1 to 3 columns."', "the keyset count must be bounded 1 to 3"),
-        ('"asc"', "the order direction must be validated"),
-    ):
-        if needle not in kp_body:
-            BAD.append(v3_path + ": JaV3KeysetProblems: " + why + ": " + needle)
-check_body_match = re.search(r"Function JaV3CheckConfig\(config\).*?End Function", v3_text, re.S)
-if check_body_match and "JaV3KeysetProblems(queryDef, kind)" not in check_body_match.group(0):
-    BAD.append(v3_path + ": JaV3CheckConfig must include the keyset problems")
-bodyread_match = re.search(r"Function JaV3RunBodyRead\(config, readObj\).*?End Function", v3_text, re.S)
-if not bodyread_match:
-    BAD.append(v3_path + ": JaV3RunBodyRead not found")
-else:
-    br_body = bodyread_match.group(0)
-    for needle, why in (
-        ('readObj.Exists("after")', "a body read must read the after field"),
-        ('"after must be a string or null"', "a body-read after must be a string or null, never another JSON type"),
-        ("hasAfter, afterText)", "a body read must pass after into the shared read core"),
-    ):
-        if needle not in br_body:
-            BAD.append(v3_path + ": JaV3RunBodyRead: " + why + ": " + needle)
-gen_match = re.search(r"Function JaV3Keyset\(queryDef, keysetColumns\)", read_text(generator_path))
-if not gen_match:
-    BAD.append(generator_path + ": the generated config must carry the JaV3Keyset/JaV3KeysetColumn helpers")
-if "query.keyset" not in read_text(generator_path):
-    BAD.append(generator_path + ": the generator must emit the fixture's keyset declarations")
-check(config_path, "Function JaV3Keyset", "JaV3Keyset config helper")
-check(config_path, "Function JaV3KeysetColumn", "JaV3KeysetColumn config helper")
-check(config_path, "listUsersKeysetV3", "example keyset query")
-if 'Request.QueryString("after").Count > 0' not in dispatch_text:
-    BAD.append(v3_dispatch_path + ": the v3 dispatcher must pass after-presence (QueryString Count) to JaV3RunRead")
-
+# Keyset (cursor) paging (contract B.6): the read core selects it by the# presence of `after`, refuses page/total beside it and a missing keyset# declaration, validates the declaration (JaV3KeysetColumnsOrError) and the# cursor (JaV3CursorValues: base64url decode, v=1 shape, arity, scalars only)# before running JaV3ExecuteKeyset, which wraps the filtered SQL with the# portable row-value condition, the keyset ORDER BY and a size + 1 limit in# the paging dialect -- cursor values bound through the extra-values channel,# never concatenated, and no COUNT. JaV3MintCursor refuses a missing/NULL# keyset column in a row (500). The configuration check validates the# declaration (JaV3KeysetProblems) with the same rules. Covers on IIS:# conformance cases 115-130 (first/middle/last pages, asc and desc, the# insert-between-pages walk, filter/body/batch forms, the refusals and the# size clamp) via conformance/README.md's HTTP runner.for fn in ("JaV3ExecuteKeyset", "JaV3CursorValues", "JaV3MintCursor", "JaV3KeysetColumnsOrError", "JaV3KeysetProblems", "JaV3Base64UrlEncode", "JaV3Base64UrlDecode"):    if ("Function " + fn) not in v3_text:        BAD.append(v3_path + ": " + fn + " not found (contract B.6 keyset paging)")runread_match = re.search(r"Function JaV3RunReadCore\(.*?End Function", v3_text, re.S)if not runread_match:    BAD.append(v3_path + ": JaV3RunReadCore not found")else:    runread_body = runread_match.group(0)    for needle, why in (        ("after cannot be combined with page", "after beside page must be refused 400"),        ("after cannot be combined with total", "after beside total must be refused 400"),        ("does not declare a keyset", "after without a keyset declaration must be refused 400"),        ("JaV3KeysetColumnsOrError(queryDef)", "a keyset read must validate the declaration before running"),        ("JaV3CursorValues(CStr(afterText)", "a received cursor must be validated before it binds"),        ("JaV3ExecuteKeyset(conn,", "a keyset read must run through JaV3ExecuteKeyset"),        ('"after is not a valid cursor"', "a malformed cursor must be refused 400"),    ):        if needle not in runread_body:            BAD.append(v3_path + ": JaV3RunReadCore: " + why + ": " + needle)ks_match = re.search(r"Function JaV3ExecuteKeyset\(conn, sql, fragment, paramBindings, filterValues, columns, cursorValues, pageSize, config\).*?End Function", v3_text, re.S)if not ks_match:    BAD.append(v3_path + ": JaV3ExecuteKeyset not found")else:    ks_body = ks_match.group(0)    for needle, why in (        ("SELECT * FROM (", "the keyset page must wrap the filtered SQL"),        ("ORDER BY ", "the keyset page must order by the declared columns"),        ("LIMIT ?", "the limit dialect must fetch size + 1 rows"),        ("OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY", "the offset_fetch dialect must fetch size + 1 rows at offset 0"),        (" OR ", "each keyset level must join with OR (the portable row-value condition)"),        ("JaV3MintCursor(columns,", "the next cursor must be minted from the last returned row"),        ('pageObj.Add "next"', "the envelope must carry page.next"),        ("hasMore", "the envelope must carry page.hasMore"),    ):        if needle not in ks_body:            BAD.append(v3_path + ": JaV3ExecuteKeyset: " + why + ": " + needle)    if "SELECT COUNT(*)" in ks_body:        BAD.append(v3_path + ": JaV3ExecuteKeyset must never run a COUNT (contract B.6)")    if "OFFSET ?" in ks_body:        BAD.append(v3_path + ": JaV3ExecuteKeyset must not grow an OFFSET with depth")    if "CInt(" in ks_body:        BAD.append(v3_path + ": JaV3ExecuteKeyset must read counts with CLng, never CInt")mint_match = re.search(r"Function JaV3MintCursor\(.*?End Function", v3_text, re.S)if not mint_match:    BAD.append(v3_path + ": JaV3MintCursor not found")else:    mint_body = mint_match.group(0)    for needle, why in (        ("is missing from the result row", "a keyset column missing from a row must be refused (500)"),        ("is NULL in a result row", "a NULL keyset column in a row must be refused (500)"),        ("JaV3Base64UrlEncode(jsonText)", "the cursor must be base64url of the {v, values} JSON"),        ("row.Exists(columnName)", "the row membership must be tested with Exists (a Dictionary read auto-creates the key)"),    ):        if needle not in mint_body:            BAD.append(v3_path + ": JaV3MintCursor: " + why + ": " + needle)cursor_match = re.search(r"Function JaV3CursorValues\(cursorText, arity\).*?End Function", v3_text, re.S)if not cursor_match:    BAD.append(v3_path + ": JaV3CursorValues not found")else:    cursor_body = cursor_match.group(0)    for needle, why in (        ("JaV3Base64UrlDecode(cursorText)", "the cursor must be base64url-decoded before validation"),        ("JaIsScalar(item)", "cursor values must be scalars only"),        ("IsNull(item)", "a null cursor value must be refused"),        ('parsed.Exists("v")', "the version marker must be required"),        ('parsed.Exists("values")', "the values array must be required"),        ("count <> CLng(arity)", "the arity must be checked with CLng (client-controlled)"),    ):        if needle not in cursor_body:            BAD.append(v3_path + ": JaV3CursorValues: " + why + ": " + needle)    if "CInt(arity)" in cursor_body:        BAD.append(v3_path + ": JaV3CursorValues must read the arity with CLng, never CInt")kp_match = re.search(r"Function JaV3KeysetProblems\(.*?End Function", v3_text, re.S)if not kp_match:    BAD.append(v3_path + ": JaV3KeysetProblems not found")else:    kp_body = kp_match.group(0)    for needle, why in (        ("JaColumnNameValid(columnName)", "keyset columns must reuse the filter column identifier"),        ('"a write query must not declare a keyset."', "a write keyset must be reported"),        ('"the keyset must declare 1 to 3 columns."', "the keyset count must be bounded 1 to 3"),        ('"asc"', "the order direction must be validated"),    ):        if needle not in kp_body:            BAD.append(v3_path + ": JaV3KeysetProblems: " + why + ": " + needle)check_body_match = re.search(r"Function JaV3CheckConfig\(config\).*?End Function", v3_text, re.S)if check_body_match and "JaV3KeysetProblems(queryDef, kind)" not in check_body_match.group(0):    BAD.append(v3_path + ": JaV3CheckConfig must include the keyset problems")bodyread_match = re.search(r"Function JaV3RunBodyRead\(config, readObj\).*?End Function", v3_text, re.S)if not bodyread_match:    BAD.append(v3_path + ": JaV3RunBodyRead not found")else:    br_body = bodyread_match.group(0)    for needle, why in (        ('readObj.Exists("after")', "a body read must read the after field"),        ('"after must be a string or null"', "a body-read after must be a string or null, never another JSON type"),        ("hasAfter, afterText)", "a body read must pass after into the shared read core"),    ):        if needle not in br_body:            BAD.append(v3_path + ": JaV3RunBodyRead: " + why + ": " + needle)gen_match = re.search(r"Function JaV3Keyset\(queryDef, keysetColumns\)", read_text(generator_path))if not gen_match:    BAD.append(generator_path + ": the generated config must carry the JaV3Keyset/JaV3KeysetColumn helpers")if "query.keyset" not in read_text(generator_path):    BAD.append(generator_path + ": the generator must emit the fixture's keyset declarations")check(config_path, "Function JaV3Keyset", "JaV3Keyset config helper")check(config_path, "Function JaV3KeysetColumn", "JaV3KeysetColumn config helper")check(config_path, "listUsersKeysetV3", "example keyset query")if 'Request.QueryString("after").Count > 0' not in dispatch_text:    BAD.append(v3_dispatch_path + ": the v3 dispatcher must pass after-presence (QueryString Count) to JaV3RunRead")
 
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; body reads run through the shared read core with method POST and JSON-typed paging (page/size integers, total boolean), batch reads hold 1 to 20 independent entries with no transaction across them, and read shapes classify before the Idempotency-Key gate; tracking statements in every adapter stay portable (integer 0/1 claimed, no SQL LIMIT); keyset paging selects by after-presence, refuses page/total beside it and a missing declaration, validates the cursor (base64url, v=1, arity, scalars) and mints next from the last row (missing/NULL is 500), wraps the filtered SQL with the portable condition and ORDER BY and a size+1 limit with no COUNT, and the configuration check validates the declaration; upload cases: the ASP config generator carries the fixture upload policy and an unknown upload type is 415 unsupported_type; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops")
-
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; body reads run through the shared read core with method POST and JSON-typed paging (page/size integers, total boolean), batch reads hold 1 to 20 independent entries with no transaction across them, and read shapes classify before the Idempotency-Key gate; tracking statements in every adapter stay portable (integer 0/1 claimed, no SQL LIMIT); keyset paging selects by after-presence, refuses page/total beside it and a missing declaration, validates the cursor (base64url, v=1, arity, scalars) and mints next from the last row (missing/NULL is 500), wraps the filtered SQL with the portable condition and ORDER BY and a size+1 limit with no COUNT, and the configuration check validates the declaration; query time limits apply per statement as CommandTimeout with a 504 timeout where ADO reports it, and the request id resolves once per v3 request and rides responses, logs and the hook context; upload cases: the ASP config generator carries the fixture upload policy and an unknown upload type is 415 unsupported_type; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops")

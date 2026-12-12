@@ -224,10 +224,22 @@ served from, so the IIFE build keeps working as before. In ESM/CJS bundles there
 is no script directory to detect: configure an endpoint first, or `query`,
 `mutate`, `batch` and `upload` reject with a `JsonAdapterError` explaining it.
 
-`JsonAdapterError` has `status`, `code`, `title`, `detail` and `response`. A
+`JsonAdapterError` has `status`, `code`, `title`, `detail`, `requestId` and
+`response`. A
 non-2xx response fills them from the RFC 9457 problem details body; transport
 failures use `status` `0` with the `code` `network_error`, `timeout`, `aborted`
 or `bad_response`.
+
+Every v3 response carries an `X-Request-Id` header, and results and errors
+expose it as `requestId` (plain reads attach it to the rows array). Pass
+`requestId` in any call's options to send your own (1 to 64 characters from
+`A-Z a-z 0-9 . _ -`): the server echoes a valid value in the response header
+and in every server log line for the request, so a failed request matches its
+log lines by the id alone; anything else is ignored there and a generated id
+answers instead. `requestId` is `undefined` when the header is not readable.
+Cross-origin, expose the response header through
+`Access-Control-Expose-Headers: X-Request-Id` and allow `X-Request-Id` in
+`Access-Control-Allow-Headers` wherever `X-JA-Version` is allowed.
 
 An `idempotencyKey` option on `mutate`/`batch` sends an `Idempotency-Key`
 header: when the client times out after the server already committed, the
@@ -801,8 +813,10 @@ The npm package ships `dist/`, the legacy `json_adapter.js`,
 6. Requests are cross-origin sensitive now in a different way: the `x-ja-callfrom`
    and `x-ja-calltime` headers must be allowed by `Access-Control-Allow-Headers`
    when the adapter lives on another origin. The same goes for
-   `X-JA-Version` on v3 requests, and for `Idempotency-Key` when a keyed
-   write crosses origins.
+   `X-JA-Version` on v3 requests, for `Idempotency-Key` when a keyed
+   write crosses origins, and for `X-Request-Id` when your code sends one.
+   To read the response's `X-Request-Id` from browser code, the site must
+   also expose it through `Access-Control-Expose-Headers: X-Request-Id`.
 
 7. IE11 is not supported.
 

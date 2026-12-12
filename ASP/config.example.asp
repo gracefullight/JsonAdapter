@@ -55,6 +55,14 @@ Function JaConfig()
     auth.Add "enabled", False
     cfg.Add "auth", auth
 
+    ' Default query time limit in whole seconds for every v3 query
+    ' (contract B.3.1), applied as Command.CommandTimeout on every query
+    ' statement. A query's own timeout (JaV3QueryTimeout below) overrides
+    ' it. Unset (or commented out) means no limit, exactly as before. A
+    ' value that is not a positive whole number is reported by the
+    ' configuration check and treated as unset at request time.
+    ' cfg.Add "query_timeout", 30
+
     ' Read paging bounds.
     ' dialect: "limit" (MySQL/PostgreSQL/SQLite, default) or "offset_fetch" (SQL Server 2012+).
     Set paging = Server.CreateObject("Scripting.Dictionary")
@@ -323,6 +331,24 @@ End Function
 ' client. Chains onto a JaV3QueryDef result and returns it, so existing
 ' five-argument JaV3QueryDef calls keep working unchanged:
 '   queries.Add "getOwnUserV3", JaV3ServerParams(JaV3QueryDef(...), Array("userId"))
+' Declares the per-statement time limit of a v3 query in whole seconds
+' (contract B.3.1): the limit is applied as Command.CommandTimeout on every
+' statement the query runs (a paged read's COUNT and page query each get it;
+' every batch step gets its own query's limit). Chains onto a JaV3QueryDef
+' result and returns it, so existing five-argument JaV3QueryDef calls keep
+' working unchanged:
+'   queries.Add "listUsersV3", JaV3QueryTimeout(JaV3QueryDef(...), 10)
+' Unset means the config's top-level "query_timeout" default applies, and
+' both unset means no limit. A statement stopped by the limit answers
+' 504 timeout where ADO reports it distinguishably (else 500).
+Function JaV3QueryTimeout(queryDef, timeoutSeconds)
+    If JaIsDict(queryDef) Then
+        If queryDef.Exists("timeout") Then queryDef.Remove "timeout"
+        queryDef.Add "timeout", timeoutSeconds
+    End If
+    Set JaV3QueryTimeout = queryDef
+End Function
+
 Function JaV3ServerParams(queryDef, serverParams)
     If JaIsDict(queryDef) Then
         If queryDef.Exists("server_params") Then queryDef.Remove "server_params"

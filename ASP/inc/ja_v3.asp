@@ -47,6 +47,12 @@ Function JaHandleQueryV3(config, method)
     On Error GoTo 0
     On Error Resume Next
 
+    ' The request id (contract B.8): resolved once, before anything runs, so
+    ' every log line, the auth hook context and the response header of this
+    ' v3 request carry the same id. JaRandomHex lives in ja_upload_helpers.
+    JaResolveRequestId config
+    If Err.Number <> 0 Then Err.Clear
+
     Set result = Server.CreateObject("Scripting.Dictionary")
     m = UCase(CStr(method))
 

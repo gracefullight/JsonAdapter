@@ -1,4 +1,4 @@
-import { JsonAdapterError, problemError, transportError } from './error';
+import { JsonAdapterError, problemError, responseRequestId, transportError } from './error';
 import {
   credentialsMode,
   defaultTimeout,
@@ -6,7 +6,7 @@ import {
   resolveHeaders,
   uploadEndpoint,
 } from './settings';
-import { VERSION_HEADER } from './transport';
+import { VERSION_HEADER, requestIdHeaders } from './transport';
 import type { UploadOptions, UploadResult } from './types';
 
 type UploadSource = File | Blob | HTMLInputElement;
@@ -82,6 +82,7 @@ async function uploadWithFetch(
     Accept: 'application/json',
     ...VERSION_HEADER,
     ...(await resolveHeaders()),
+    ...requestIdHeaders(options.requestId),
   };
   const timeout = defaultTimeout();
   const controller = new AbortController();
@@ -141,7 +142,8 @@ async function uploadWithFetch(
     throw problemError(response, problem);
   }
   try {
-    return (await response.json()) as UploadResult;
+    const body = (await response.json()) as UploadResult;
+    return { ...body, requestId: responseRequestId(response) };
   } catch (error) {
     throw transportError(
       'bad_response',
@@ -169,6 +171,10 @@ function uploadWithProgress(
         xhr.setRequestHeader('X-JA-Version', VERSION_HEADER['X-JA-Version']);
         for (const key of Object.keys(extra)) {
           xhr.setRequestHeader(key, extra[key]);
+        }
+        const requestIdHeader = requestIdHeaders(options.requestId);
+        if (requestIdHeader) {
+          xhr.setRequestHeader('X-Request-Id', requestIdHeader['X-Request-Id']);
         }
 
         if (xhr.upload) {
@@ -215,10 +221,20 @@ function uploadWithProgress(
             code?: string;
             detail?: string;
           }>(xhr.responseText);
+          let xhrRequestId: string | undefined;
+          try {
+            xhrRequestId = xhr.getResponseHeader('X-Request-Id') || undefined;
+          } catch {
+            xhrRequestId = undefined;
+          }
           const response = {
             ok: xhr.status >= 200 && xhr.status < 300,
             status: xhr.status,
             statusText: xhr.statusText,
+            headers: {
+              get: (name: string) =>
+                name.toLowerCase() === 'x-request-id' ? (xhrRequestId ?? null) : null,
+            },
           } as unknown as Response;
           if (!response.ok) {
             reject(problemError(response, problem || null));
@@ -234,7 +250,13 @@ function uploadWithProgress(
             );
             return;
           }
-          resolve(body);
+          let xhrRequestId: string | undefined;
+          try {
+            xhrRequestId = xhr.getResponseHeader('X-Request-Id') || undefined;
+          } catch {
+            xhrRequestId = undefined;
+          }
+          resolve({ ...body, requestId: xhrRequestId });
         };
         xhr.onerror = () => {
           cleanup();

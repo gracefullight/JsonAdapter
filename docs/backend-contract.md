@@ -635,7 +635,8 @@ Rules:
   whitespace and comments — in every adapter except SQL Server's same-batch
   `SCOPE_IDENTITY()`, which already returns `NULL` for a non-insert. The same
   rule applies to single writes (B.2.2).
-- Every batch failure — validation, authorization, database error, failed
+- Every batch failure — validation, authorization, database error, a step
+  stopped by its time limit (`504 timeout`, B.3.1), failed
   expectation, missing insert id — carries the zero-based failing step index in
   the problem body's `step` field (B.7). Failures that are not tied to one step
   (a malformed body, a step count outside 1…50, mixed connections, `name`/`params`
@@ -863,7 +864,8 @@ A `POST` may carry several reads in one round trip:
   entry's `body` is that entry's problem body (B.7), and its `status` is that
   problem's HTTP status. So an unknown query, a hook denial, bad parameters,
   a write query named in an entry (`405 wrong_method`), and even a database
-  failure (`500 server_error`) for one entry are reported inside its own
+  failure (`500 server_error`, or a `504 timeout` when that entry's statement
+  was stopped by its time limit, B.3.1) for one entry are reported inside its own
   result while the other entries still run.
 - Only a malformed envelope is a `400 bad_request` for the whole request:
   `reads` is not an array, holds 0 or more than 20 entries, or an entry is not
@@ -891,6 +893,16 @@ A v3 query definition MUST declare:
 | `server_params` | optional: the server parameter names for this query — values come only from the auth hook (B.8), never from the client |
 | `filters` | for read queries that accept filters: the allowlisted column names |
 | `keyset` | optional, read queries only: the keyset (cursor) paging declaration — an ordered list of 1 to 3 `{ "column", "order" }` entries (`order` is `asc` or `desc`), in the adapter's config idiom (PHP/JSP `keyset`, .NET `Keyset`, Classic ASP `JaV3Keyset(def, Array(...))` wrapping a `JaV3QueryDef`) |
+=======
+| `timeout` | optional: a per-statement time limit in whole seconds for this query (B.3.1) — spelled `Timeout` in .NET configuration and declared with `JaV3QueryTimeout(def, seconds)` wrapping a `JaV3QueryDef` in Classic ASP; PHP and JSP use `timeout` |
+
+The v3 configuration MAY also declare one default time limit that applies to
+every v3 query of the adapter — one config idiom per adapter, the same
+concept: PHP `v3.query_timeout`, .NET `V3.QueryTimeout`, JSP a top-level
+`queryTimeout`, Classic ASP a top-level `query_timeout` config entry. A
+query's own `timeout` overrides the default. Neither set means no limit,
+exactly as before (B.3.1).
+>>>>>>> f23f7b6 (feat: query time limits and request ids)
 
 The connection a query names MAY declare an idempotency table for keyed writes
 (B.2.4) — the name of a table the site created in that connection's database,
@@ -922,6 +934,67 @@ Rules:
   for a query whose declaration is broken (wrong shape, a bad or duplicate
   column, a bad direction), the adapter answers `500 server_error` and logs
   it; validation itself is the configuration check's job (below).
+
+#### B.3.1. Query time limits
+
+A v3 query definition MAY declare `timeout`: a time limit in **whole seconds**
+for each statement the query runs; the v3 configuration MAY declare one
+default for all v3 queries (B.3). A query's own value wins over the default.
+**Neither set means no limit, exactly as today** — no statement timeout is
+applied and no behaviour changes. A set value MUST be a positive integer
+(whole seconds, at least 1); the configuration check reports any other value
+(zero, negative, fractional, non-numeric) — at request time an invalid value
+is treated as unset rather than failing requests, exactly like the tracking
+`ttl_hours` fallback (B.9.1).
+
+The limit bounds **one statement**, not the request: each statement a query
+runs gets the limit independently — a paged read's COUNT and its page query
+each get it (B.6), and every batch step gets its own query's limit (a batch
+step stopped by its limit rolls the whole transaction back and answers with
+that step's `timeout` problem, B.2.3/B.7; a batch-read entry stopped by its
+limit fails only that entry, B.2.6). The adapter's own bookkeeping statements
+(idempotency key insert/store/lookup, upload claims and tracking) are not
+query statements and never carry the limit.
+
+Enforcement uses what each platform really offers:
+
+- **JSP (JDBC)**: `Statement.setQueryTimeout(seconds)` on every prepared
+  statement the query runs.
+- **.NET (ADO.NET)**: `DbCommand.CommandTimeout` (seconds) on every command
+  the query runs.
+- **Classic ASP (ADO)**: `Command.CommandTimeout` (seconds) on every command
+  the query runs.
+- **PHP (PDO)**: PDO has no portable statement timeout, so the adapter
+  applies the database's own mechanism per driver, and documents exactly
+  what is covered:
+  - **pgsql**: `SET LOCAL statement_timeout = '<seconds>s'` as the first
+    statement inside a transaction — every query statement then bounds
+    itself; a statement stopped by it reports SQLSTATE `57014`.
+  - **mysql**: `SET SESSION MAX_EXECUTION_TIME = <milliseconds>` before the
+    statement — covers `SELECT` statements only (that is the mechanism's own
+    scope); a stopped SELECT reports error 3024 / SQLSTATE `HY000`.
+  - **sqlsrv**: the `Query timeout` PDO connection attribute; a stopped
+    statement reports error 105 / SQLSTATE `HY000`.
+  - **sqlite and every other driver**: no portable mechanism exists, so the
+    limit is **not enforced** — the adapter never pretends otherwise, and the
+    configuration check and the PHP README say so for these drivers.
+
+A statement stopped by the limit answers **504 `timeout` (title `Query
+timeout`)** — never a generic 500 — wherever the driver reports the timeout
+distinguishably (SQLSTATE or the driver's error number or exception type).
+Where the driver cannot tell a timeout apart from any other failure, the
+existing `500 server_error` stays; no adapter guesses from elapsed time. The
+504 problem never leaks beyond the fixed shape: with debug on, its `detail`
+names the timeout, never SQL or driver text beyond what a 500 detail would
+carry, and with debug off there is no `detail`, exactly like every problem.
+
+The adapter MUST leave the connection usable or discard it: no timed-out
+statement may leave a transaction open. A batch (and a keyed or claiming
+single write) rolls its transaction back on a timeout exactly as on any
+database error; a paged read ends its transaction on every path (B.6). On
+platforms whose driver aborts the transaction when a statement is cancelled
+(PostgreSQL), the rollback is the discard — the connection is never reused
+with a transaction still open.
 
 ### B.4. Named parameters
 
@@ -1295,6 +1368,7 @@ that code in every adapter, on the query and upload endpoints alike:
 | `idempotency_mismatch` | `Idempotency mismatch` |
 | `idempotency_in_progress` | `Idempotency in progress` |
 | `upload_unclaimed` | `Upload not claimable` |
+| `timeout` | `Query timeout` |
 | `too_large` | `Upload too large` |
 | `unsupported_type` | `Unsupported type` |
 | `server_error` | `Server error` |
@@ -1315,6 +1389,7 @@ Error mapping:
 | 413 | `too_large` | upload exceeds configured size limit |
 | 415 | `unsupported_type` | non-JSON `Content-Type` for a v3 write body, or upload content type/extension not allowed / content sniffing rejects the file |
 | 500 | `server_error` | unexpected/internal failure, including a broken keyset declaration on a keyset read and a keyset column missing from (or NULL in) a result row |
+| 504 | `timeout` | a statement was stopped by the query's time limit (B.3.1), reported distinguishably by the driver (SQLSTATE, driver error number or exception type); in a batch the problem carries the step index, in a batch read only that entry fails; where no timeout can be told apart the failure stays `500 server_error` |
 
 Example (unknown query):
 
@@ -1446,6 +1521,21 @@ Content-Type: application/problem+json; charset=utf-8
 }
 ```
 
+Example (query timeout, debug disabled; a batch failure carries `step` too):
+
+```http
+HTTP/1.1 504 Gateway Timeout
+Content-Type: application/problem+json; charset=utf-8
+X-Request-Id: 4f3c2a1b8e7d6c5b4a39281706f5e4d3
+
+{
+  "type": "about:blank",
+  "title": "Query timeout",
+  "status": 504,
+  "code": "timeout"
+}
+```
+
 Example (debug enabled detail):
 
 ```json
@@ -1535,6 +1625,39 @@ The hook receives request context including:
 | `operation` | `read`, `write`, or `upload` |
 | `name` | query name for read/write operations; absent or null for upload |
 | `headers` | request headers |
+| `requestId` | the request id of this v3 request (B.8, "Request ids"): the valid client-supplied `X-Request-Id` or the generated one, exactly as answered in the response header. Spelled `request_id` in the PHP hook context and `request_id` in the Classic ASP context dictionary |
+
+#### Request ids
+
+Every v3 response — success, problem, upload and idempotency replay alike —
+carries a response header `X-Request-Id`:
+
+- When the request sends an `X-Request-Id` header of **1 to 64 characters
+  from `A-Z a-z 0-9 . _ -`**, that value is used verbatim. Any other value
+  (empty — indistinguishable from an absent header on most stacks —, longer,
+  or holding any other character, whitespace included) is **ignored** and a
+  new id is generated; a malformed request id never refuses a request.
+- A generated id is random, drawn from the platform's secure random source
+  where one exists (PHP `random_bytes`, .NET
+  `System.Security.Cryptography.RandomNumberGenerator`, JSP
+  `java.security.SecureRandom`; Classic ASP reuses its existing
+  `JaRandomHex(byteCount, config)`), and matches the same `^[A-Za-z0-9._-]{1,64}$`
+  shape: adapters generate 32 lowercase hex characters (16 bytes).
+- The id is not a credential and carries no meaning: the same request id is
+  used for the response header of that request (an idempotency replay of an
+  earlier request answers with the **new** request's id, never the stored
+  request's), in every log line the adapter writes for the request, and in
+  the auth hook context's `requestId` field (above) — so a failed client
+  request can be matched to its server log lines by the id alone.
+- Response **bodies** do not carry the id: no new field in success or problem
+  bodies. v2 responses are not touched at all (no `X-Request-Id` header, no
+  log or hook-context change).
+
+A cross-origin browser caller that wants to read the id MUST be allowed to:
+the deploying site exposes the header through
+`Access-Control-Expose-Headers: X-Request-Id` and allows the request header
+through `Access-Control-Allow-Headers` wherever `X-JA-Version` is allowed
+(see the client notes in the README).
 
 Reads can now arrive over `POST` as well as `GET` (B.2.5/B.2.6): a body read
 or batch-read entry calls the hook with operation `read`, `is_write` false and
@@ -1567,6 +1690,7 @@ Response headers on every v3 response (success and error):
 | `Content-Type` | `application/json; charset=utf-8` for success; `application/problem+json; charset=utf-8` for errors |
 | `Cache-Control` | `no-store` |
 | `X-Content-Type-Options` | `nosniff` |
+| `X-Request-Id` | the request id (above): the valid client-supplied value echoed, or a generated one; present on success, problem, upload and replay responses alike |
 
 ### B.9. Uploads
 
@@ -1871,6 +1995,11 @@ every adapter:
   `asc` or `desc`. A write query must not declare one.
   (`500 server_error` at request time when a keyset read actually uses a
   broken declaration.)
+- A configured per-query `timeout` and the adapter-wide default time limit
+  (when set) are positive integers in whole seconds (B.3.1). On PHP, a limit
+  configured for a driver with no enforcement mechanism (sqlite and every
+  driver other than pgsql, mysql and sqlsrv) is reported as not enforced —
+  the check never lets a site believe a limit holds where it does not.
 
 Where the check runs is adapter-defined, but per-request behaviour never
 changes: a valid query keeps working while another is broken, and a broken
@@ -1901,3 +2030,5 @@ no new settings, environment variables or switches.
 15. Upload tracking and claiming (B.9): opt-in via the upload configuration naming the tracking table and its connection (identifier pattern, else `500 server_error` when a tracking operation runs; the configuration check reports it, a missing connection, and a non-positive `ttl_hours`). A tracked v3 upload inserts its row before answering `201` (delete the file and answer `500` when the insert fails) and its success body gains `path` (`<folder>/<file>`); untracked uploads and v2 uploads are unchanged. A write/batch body `uploads` (1–50 non-empty strings, duplicates collapse, else `400 bad_request`) claims inside the write's transaction — a single write with `uploads` runs in a transaction like a keyed write — verifying by affected count: unknown or already-claimed paths roll everything back with `409 upload_unclaimed` (title `Upload not claimable`, no `step` for batches); tracking absent or on another connection is `400 bad_request`. Keyed writes claim in the key transaction and cover `uploads` in the fingerprint, so replays never claim twice.
 16. Unclaimed cleanup (B.9.3): on a v3 upload, at most once per fixed 1-hour interval (Application state in Classic ASP, a static in .NET/JSP, a stamp file beside the uploads in PHP), delete at most 100 unclaimed rows older than `ttl_hours` (default 24) and their files, oldest first. Resolve each row's path inside the configured folders before unlinking (directly inside the folder directory; a row pointing elsewhere is logged and skipped, never followed); a missing file still loses its row. A sweep failure is logged and never fails the upload; no always-on component exists.
 17. Keyset (cursor) paging (B.6): a read query may declare `keyset` — 1 to 3 ordered `{column, order}` entries (identifier-pattern columns, `asc`/`desc`; the columns MUST be `NOT NULL` and together unique — end with a unique key). The presence of `after` selects it (`after=`/`null` first page, `after=<cursor>`/`"<cursor>"` later pages; body/batch entries carry it as a JSON string or null); `size` defaults/clamps as in page paging. `after` beside `page` or beside `total` is `400`; `after` on a query without a keyset is `400`; a malformed cursor (not base64url of `{v:1, values:[...]}`, wrong version/arity, a non-scalar or null value) is `400`. Wrap the filtered SQL and add the portable condition `(c1 > ?) OR (c1 = ? AND c2 > ?)` per column direction (`<` for desc), `ORDER BY` the columns with their directions, and a `size + 1` limit in the paging dialect — all cursor values bound, never concatenated, no growing OFFSET, no page clamp, no COUNT. Answer `{data, page:{size, hasMore, next}}` with `next` the opaque cursor (base64url of `{v:1, values:[...]}`) of the last returned row when `hasMore`, else `null`; the cursor is unsigned by design (it can only move the caller's position inside rows its query/filters/server params already allow). A keyset column missing from or NULL in a result row, or a broken keyset declaration used by a keyset read, is `500 server_error`. The configuration check validates the declaration (shape, count, identifier, no duplicate column, direction, read-only).
+18. Query time limits (B.3.1): accept an optional per-query `timeout` and one adapter-wide default (same concept in each adapter's config idiom;unset means no limit, exactly as before; a query's own value wins). The configuration check requires positive integers in whole seconds. Apply the limit per statement with what the platform offers — JDBC `Statement.setQueryTimeout`, ADO.NET `DbCommand.CommandTimeout`, ADO `Command.CommandTimeout`; PHP/PDO has no portable timeout, so apply the database's own mechanism per driver (pgsql `SET LOCAL statement_timeout` inside a transaction, mysql `MAX_EXECUTION_TIME` for SELECTs, the sqlsrv query-timeout attribute) and never claim enforcement the driver does not provide (sqlite and others: not enforced, and the check/README say so). The COUNT and the page query each get the limit; bookkeeping statements never carry it. A statement the driver reports as stopped by the limit answers `504 timeout` (title `Query timeout`) — batch: transaction rolled back, problem carries `step`; batch read: only that entry fails — where it cannot be told apart the existing `500 server_error` stays. No timed-out statement leaves a transaction open: commit or roll back (or discard) on every path.
+19. Request ids (B.8): every v3 response (success, problem, upload, replay) carries `X-Request-Id` — the request's `X-Request-Id` header verbatim when it is 1–64 characters from `A-Z a-z 0-9 . _ -`, otherwise a generated random id (32 lowercase hex from the platform's secure source; Classic ASP `JaRandomHex(16, config)`). The same id appears in every log line for the request and in the auth hook context (`requestId`; PHP/ASP `request_id`). Bodies gain no field; v2 responses are untouched.

@@ -325,6 +325,7 @@ public final class UploadHandler {
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("method", "POST");
         context.put("operation", "upload");
+        context.put("requestId", JaRequestId.resolveFor(request));
         context.put("isWrite", true);
         context.put("is_write", true);
         context.put("server", Map.of());

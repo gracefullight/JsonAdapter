@@ -112,6 +112,41 @@ final class V3ConfigCheckTest extends TestCase
                 },
                 'getUser: the connection it names does not exist.',
             ],
+            'timeout zero' => [
+                static function (array $config): array {
+                    $config['v3']['queries']['getUser']['timeout'] = 0;
+                    return $config;
+                },
+                'getUser: timeout must be a positive integer in whole seconds.',
+            ],
+            'timeout fractional' => [
+                static function (array $config): array {
+                    $config['v3']['queries']['getUser']['timeout'] = 1.5;
+                    return $config;
+                },
+                'getUser: timeout must be a positive integer in whole seconds.',
+            ],
+            'timeout negative' => [
+                static function (array $config): array {
+                    $config['v3']['queries']['getUser']['timeout'] = -5;
+                    return $config;
+                },
+                'getUser: timeout must be a positive integer in whole seconds.',
+            ],
+            'timeout not enforced on sqlite' => [
+                static function (array $config): array {
+                    $config['v3']['queries']['getUser']['timeout'] = 10;
+                    return $config;
+                },
+                'getUser: timeout is not enforced on the sqlite PDO driver (only pgsql, mysql SELECTs and sqlsrv enforce a limit).',
+            ],
+            'default timeout invalid' => [
+                static function (array $config): array {
+                    $config['v3']['query_timeout'] = 'soon';
+                    return $config;
+                },
+                'the configured default query timeout (v3.query_timeout) must be a positive integer in whole seconds.',
+            ],
             'undeclared placeholder' => [
                 static function (array $config): array {
                     $config['v3']['queries']['getUser']['sql'] = 'SELECT id FROM users WHERE id = :id AND age = :age';

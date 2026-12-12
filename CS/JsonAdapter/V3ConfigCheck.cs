@@ -201,8 +201,20 @@ public static partial class V3ConfigCheck
             problems.Add($"the configured paging dialect \"{config.Paging.Dialect}\" is not valid; use \"limit\" or \"offset_fetch\".");
         }
 
+        // Query time limits (contract B.3.1): the adapter-wide default and
+        // every per-query Timeout must be positive integers in whole
+        // seconds when set. Unset means no limit.
+        if (config.V3.QueryTimeout is <= 0)
+        {
+            problems.Add("the configured default query timeout (V3.QueryTimeout) must be a positive integer in whole seconds.");
+        }
+
         foreach (var (name, queryDef) in config.V3.Queries)
         {
+            if (queryDef.Timeout is <= 0)
+            {
+                problems.Add($"{name}: timeout must be a positive integer in whole seconds.");
+            }
             var kind = queryDef.Kind;
             if (kind is not ("read" or "write"))
             {

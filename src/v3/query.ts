@@ -1,5 +1,5 @@
 import { queryEndpoint } from './settings';
-import { send, sendWithReplay } from './transport';
+import { requestIdHeaders, sendWithReplay } from './transport';
 import type {
   Filter,
   FilterOp,
@@ -29,6 +29,18 @@ export type QueryParamValue =
  * hook; those are never sent by the client (sending one is refused).
  */
 export type QueryParams = Record<string, QueryParamValue>;
+
+/**
+ * Attaches the response X-Request-Id to a plain read's rows (contract B.8):
+ * the rows array itself gains a `requestId` property, so `result.requestId`
+ * reads it while the array stays a plain `T[]` for every other use.
+ */
+function withRequestId<T>(rows: T[], requestId?: string): T[] {
+  if (requestId !== undefined) {
+    Object.assign(rows, { requestId });
+  }
+  return rows;
+}
 
 /** where builds one filter object for options.filter. */
 export function where(column: string, op: FilterOp, value: unknown): Filter {
@@ -106,18 +118,22 @@ export async function query<T = Record<string, unknown>>(
         read.size = opts.size;
       }
     }
-    const body = await send<{ data: T[]; page?: Paged<T>['page'] }>({
+    const { body, requestId } = await sendWithReplay<{
+      data: T[];
+      page?: Paged<T>['page'];
+    }>({
       method: 'POST',
       url: queryEndpoint(),
       body: JSON.stringify({ read }),
       contentType: 'application/json; charset=utf-8',
       signal: opts.signal,
       timeout: opts.timeout,
+      headers: requestIdHeaders(opts.requestId),
     });
     if (paged) {
-      return { data: body.data, page: body.page as Paged<T>['page'] };
+      return { data: body.data, page: body.page as Paged<T>['page'], requestId };
     }
-    return body.data;
+    return withRequestId(body.data, requestId);
   }
   let url = queryEndpoint();
   url = appendParam(url, 'name', name);
@@ -146,16 +162,21 @@ export async function query<T = Record<string, unknown>>(
     }
   }
 
-  const body = await send<{ data: T[]; page?: Paged<T>['page'] }>({
+  const { body, requestId } = await sendWithReplay<{
+    data: T[];
+    page?: Paged<T>['page'];
+  }>({
     method: 'GET',
     url,
     signal: opts.signal,
     timeout: opts.timeout,
+    headers: requestIdHeaders(opts.requestId),
   });
   if (paged) {
-    return { data: body.data, page: body.page as Paged<T>['page'] };
+    return { data: body.data, page: body.page as Paged<T>['page'], requestId };
   }
-  return body.data;
+  }
+  return withRequestId(body.data, requestId);
 }
 
 /**
@@ -257,19 +278,23 @@ export async function mutate(
   if (opts.uploads !== undefined) {
     payload.uploads = opts.uploads;
   }
-  const { body, replayed } = await sendWithReplay<MutateResult>({
+  const { body, replayed, requestId } = await sendWithReplay<MutateResult>({
     method: 'POST',
     url: queryEndpoint(),
     body: JSON.stringify(payload),
     contentType: 'application/json; charset=utf-8',
     signal: opts.signal,
     timeout: opts.timeout,
-    headers: idempotencyHeaders(opts.idempotencyKey),
+    headers: {
+      ...idempotencyHeaders(opts.idempotencyKey),
+      ...requestIdHeaders(opts.requestId),
+    },
   });
+  const result: MutateResult = { ...body, requestId };
   if (opts.idempotencyKey !== undefined) {
-    return { ...body, replayed };
+    return { ...result, replayed };
   }
-  return body;
+  return result;
 }
 
 /**
@@ -327,19 +352,25 @@ export async function batch(
   if (opts.uploads !== undefined) {
     payload.uploads = opts.uploads;
   }
-  const { body, replayed } = await sendWithReplay<{ results: MutateResult[] }>({
+  const { body, replayed, requestId } = await sendWithReplay<{
+    results: MutateResult[];
+  }>({
     method: 'POST',
     url: queryEndpoint(),
     body: JSON.stringify(payload),
     contentType: 'application/json; charset=utf-8',
     signal: opts.signal,
     timeout: opts.timeout,
-    headers: idempotencyHeaders(opts.idempotencyKey),
+    headers: {
+      ...idempotencyHeaders(opts.idempotencyKey),
+      ...requestIdHeaders(opts.requestId),
+    },
   });
+  const results = body.results.map((result) => ({ ...result, requestId }));
   if (opts.idempotencyKey !== undefined) {
-    return body.results.map((result) => ({ ...result, replayed }));
+    return results.map((result) => ({ ...result, replayed }));
   }
-  return body.results;
+  return results;
 }
 
 /**
@@ -407,13 +438,16 @@ export async function queryAll(
   options?: QueryAllOptions,
 ): Promise<QueryAllResult[]> {
   const opts = options || {};
-  const body = await send<{ results: QueryAllResult[] }>({
+  const { body, requestId } = await sendWithReplay<{
+    results: QueryAllResult[];
+  }>({
     method: 'POST',
     url: queryEndpoint(),
     body: JSON.stringify({ reads: entries }),
     contentType: 'application/json; charset=utf-8',
     signal: opts.signal,
     timeout: opts.timeout,
+    headers: requestIdHeaders(opts.requestId),
   });
-  return body.results;
+  return body.results.map((result) => ({ ...result, requestId }));
 }

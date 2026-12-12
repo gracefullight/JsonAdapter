@@ -40,9 +40,13 @@ public sealed class JaLogger(ILogger<JaLogger> logger)
         }
     }
 
-    public void Event(JsonAdapterOptions config, string? ip, string evt, string detail = "")
+    public void Event(JsonAdapterOptions config, string? ip, string evt, string detail = "", string? requestId = null)
     {
         var line = $"[{DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture)}] json_adapter: {evt}";
+        if (!string.IsNullOrEmpty(requestId))
+        {
+            line += $" request_id={requestId}";
+        }
         if (!string.IsNullOrEmpty(ip))
         {
             line += $" ip={ip}";

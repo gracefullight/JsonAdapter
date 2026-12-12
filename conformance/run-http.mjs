@@ -410,6 +410,19 @@ async function runStep(_kase, request, expect, label, fileName) {
   } else {
     for (const [name, value] of Object.entries(expect.headers ?? {})) {
       const actualHeader = response.headers.get(name);
+      if (
+        value &&
+        typeof value === 'object' &&
+        value.$matcher === 'requestId'
+      ) {
+        // The generated request id (contract B.8): present and matching
+        // the documented shape, never an exact value.
+        if (!actualHeader || !/^[A-Za-z0-9._-]{1,64}$/.test(actualHeader))
+          failures.push(
+            `header ${name} '${actualHeader}', expected a generated request id`,
+          );
+        continue;
+      }
       if (actualHeader !== value)
         failures.push(`header ${name} '${actualHeader}', expected '${value}'`);
     }
