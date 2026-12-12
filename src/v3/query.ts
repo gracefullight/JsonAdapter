@@ -131,7 +131,11 @@ export async function query<T = Record<string, unknown>>(
       headers: requestIdHeaders(opts.requestId),
     });
     if (paged) {
-      return { data: body.data, page: body.page as Paged<T>['page'], requestId };
+      return {
+        data: body.data,
+        page: body.page as Paged<T>['page'],
+        requestId,
+      };
     }
     return withRequestId(body.data, requestId);
   }
