@@ -241,24 +241,29 @@ Function JaDetectMime(bytes)
 End Function
 
 Function JaBytesToHexPrefix(bytes, n)
+    ' Single bytes read with AscB(MidB(head, i, 1)) over LenB(bytes):
+    ' the byte array's elements cannot be read back by index in
+    ' VBScript (Err 13), but MidB/AscB on the array itself work on IIS,
+    ' so byte inspection needs no string form and no charset at all —
+    ' every byte value 0..255 reads back exactly, charset-undefined
+    ' bytes included. The prefix is sliced once before the loop:
+    ' MidB(bytes, i, 1) would re-convert the whole upload on every
+    ' iteration (seconds of CPU on a few-MB file).
     On Error Resume Next
-    Dim stm, b, i, limit, hexStr
-    Set stm = Server.CreateObject("ADODB.Stream")
-    stm.Mode = 3
-    stm.Type = 1
-    stm.Open
-    stm.Write bytes
-    stm.Position = 0
-    limit = n
-    If CLng(stm.Size) < limit Then limit = CLng(stm.Size)
+    Dim i, limit, hexStr, total, head
+    total = LenB(bytes)
+    If Err.Number <> 0 Then
+        Err.Clear
+        JaBytesToHexPrefix = ""
+        Exit Function
+    End If
+    limit = CLng(n)
+    If total < limit Then limit = total
+    head = MidB(bytes, 1, limit)
     hexStr = ""
-    For i = 0 To limit - 1
-        stm.Position = i
-        b = AscB(stm.Read(1))
-        hexStr = hexStr & Right("0" & Hex(b), 2)
+    For i = 1 To limit
+        hexStr = hexStr & Right("0" & Hex(AscB(MidB(head, i, 1))), 2)
     Next
-    stm.Close
-    Set stm = Nothing
     If Err.Number <> 0 Then
         Err.Clear
         JaBytesToHexPrefix = ""
@@ -269,35 +274,32 @@ Function JaBytesToHexPrefix(bytes, n)
 End Function
 
 Function JaLooksLikeText(bytes)
+    ' Same MidB/AscB route as JaBytesToHexPrefix above, with the prefix
+    ' sliced once before the loop (MidB on the whole upload per byte
+    ' would re-convert it up to 512 times per request).
     On Error Resume Next
-    Dim stm, i, limit, b, nonPrintable
-    Set stm = Server.CreateObject("ADODB.Stream")
-    stm.Mode = 3
-    stm.Type = 1
-    stm.Open
-    stm.Write bytes
-    limit = CLng(stm.Size)
+    Dim i, limit, b, nonPrintable, total, head
+    total = LenB(bytes)
+    If Err.Number <> 0 Then
+        Err.Clear
+        JaLooksLikeText = False
+        Exit Function
+    End If
+    limit = total
     If limit > 512 Then limit = 512
+    head = MidB(bytes, 1, limit)
     nonPrintable = 0
-    For i = 0 To limit - 1
-        stm.Position = i
-        b = AscB(stm.Read(1))
-        If b = 0 Then
-            stm.Close
-            Set stm = Nothing
-            JaLooksLikeText = False
-            Exit Function
-        End If
+    JaLooksLikeText = False
+    For i = 1 To limit
+        b = AscB(MidB(head, i, 1))
+        If b = 0 Then Exit Function
         ' allow tab(9), LF(10), CR(13), and printable ASCII/UTF-8 lead bytes
         If b < 7 Or (b > 13 And b < 32) Then
             nonPrintable = nonPrintable + 1
         End If
     Next
-    stm.Close
-    Set stm = Nothing
     If Err.Number <> 0 Then
         Err.Clear
-        JaLooksLikeText = False
         Exit Function
     End If
     On Error GoTo 0

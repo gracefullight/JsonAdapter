@@ -21,6 +21,7 @@ Response.CodePage = 65001
 <!--#include file="inc/ja_db_exec.asp"-->
 <!--#include file="inc/ja_db_paging.asp"-->
 <!--#include file="inc/ja_db.asp"-->
+<!--#include file="inc/ja_upload_helpers.asp"-->
 <!--#include file="inc/ja_v3.asp"-->
 <!--#include file="inc/ja_v3_db.asp"-->
 <!--#include file="config.asp"-->

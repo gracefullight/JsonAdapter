@@ -30,6 +30,12 @@ End Function
 '   "__manifest_broken": True/False, set by the loader every request.
 '   "__manifest_duplicates": a Dictionary name -> True (plus "__count"),
 '     set by the loader every request.
+'   "__manifest_merged": a Dictionary name -> True of the manifest names
+'     this loader already merged into config("queries") on this config.
+'     The loader runs more than once per request (FindQuery, the config
+'     check, keyset resolution), and the merged entries it added look
+'     "inline" on re-entry — without this record every manifest query
+'     would read as a duplicate from the second load on.
 ' JaV3FindQuery runs the loader before a lookup, and the engines ask
 ' JaV3ManifestDuplicate right after it, so both keys are present by the
 ' time either is read; the Exists tests below keep a config that never
@@ -100,7 +106,7 @@ End Function
 Sub JaV3LoadManifest(config)
     Dim pathValue, fullPath, textValue, cachedPath, cachedMtime
     Dim freshText, root, queriesObj, manifestQueries, inlineQueries
-    Dim broken, merged, dups, entry, inlineName, manifestName
+    Dim broken, merged, mergedNow, dups, entry, inlineName, manifestName
     Dim fileMtime, haveMtime, pathChanged, mtimeChanged, statOk
     If config Is Nothing Then Exit Sub
     If Not IsObject(config) Then Exit Sub
@@ -142,14 +148,7 @@ Sub JaV3LoadManifest(config)
     End If
     mtimeChanged = True
     If haveMtime Then
-        If Not IsEmpty(cachedMtime) Then
-            If Not IsNull(cachedMtime) Then
-                On Error Resume Next
-                If CDate(fileMtime) = CDate(cachedMtime) Then mtimeChanged = False
-                If Err.Number <> 0 Then Err.Clear
-                On Error GoTo 0
-            End If
-        End If
+        If JaV3ManifestMtimesEqual(fileMtime, cachedMtime) Then mtimeChanged = False
     End If
 
     ' Fresh text: the cached text when path and mtime are unchanged,
@@ -228,17 +227,32 @@ Sub JaV3LoadManifest(config)
     If broken Then manifestQueries.RemoveAll
 
     ' Build this request's merge: inline definitions keep their slot;
-    ' a manifest-only name joins; a name in both is a duplicate.
+    ' a manifest-only name joins; a name in both is a duplicate. Names
+    ' an earlier load on this same config already merged from the
+    ' manifest ("__manifest_merged") are manifest names, not inline
+    ' ones, however this load is reached.
+    Dim mergedBefore
+    Set mergedBefore = Server.CreateObject("Scripting.Dictionary")
+    If config.Exists("__manifest_merged") Then
+        JaAssign mergedBefore, config("__manifest_merged")
+        If Not JaIsDict(mergedBefore) Then
+            Set mergedBefore = Server.CreateObject("Scripting.Dictionary")
+        End If
+    End If
     Set inlineQueries = Server.CreateObject("Scripting.Dictionary")
     If config.Exists("queries") Then
         Set inlineQueries = config("queries")
     End If
     Set merged = Server.CreateObject("Scripting.Dictionary")
     For Each inlineName In inlineQueries.Keys
-        JaDictSet merged, CStr(inlineName), inlineQueries(inlineName)
+        If Not mergedBefore.Exists(CStr(inlineName)) Then
+            JaDictSet merged, CStr(inlineName), inlineQueries(inlineName)
+        End If
     Next
     Set dups = Server.CreateObject("Scripting.Dictionary")
     dups.Add "__count", 0
+    Set mergedNow = Server.CreateObject("Scripting.Dictionary")
+    mergedNow.Add "__count", 0
     For Each manifestName In manifestQueries.Keys
         If merged.Exists(CStr(manifestName)) Then
             dups.Add CStr(manifestName), True
@@ -246,6 +260,7 @@ Sub JaV3LoadManifest(config)
         Else
             JaAssign entry, manifestQueries(manifestName)
             JaDictSet merged, CStr(manifestName), JaV3ManifestQueryDef(entry)
+            JaDictSet mergedNow, CStr(manifestName), True
         End If
     Next
 
@@ -264,6 +279,8 @@ Sub JaV3LoadManifest(config)
     Next
     JaV3SetManifestDuplicates config, dups
     JaV3SetManifestState config, broken, True
+    If config.Exists("__manifest_merged") Then config.Remove "__manifest_merged"
+    JaDictSet config, "__manifest_merged", mergedNow
 End Sub
 
 ' Resolves a manifest path to the file it names: a rooted (drive or
@@ -319,6 +336,32 @@ Function JaV3ManifestFileMtime(fullPath, ByRef mtimeOut)
     Set fso = Nothing
     On Error GoTo 0
     JaV3ManifestFileMtime = True
+End Function
+
+' True only when both values convert to a Date and are equal. The
+' conversion happens in its own Resume Next block and the result is
+' assigned after it is cleared, never in an If condition: an error
+' inside `If CDate(a) = CDate(b) Then` runs the Then branch, so an
+' unconvertible cached mtime ("") read as "unchanged" and a manifest
+' that appeared later was never picked up until recycle.
+Function JaV3ManifestMtimesEqual(fileMtime, cachedMtime)
+    Dim leftDate, rightDate
+    JaV3ManifestMtimesEqual = False
+    If IsEmpty(fileMtime) Then Exit Function
+    If IsEmpty(cachedMtime) Then Exit Function
+    If IsNull(fileMtime) Then Exit Function
+    If IsNull(cachedMtime) Then Exit Function
+    On Error Resume Next
+    leftDate = CDate(fileMtime)
+    If Err.Number <> 0 Then Err.Clear
+    rightDate = CDate(cachedMtime)
+    If Err.Number <> 0 Then Err.Clear
+    On Error GoTo 0
+    If VarType(leftDate) = vbDate Then
+        If VarType(rightDate) = vbDate Then
+            If leftDate = rightDate Then JaV3ManifestMtimesEqual = True
+        End If
+    End If
 End Function
 
 ' Records this request's broken flag on its config (config state, never
@@ -447,7 +490,14 @@ Function JaV3ManifestStringList(value)
         items(count) = CStr(value(i))
         count = count + 1
     Next
-    JaV3ManifestStringList = items
+    ' An empty list must return a dimensioned empty array: an
+    ' un-dimensioned dynamic array throws on UBound (Err 9), which is
+    ' how "params": [] broke the configuration check on listUsers.
+    If count = 0 Then
+        JaV3ManifestStringList = Array()
+    Else
+        JaV3ManifestStringList = items
+    End If
 End Function
 
 ' A manifest keyset declaration as JaV3Keyset builds it: an array of
@@ -475,7 +525,11 @@ Function JaV3ManifestKeyset(value)
         JaAssign items(count), col
         count = count + 1
     Next
-    JaV3ManifestKeyset = items
+    If count = 0 Then
+        JaV3ManifestKeyset = Array()
+    Else
+        JaV3ManifestKeyset = items
+    End If
 End Function
 
 ' Resolves the connection string a v3 query declares: the query may carry
@@ -560,21 +614,25 @@ Function JaV3DefaultTimeout(config)
     JaV3DefaultTimeout = JaV3TimeoutValue(config("query_timeout"))
 End Function
 
-' The effective per-statement time limit for one query (contract B.3.1):
+' The effective per-statement time limit for one query (contract B.3.1).
+' Named JaV3EffectiveTimeout, never JaV3QueryTimeout: config.asp defines
+' the JaV3QueryTimeout(queryDef, seconds) builder helper, config.asp is
+' included after this file, and VBScript keeps the last definition of a
+' name — the builder shadowed this reader and every execution failed.
 ' the query's own "timeout" entry when it is a positive whole-second
 ' value, else the adapter-wide "query_timeout" default, else 0 (no limit).
-Function JaV3QueryTimeout(config, queryDef)
+Function JaV3EffectiveTimeout(config, queryDef)
     Dim own
-    JaV3QueryTimeout = 0
+    JaV3EffectiveTimeout = 0
     If queryDef Is Nothing Then Exit Function
     If queryDef.Exists("timeout") Then
         own = JaV3TimeoutValue(queryDef("timeout"))
         If own > 0 Then
-            JaV3QueryTimeout = own
+            JaV3EffectiveTimeout = own
             Exit Function
         End If
     End If
-    JaV3QueryTimeout = JaV3DefaultTimeout(config)
+    JaV3EffectiveTimeout = JaV3DefaultTimeout(config)
 End Function
 
 ' Runs a v3 read (B.2.1) over GET. Returns the success body Dictionary, or a
@@ -742,7 +800,7 @@ Function JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText,
             Set JaV3RunReadCore = JaProblemBody(config, 500, "server_error", "Server error", keysetRes("error"))
             Exit Function
         End If
-        Set keysetColumns = keysetRes("columns")
+        JaAssign keysetColumns, keysetRes("columns")
         sizeForKeyset = 20
         Dim keysetDefaultSize, keysetMaxSize
         keysetDefaultSize = 20
@@ -778,7 +836,7 @@ Function JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText,
             End If
             Set cursorDict = cursorRes("values")
         End If
-        Set execRes = JaV3ExecuteKeyset(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), keysetColumns, cursorDict, sizeForKeyset, config, JaV3QueryTimeout(config, queryDef))
+        Set execRes = JaV3ExecuteKeyset(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), keysetColumns, cursorDict, sizeForKeyset, config, JaV3EffectiveTimeout(config, queryDef))
         conn.Close
         Set conn = Nothing
         If execRes("error") <> "" Then
@@ -795,9 +853,9 @@ Function JaV3RunReadCore(config, name, paramsObj, filterObj, pageText, sizeText,
     End If
 
     If wantsPaging Then
-        Set execRes = JaV3ExecutePaged(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), pageApplied, sizeApplied, wantTotal, config, JaV3QueryTimeout(config, queryDef))
+        Set execRes = JaV3ExecutePaged(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), pageApplied, sizeApplied, wantTotal, config, JaV3EffectiveTimeout(config, queryDef))
     Else
-        Set execRes = JaV3ExecuteRead(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), JaV3QueryTimeout(config, queryDef))
+        Set execRes = JaV3ExecuteRead(conn, sql, filterRes("fragment"), bindRes("bindings"), filterRes("values"), JaV3EffectiveTimeout(config, queryDef))
     End If
     conn.Close
     Set conn = Nothing
@@ -1308,7 +1366,9 @@ Function JaV3ParseUploadsClaim(value)
     ReDim Preserve paths(kept - 1)
     res("ok") = True
     res.Add "count", kept
-    res.Add "paths", paths
+    ' The key was seeded Nothing above, so assign (Add would raise
+    ' "already exists" and fail every claim under GoTo 0).
+    res("paths") = paths
     Set JaV3ParseUploadsClaim = res
 End Function
 
@@ -1338,7 +1398,10 @@ Function JaV3ClaimUploads(conn, tableValue, paths, pathCount)
         cmd.Parameters.Append JaCreateParam(cmd, "u" & CStr(i), CStr(paths(i)))
     Next
     On Error Resume Next
-    cmd.Execute , affected, 128 ' adExecuteNoRecords
+    ' Plain Execute with the affected count out (the form the write
+    ' engines use): the adExecuteNoRecords option fails through
+    ' MSDASQL/ODBC with "invalid length reference" on this UPDATE.
+    cmd.Execute affected
     If Err.Number <> 0 Then
         res("error") = Err.Description
         Err.Clear
@@ -1774,7 +1837,7 @@ Function JaV3RunWrite(config, name, paramsObj, uploadsPresent, uploadsPaths, upl
 
     If Not idemPresent Then
         If Not uploadsPresent Then
-            Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config, JaV3QueryTimeout(config, queryDef))
+            Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config, JaV3EffectiveTimeout(config, queryDef))
             conn.Close
             Set conn = Nothing
 
@@ -1810,7 +1873,7 @@ Function JaV3RunWrite(config, name, paramsObj, uploadsPresent, uploadsPaths, upl
         End If
         On Error GoTo 0
 
-        Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config, JaV3QueryTimeout(config, queryDef))
+        Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config, JaV3EffectiveTimeout(config, queryDef))
         Dim claimWriteBody, claimRes
         If execRes("error") <> "" Then
             On Error Resume Next
@@ -1913,7 +1976,7 @@ Function JaV3RunWrite(config, name, paramsObj, uploadsPresent, uploadsPaths, upl
         Exit Function
     End If
 
-    Set writeRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config, JaV3QueryTimeout(config, queryDef))
+    Set writeRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config, JaV3EffectiveTimeout(config, queryDef))
     If CStr(writeRes("error")) <> "" Then
         On Error Resume Next
         conn.RollbackTrans
@@ -2183,7 +2246,7 @@ Function JaV3RunBatch(config, batchValue, uploadsPresent, uploadsPaths, uploadsC
         prepared.Add "sql_" & CStr(i), sqlText
         prepared.Add "bindings_" & CStr(i), bindRes("bindings")
         prepared.Add "expect_" & CStr(i), expectAffected
-        prepared.Add "timeout_" & CStr(i), CLng(JaV3QueryTimeout(config, queryDef))
+        prepared.Add "timeout_" & CStr(i), CLng(JaV3EffectiveTimeout(config, queryDef))
         prepared.Add "name_" & CStr(i), nameValue
         ' Fingerprint step (contract B.2.4): the client's own step shape,
         ' with $insertId references and expect as sent.
@@ -3283,43 +3346,79 @@ Function JaV3B64UrlChar(indexValue)
     End If
 End Function
 
+' The UTF-8 bytes of textValue as a zero-based Variant array of
+' numbers 0..255 (surrogate pairs and lone surrogates read as their
+' U+FFFD replacement, never an error). Hand-rolled because an
+' ADODB.Stream binary read's byte elements cannot be read back in
+' VBScript (Err 13), and JaJsonStringify already emits \uXXXX escapes
+' for anything outside ASCII, so cursor JSON is plain ASCII here.
+Function JaV3Utf8Bytes(textValue)
+    Dim out(), n, i, cp, hi, lo
+    n = 0
+    For i = 1 To Len(textValue)
+        cp = AscW(Mid(textValue, i, 1))
+        ' AscW returns a signed Integer: code units U+8000..U+FFFF (all
+        ' Hangul, and every surrogate half) come back negative and would
+        ' otherwise read as below 128, emitting a negative "byte".
+        If cp < 0 Then cp = cp + 65536
+        If cp >= 55296 And cp <= 56319 Then
+            ' High surrogate: pair it with the following low one, else U+FFFD.
+            hi = cp
+            cp = 65533
+            If i < Len(textValue) Then
+                lo = AscW(Mid(textValue, i + 1, 1))
+                If lo < 0 Then lo = lo + 65536
+                If lo >= 56320 And lo <= 57343 Then
+                    cp = 65536 + (hi - 55296) * 1024 + (lo - 56320)
+                    i = i + 1
+                End If
+            End If
+        ElseIf cp >= 56320 And cp <= 57343 Then
+            cp = 65533
+        End If
+        If cp < 128 Then
+            ReDim Preserve out(n)
+            out(n) = cp
+            n = n + 1
+        ElseIf cp < 2048 Then
+            ReDim Preserve out(n + 1)
+            out(n) = 192 + (cp \ 64)
+            out(n + 1) = 128 + (cp Mod 64)
+            n = n + 2
+        ElseIf cp < 65536 Then
+            ReDim Preserve out(n + 2)
+            out(n) = 224 + (cp \ 4096)
+            out(n + 1) = 128 + ((cp \ 64) Mod 64)
+            out(n + 2) = 128 + (cp Mod 64)
+            n = n + 3
+        Else
+            ReDim Preserve out(n + 3)
+            out(n) = 240 + (cp \ 262144)
+            out(n + 1) = 128 + ((cp \ 4096) Mod 64)
+            out(n + 2) = 128 + ((cp \ 64) Mod 64)
+            out(n + 3) = 128 + (cp Mod 64)
+            n = n + 4
+        End If
+    Next
+    If n = 0 Then
+        JaV3Utf8Bytes = Array()
+    Else
+        JaV3Utf8Bytes = out
+    End If
+End Function
+
 ' Encodes text (the cursor JSON) as unpadded base64url over its UTF-8 bytes:
 ' a non-ASCII column value must survive the round trip exactly.
 Function JaV3Base64UrlEncode(textValue)
-    Dim stream, bytes, total, groups, g, b1, b2, b3, outText
+    Dim bytes, total, groups, g, b1, b2, b3, outText
     JaV3Base64UrlEncode = ""
-    Set stream = Server.CreateObject("ADODB.Stream")
-    On Error Resume Next
-    stream.Type = 2
-    If Err.Number <> 0 Then
-        Err.Clear
-        Set stream = Nothing
-        Exit Function
-    End If
-    stream.Charset = "utf-8"
-    If Err.Number <> 0 Then Err.Clear
-    stream.Open
-    If Err.Number <> 0 Then
-        Err.Clear
-        Set stream = Nothing
-        Exit Function
-    End If
-    stream.WriteText CStr(textValue)
-    If Err.Number <> 0 Then
-        Err.Clear
-        stream.Close
-        Set stream = Nothing
-        Exit Function
-    End If
-    stream.Position = 0
-    stream.Type = 1
-    If Err.Number <> 0 Then Err.Clear
-    bytes = stream.Read
-    stream.Close
-    Set stream = Nothing
-    On Error GoTo 0
-    If IsNull(bytes) Then Exit Function
-    total = UBound(bytes) + 1
+    ' UTF-8 bytes by hand (JaV3Utf8Bytes): ADODB.Stream.Read's byte
+    ' SAFEARRAY elements cannot be read back in VBScript (Err 13 on
+    ' every element access), which broke every minted cursor.
+    bytes = JaV3Utf8Bytes(CStr(textValue))
+    If Not IsArray(bytes) Then Exit Function
+    total = UBound(bytes) - LBound(bytes) + 1
+    If total < 1 Then Exit Function
     groups = (total + 2) \ 3
     outText = ""
     For g = 0 To groups - 1
@@ -3346,34 +3445,23 @@ End Function
 ' outside the alphabet (padding included — minted cursors carry none), a
 ' length of 1 mod 4, or a UTF-8 decode failure.
 Function JaV3Base64UrlDecode(cursorText)
-    Dim s, total, groups, stream, textOut
+    Dim s, total, groups
+    Dim bytes(), byteCount, g, idx, v1, v2, v3, v4, b1, b2, b3
+    Dim haveLow, i, ch
     JaV3Base64UrlDecode = ""
     s = Trim(CStr(cursorText))
     total = Len(s)
     If total < 1 Then Exit Function
     If (total Mod 4) = 1 Then Exit Function
-    Dim i, ch
     For i = 1 To total
         ch = Mid(s, i, 1)
         If JaV3B64UrlValue(ch) < 0 Then Exit Function
     Next
     groups = (total + 3) \ 4
-    Set stream = Server.CreateObject("ADODB.Stream")
-    On Error Resume Next
-    stream.Type = 1
-    If Err.Number <> 0 Then
-        Err.Clear
-        Set stream = Nothing
-        Exit Function
-    End If
-    stream.Open
-    If Err.Number <> 0 Then
-        Err.Clear
-        Set stream = Nothing
-        Exit Function
-    End If
-    Dim g, idx, v1, v2, v3, v4, b1, b2, b3
-    Dim haveLow
+    ' Bytes collected by hand, decoded by JaV3Utf8Text: an ADODB.Stream
+    ' round trip cannot be trusted here (its binary read elements are
+    ' unreadable in VBScript, and WriteText/ReadText reshapes bytes).
+    byteCount = 0
     For g = 0 To groups - 1
         idx = g * 4
         v1 = JaV3B64UrlValue(Mid(s, idx + 1, 1))
@@ -3387,51 +3475,80 @@ Function JaV3Base64UrlDecode(cursorText)
             haveLow = True
         End If
         b1 = v1 * 4 + (v2 \ 16)
-        stream.Write ChrB(b1 And 255)
-        If Err.Number <> 0 Then
-            Err.Clear
-            stream.Close
-            Set stream = Nothing
-            Exit Function
-        End If
+        ReDim Preserve bytes(byteCount)
+        bytes(byteCount) = b1 And 255
+        byteCount = byteCount + 1
         ' The tail group: 2 characters carry 1 byte, 3 characters carry 2.
         If idx + 3 <= total Then
             b2 = (v2 And 15) * 16 + (v3 \ 4)
-            stream.Write ChrB(b2 And 255)
-            If Err.Number <> 0 Then
-                Err.Clear
-                stream.Close
-                Set stream = Nothing
-                Exit Function
-            End If
+            ReDim Preserve bytes(byteCount)
+            bytes(byteCount) = b2 And 255
+            byteCount = byteCount + 1
         End If
         If haveLow Then
             b3 = (v3 And 3) * 64 + v4
-            stream.Write ChrB(b3 And 255)
-            If Err.Number <> 0 Then
-                Err.Clear
-                stream.Close
-                Set stream = Nothing
-                Exit Function
-            End If
+            ReDim Preserve bytes(byteCount)
+            bytes(byteCount) = b3 And 255
+            byteCount = byteCount + 1
         End If
     Next
-    stream.Position = 0
-    stream.Type = 2
-    If Err.Number <> 0 Then Err.Clear
-    stream.Charset = "utf-8"
-    If Err.Number <> 0 Then Err.Clear
-    textOut = stream.ReadText
-    If Err.Number <> 0 Then
-        Err.Clear
-        stream.Close
-        Set stream = Nothing
-        Exit Function
-    End If
-    On Error GoTo 0
-    stream.Close
-    Set stream = Nothing
-    JaV3Base64UrlDecode = CStr(textOut)
+    JaV3Base64UrlDecode = JaV3Utf8Text(bytes)
+End Function
+
+' The text for a UTF-8 byte array (numbers 0..255), or "" when the
+' bytes are not valid UTF-8 (an overlong form, a truncated sequence
+' or a surrogate half included) — the inverse of JaV3Utf8Bytes.
+Function JaV3Utf8Text(bytes)
+    Dim outText, i, n, b0, cp
+    JaV3Utf8Text = ""
+    If Not IsArray(bytes) Then Exit Function
+    n = UBound(bytes) - LBound(bytes) + 1
+    If n < 1 Then Exit Function
+    outText = ""
+    i = LBound(bytes)
+    Do While i <= UBound(bytes)
+        b0 = CLng(bytes(i))
+        If b0 < 128 Then
+            outText = outText & Chr(b0)
+            i = i + 1
+        ElseIf b0 >= 194 And b0 <= 223 Then
+            If i + 1 > UBound(bytes) Then Exit Function
+            If Not JaV3Utf8Cont(bytes(i + 1)) Then Exit Function
+            cp = (b0 And 31) * 64 + (CLng(bytes(i + 1)) And 63)
+            outText = outText & ChrW(cp)
+            i = i + 2
+        ElseIf b0 >= 224 And b0 <= 239 Then
+            If i + 2 > UBound(bytes) Then Exit Function
+            If Not JaV3Utf8Cont(bytes(i + 1)) Then Exit Function
+            If Not JaV3Utf8Cont(bytes(i + 2)) Then Exit Function
+            cp = (b0 And 15) * 4096 + (CLng(bytes(i + 1)) And 63) * 64 + (CLng(bytes(i + 2)) And 63)
+            If cp < 2048 Then Exit Function
+            If cp >= 55296 And cp <= 57343 Then Exit Function
+            outText = outText & ChrW(cp)
+            i = i + 3
+        ElseIf b0 >= 240 And b0 <= 244 Then
+            If i + 3 > UBound(bytes) Then Exit Function
+            If Not JaV3Utf8Cont(bytes(i + 1)) Then Exit Function
+            If Not JaV3Utf8Cont(bytes(i + 2)) Then Exit Function
+            If Not JaV3Utf8Cont(bytes(i + 3)) Then Exit Function
+            cp = (b0 And 7) * 262144 + (CLng(bytes(i + 1)) And 63) * 4096 + (CLng(bytes(i + 2)) And 63) * 64 + (CLng(bytes(i + 3)) And 63)
+            If cp < 65536 Then Exit Function
+            If cp > 1114111 Then Exit Function
+            cp = cp - 65536
+            outText = outText & ChrW(55296 + (cp \ 1024)) & ChrW(56320 + (cp Mod 1024))
+            i = i + 4
+        Else
+            Exit Function
+        End If
+    Loop
+    JaV3Utf8Text = outText
+End Function
+
+Function JaV3Utf8Cont(byteValue)
+    Dim b
+    JaV3Utf8Cont = False
+    b = CLng(byteValue)
+    If b >= 128 And b <= 191 Then JaV3Utf8Cont = True
 End Function
 
 ' Decodes and validates a received keyset cursor (contract B.6): base64url of
@@ -3784,6 +3901,7 @@ Function JaV3ExecuteKeyset(conn, sql, fragment, paramBindings, filterValues, col
             extra("__count") = CLng(extra("__count")) + 1
             terms.Add CStr(termCount), term
             termCount = termCount + 1
+            terms("__count") = termCount
         Next
         condition = " WHERE " & JaJoinParts(terms, " OR ")
     End If

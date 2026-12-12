@@ -127,7 +127,7 @@ this suite complements them by pinning the adapters to each other.
 `run-http.mjs` is plain Node, no new dependencies:
 
 ```
-node conformance/run-http.mjs <base-url> [--reset <reset-url-or-command>]
+node conformance/run-http.mjs <base-url> [--reset <reset-url-or-command>] [--seed-uploads <url>]
 ```
 
 `<base-url>` is the deployed query endpoint, for example
@@ -147,7 +147,20 @@ dialect (`conformance/test/*.sql`) on both the `main` and `other`
 connections' databases if they differ. It must also clear the deployed
 adapter's upload folders (the per-folder directories in its config — for
 the fixture, one directory per folder under its storage root) so uploads
-from earlier cases do not linger. Exit code is non-zero on any failure.
+from earlier cases do not linger. For Classic ASP it must also clear the
+sweep stamp (`Application("ja_uploads_last_sweep")` — the contract's
+at-most-once-per-hour sweep would otherwise stay claimed by an earlier
+upload case and the sweep cases (95/96) could not pass in one run).
+Exit code is non-zero on any failure.
+
+Cases 90–97 carry `seed_uploads`/`seed_files` (tracking rows and files
+the claim/sweep cases start from; the in-process harnesses insert them
+directly). Against a deployed adapter the runner POSTs
+`{"uploads": [...], "files": [...]}` JSON to `--seed-uploads` after the
+reset, before the case's first step; that endpoint must insert the rows
+into the tracking table (`created_at` defaulting to now when a row omits
+it) and create the files in the configured upload folders, then answer
+2xx. Cases without seed data send nothing.
 
 Upload cases are sent to the upload endpoint derived from `<base-url>`:
 the file name's `json_adapter` part becomes `upload` (`.php`/`.asp`
@@ -292,7 +305,14 @@ database; the reset page then executes
    statements one by one (ODBC allows one statement per Execute; strip
    CRs and `--` comment lines when splitting), deletes every file in the
    configured upload folder dirs so uploads from earlier cases do not
-   linger, and answers 200.
+   linger, clears the sweep stamp (`Application("ja_uploads_last_sweep")`
+   — see above), and answers 200. Add a small `seed-uploads.asp` beside
+   it for cases 90–97: it reads the runner's POSTed
+   `{uploads, files}` JSON and inserts the tracking rows (with the
+   row's `created_at`, else now) and creates the seeded files. Generate
+   the config in `manifest-duplicate` mode (above) so case 140's
+   duplicate probe runs on IIS too, and set the deployed copy's paging
+   dialect to `limit` for SQLite.
 5. Serve it: copy the shipped `AppServer\applicationhost.config` from
    the IIS Express extraction, point the site's `physicalPath` at the
    scratch `asp` folder, bind `127.0.0.1` on a free port (e.g. 18080),
@@ -303,7 +323,7 @@ database; the reset page then executes
 6. Run the suite (reset once per case, before its first step):
 
    ```
-   node conformance/run-http.mjs http://127.0.0.1:18080/json_adapter.asp --reset http://127.0.0.1:18080/reset.asp
+   node conformance/run-http.mjs http://127.0.0.1:18080/json_adapter.asp --reset http://127.0.0.1:18080/reset.asp --seed-uploads http://127.0.0.1:18080/seed-uploads.asp
    ```
 
 7. Stop IIS Express when done. Installed tools may stay; remove the
@@ -311,18 +331,31 @@ database; the reset page then executes
 
 The first run of this procedure (2025 / 2026-12-12) found and fixed the
 adapter bugs recorded in `CHANGELOG.md` under "3.2.0"; the suite
-passes 69/69 against IIS Express + SQLite ODBC since. The upload cases
-(70–88) run the same way against `upload.asp`: the generated config's
-upload folders point at writable scratch directories, and the reset page
-clears them between cases. The body-read and batch-read cases (98–114) run
-the same way against `json_adapter.asp` — they are the IIS coverage for the
-ASP body-read change (the Method-POST auth context, the JSON-typed paging
-fields, and the per-entry batch results), since Classic ASP cannot run in
-CI; `scripts/check-asp.py` guards the same behaviours statically. The keyset
-cases (115–130) run the same way — they are the IIS coverage for the ASP
-keyset change (the `after`-presence dispatch, the hand-rolled base64url
-cursor codec, the portable condition bound through the extra-values channel,
-and JaV3KeysetProblems in the configuration check).
+passed 69/69 against IIS Express + SQLite ODBC since. The second run
+(2026-12-12, same machine and tooling, adapter now in `src/adapters/asp`
+served through the shared manifest in `manifest-duplicate` mode) ran all
+140 cases: 17 passed before any fix (153 failures), found the bugs now
+recorded under "Unreleased" in `CHANGELOG.md`, and passes 140/140 since.
+The upload cases (70–88) run the same way against `upload.asp`: the
+generated config's upload folders point at writable scratch
+directories, and the reset page clears them between cases. Upload
+tracking, claiming, and the sweep (89–97) run with a `seed-uploads.asp`
+endpoint beside `reset.asp` (see above). The body-read and batch-read
+cases (98–114) run the same way against `json_adapter.asp` — they are
+the IIS coverage for the ASP body-read change (the Method-POST auth
+context, the JSON-typed paging fields, and the per-entry batch results),
+since Classic ASP cannot run in CI; `scripts/check-asp.py` guards the
+same behaviours statically. The keyset cases (115–130) run the same way
+— they are the IIS coverage for the ASP keyset change (the
+`after`-presence dispatch, the hand-rolled base64url cursor codec, the
+portable condition bound through the extra-values channel, and
+JaV3KeysetProblems in the configuration check). The request-id and
+time-limit cases (131–137) run the same way; a real time limit cannot
+be exercised through the ch-werner SQLite ODBC driver (it accepts
+`CommandTimeout` but does not enforce it — verified by hand with a
+13-second recursive-CTE statement under a 1-second limit), so the
+timeout path stays pinned by each adapter's own tests and
+`scripts/check-asp.py`.
 
 ## Adding a case
 

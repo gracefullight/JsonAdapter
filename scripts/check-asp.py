@@ -503,7 +503,7 @@ else:
     for needle, why in (
         ('total must be true or false', "a bogus total with page present must be refused 400"),
         ("wantTotal = False", "total=false must clear wantTotal"),
-        ("JaV3ExecutePaged(conn, sql, filterRes(\"fragment\"), bindRes(\"bindings\"), filterRes(\"values\"), pageApplied, sizeApplied, wantTotal, config, JaV3QueryTimeout(config, queryDef))", "JaV3RunRead must pass wantTotal and the query time limit to the paged executor"),
+        ("JaV3ExecutePaged(conn, sql, filterRes(\"fragment\"), bindRes(\"bindings\"), filterRes(\"values\"), pageApplied, sizeApplied, wantTotal, config, JaV3EffectiveTimeout(config, queryDef))", "JaV3RunRead must pass wantTotal and the query time limit to the paged executor"),
     ):
         if needle not in runread_body:
             BAD.append(v3_path + ": JaV3RunRead: " + why + ": " + needle)
@@ -1215,6 +1215,132 @@ for needle, why in (
 ):
     if needle not in generator_text_manifest:
         BAD.append(os.path.join(REPO_ROOT, "conformance", "generate-asp-config.mjs") + ": " + why + ": " + needle)
+
+# Second real IIS run (140 conformance cases through IIS Express + SQLite
+# ODBC). Each guard below pins one bug class that run found; the comments
+# name the failure it caused.
+second_run_text = read_text(v3_path)
+# 1. JaV3QueryTimeout is the config builder helper's name (in config.asp,
+#    included AFTER the inc files): VBScript keeps the last definition, so
+#    an adapter function of the same name is shadowed and every timed
+#    execution failed (Err 450). The reader is JaV3EffectiveTimeout.
+if re.search(r"Function JaV3QueryTimeout\s*\(", second_run_text):
+    BAD.append(v3_path + ": JaV3QueryTimeout must not be defined in the adapter (the config builder helper owns the name; the effective-timeout reader is JaV3EffectiveTimeout)")
+check(v3_path, "Function JaV3EffectiveTimeout(config, queryDef)", "effective timeout reader under its non-colliding name")
+check(config_path, "Function JaV3QueryTimeout(queryDef, timeoutSeconds)", "config builder helper keeps the JaV3QueryTimeout name")
+# 2. Empty dynamic arrays: ReDim-inside-loop builders return an
+#    un-dimensioned array for [] and UBound on it throws Err 9 (this killed
+#    the configuration check on every "params": [] query). Each builder
+#    must return Array() when its count is zero.
+for fn_name in ("JaV3ManifestStringList", "JaV3ManifestKeyset"):
+    m = re.search(r"Function " + fn_name + r"\(value\).*?End Function", second_run_text, re.S)
+    if not m or "Array()" not in m.group(0):
+        BAD.append(v3_path + ": " + fn_name + " must return a dimensioned Array() for an empty list (un-dimensioned arrays throw on UBound)")
+# 3. The keyset terms dictionary's __count must track the terms;
+#    JaJoinParts joins 0..__count-1, so a stale 0 produced an empty WHERE.
+if 'terms("__count") = termCount' not in second_run_text:
+    BAD.append(v3_path + ": the keyset condition terms __count must be maintained (JaJoinParts reads it; a stale 0 empties the WHERE clause)")
+# 4. Set cannot assign an array (Err 424): columns must go through JaAssign.
+if 'Set keysetColumns = keysetRes("columns")' in second_run_text:
+    BAD.append(v3_path + ": keyset columns (an array) must be assigned with JaAssign, never Set")
+# 5. A Nothing object passed ByRef raises 91 on entry paths that never
+#    touch uploads; absent uploads travel as Empty.
+v3_dispatcher_path = os.path.join(ROOT, "inc", "ja_v3.asp")
+if "uploadsPaths = Nothing" in read_text(v3_dispatcher_path):
+    BAD.append(v3_dispatcher_path + ": absent uploadsPaths must be Empty, never Nothing (a Nothing ByRef object raises 91 in JaV3RunBatch)")
+# 6. adExecuteNoRecords (option 128) fails through MSDASQL/ODBC with
+#    "invalid length reference" on UPDATE/DELETE; plain Execute is the form.
+for rel in ("inc/ja_v3_db.asp", "inc/ja_upload_v3.asp"):
+    if re.search(r"Execute\s*,.*128", read_text(os.path.join(ROOT, rel))):
+        BAD.append(os.path.join(ROOT, rel) + ": Execute with the adExecuteNoRecords (128) option fails through MSDASQL; use plain Execute")
+# 7. JaV3ParseUploadsClaim seeded res("paths") = Nothing, then Add()ed it:
+#    Add on an existing key raises under GoTo 0 and failed every claim.
+claim_match = re.search(r"Function JaV3ParseUploadsClaim\(value\).*?End Function", second_run_text, re.S)
+if not claim_match or 'res.Add "paths"' in claim_match.group(0):
+    BAD.append(v3_path + ": JaV3ParseUploadsClaim must assign res(\"paths\") (the key is pre-seeded; Add raises already-exists)")
+# 8. Endpoint include completeness: JaResolveRequestId calls JaRandomHex
+#    (ja_upload_helpers) on the query endpoint; the upload endpoint's v3
+#    tracking code needs JaCreateParam (ja_db_exec) and the tracking
+#    helpers (ja_v3_db).
+query_endpoint = read_text(os.path.join(ROOT, "json_adapter.asp"))
+if "ja_upload_helpers.asp" not in query_endpoint:
+    BAD.append(os.path.join(ROOT, "json_adapter.asp") + ": must include ja_upload_helpers.asp (JaResolveRequestId calls JaRandomHex)")
+upload_endpoint = read_text(os.path.join(ROOT, "upload.asp"))
+for needed in ("ja_db_exec.asp", "ja_v3_db.asp"):
+    if needed not in upload_endpoint:
+        BAD.append(os.path.join(ROOT, "upload.asp") + ": must include " + needed + " (v3 upload tracking depends on it)")
+# 9. File content must never pass through a text conversion: the
+#    windows-1252 string-form round trip surfaced the charset's
+#    undefined bytes (0x81/8D/8F/90/9D) however the local decoder maps
+#    them, which corrupts uploads on stacks that map them to the
+#    replacement character. The multipart parser keeps the string form
+#    only to find positions (one char == one byte in a single-byte
+#    charset) and slices part content out of one binary ADODB.Stream
+#    by byte offset: files via CopyTo into a second binary stream,
+#    text fields decoded utf-8 from their slice. Byte inspection
+#    (MIME sniffing) reads single bytes with AscB(MidB(head, i, 1)) /
+#    LenB over a prefix sliced ONCE before the loop — MidB(bytes, i, 1)
+#    inside the loop re-converts the whole upload on every iteration
+#    (up to 16 and 512 full copies per request; seconds of CPU on a
+#    few-MB file, measured on IIS). Array element reads still throw
+#    Err 13, MidB/AscB do not.
+helpers_path = os.path.join(ROOT, "inc", "ja_upload_helpers.asp")
+helpers_text = read_text(helpers_path)
+if "JaByteValueFrom1252Char" in helpers_text:
+    BAD.append(helpers_path + ": the windows-1252 reverse map is gone; byte inspection uses AscB(MidB(head, i, 1))")
+check(helpers_path, "AscB(MidB(head, i, 1))", "MidB/AscB byte inspection for MIME detection over the once-sliced prefix")
+check(helpers_path, "LenB(bytes)", "LenB byte length for MIME detection")
+check(helpers_path, "head = MidB(bytes, 1, limit)", "the inspection prefix must be sliced once before the loop")
+# The whole-upload form must never return inside a loop: MidB(bytes, i, 1)
+# converts the entire byte array on every call. Comments naming the banned
+# form (the rationale above) are excluded; both helpers must slice once.
+code_only_helpers = "\n".join(
+    re.sub(r'"(?:[^"]|"")*"', '""', line).split("'", 1)[0]
+    for line in helpers_text.splitlines()
+)
+if "MidB(bytes, i, 1)" in code_only_helpers:
+    BAD.append(helpers_path + ": MidB(bytes, i, 1) inside the inspection loop re-converts the whole upload per byte; slice the prefix once (head = MidB(bytes, 1, limit)) and read AscB(MidB(head, i, 1))")
+if helpers_text.count("head = MidB(bytes, 1, limit)") != 2:
+    BAD.append(helpers_path + ": JaBytesToHexPrefix and JaLooksLikeText must each slice the prefix once (head = MidB(bytes, 1, limit))")
+multipart_path = os.path.join(ROOT, "inc", "ja_upload_multipart.asp")
+multipart_text = read_text(multipart_path)
+for banned in ("JaIso8859ToBytes", "JaIso8859ToUtf8String"):
+    if banned in multipart_text:
+        BAD.append(multipart_path + ": " + banned + " is gone; file and text content come from a binary CopyTo slice, never a text round trip")
+check(multipart_path, "Function JaStreamSliceBytes", "binary slicing of file content by byte offset")
+check(multipart_path, "Function JaStreamSliceText", "binary slicing of text-field content by byte offset")
+check(multipart_path, "bodyStream.CopyTo", "CopyTo slices from the one binary body stream")
+if 'Charset = "iso-8859-1"' in multipart_text:
+    BAD.append(multipart_path + ": the position string form must stay the single-byte windows-1252 read (iso-8859-1 resurrects the round-trip assumption)")
+if multipart_text.count('Charset = "windows-1252"') < 1:
+    BAD.append(multipart_path + ": JaBytesToIso8859 (the position string form) must read windows-1252")
+# 10. Manifest mtime equality must never live in an If condition under
+#     Resume Next (an error there runs the Then branch and a manifest
+#     that appeared later is never picked up). JaV3ManifestMtimesEqual
+#     converts in its own block and compares plain Dates.
+if re.search(r"If CDate\(fileMtime\) = CDate\(cachedMtime\)", second_run_text):
+    BAD.append(v3_path + ": manifest mtime comparison must go through JaV3ManifestMtimesEqual, never an If CDate comparison under Resume Next")
+check(v3_path, "Function JaV3ManifestMtimesEqual", "safe manifest mtime equality helper")
+# 11. The manifest loader mutates config("queries") in place, so a second
+#     load on the same config reads its own merged entries as inline and
+#     reports every manifest query a duplicate. The merged names are
+#     recorded on the config (__manifest_merged) and excluded.
+if "__manifest_merged" not in second_run_text:
+    BAD.append(v3_path + ": JaV3LoadManifest must record merged names (__manifest_merged) so re-entry on one config stays idempotent")
+# 12. Base64url cursor bytes are built by hand (JaV3Utf8Bytes/Utf8Text);
+#     ADODB.Stream binary reads cannot be element-read (see 9).
+check(v3_path, "Function JaV3Utf8Bytes", "hand-rolled UTF-8 encoder for cursor minting")
+check(v3_path, "Function JaV3Utf8Text", "hand-rolled UTF-8 decoder for cursor decoding")
+if "JaV3Base64UrlEncode" in second_run_text and 'CreateObject("ADODB.Stream")' in second_run_text.split("Function JaV3Base64UrlEncode")[1].split("End Function")[0]:
+    BAD.append(v3_path + ": JaV3Base64UrlEncode must not use ADODB.Stream (its byte elements are unreadable)")
+# 13. Generator: per-folder/per-type variables must be Dim'd (Option
+#     Explicit in the endpoint made every generated config fail at
+#     runtime), and the manifest path resolves repo-relative.
+generator_second = read_text(os.path.join(REPO_ROOT, "conformance", "generate-asp-config.mjs"))
+if "Dim ${varName}" not in generator_second:
+    BAD.append(os.path.join(REPO_ROOT, "conformance", "generate-asp-config.mjs") + ": generated per-folder/per-type variables must be Dim'd (Option Explicit)")
+if "dirname(here)" not in generator_second:
+    BAD.append(os.path.join(REPO_ROOT, "conformance", "generate-asp-config.mjs") + ": the fixture manifest name is repo-relative and must resolve from the repo root, not this directory")
 
 if BAD:
     print("\n".join(BAD))

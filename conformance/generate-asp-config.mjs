@@ -31,8 +31,14 @@ const fixture = JSON.parse(readFileSync(join(here, 'fixture.json'), 'utf8'));
 // copies the manifest next to the endpoint (the path below is the default:
 // the file beside config.asp). An optional third argument overrides the
 // manifest path written into the config.
+// The fixture names the manifest repo-relative ("conformance/manifest.json"),
+// exactly as the in-process harnesses resolve it from the repo root — join it
+// to the parent of this directory, not to this directory itself.
 const manifestFixture = JSON.parse(
-  readFileSync(join(here, fixture.manifest ?? 'manifest.json'), 'utf8'),
+  readFileSync(
+    join(dirname(here), fixture.manifest ?? 'conformance/manifest.json'),
+    'utf8',
+  ),
 );
 const manifestPath = process.argv[4] ?? 'queries.manifest.json';
 
@@ -172,6 +178,10 @@ for (const [folderName, folder] of Object.entries(
   uploadsFixture.folders ?? {},
 )) {
   const varName = `${folderName.replace(/[^A-Za-z0-9_]/g, '')}Folder`;
+  // Declared here, next to its use: JaConfig runs under the endpoint's
+  // Option Explicit, so an undeclared per-folder variable fails every
+  // request at runtime (the example config declares them in its Dim line).
+  lines.push(`    Dim ${varName}`);
   lines.push(
     `    Set ${varName} = Server.CreateObject("Scripting.Dictionary")`,
   );
@@ -188,6 +198,7 @@ lines.push(
 lines.push('    Set types = Server.CreateObject("Scripting.Dictionary")');
 for (const [typeName, type] of Object.entries(uploadsFixture.types ?? {})) {
   const varName = `${typeName.replace(/[^A-Za-z0-9_]/g, '')}Type`;
+  lines.push(`    Dim ${varName}`);
   lines.push(
     `    Set ${varName} = Server.CreateObject("Scripting.Dictionary")`,
   );
