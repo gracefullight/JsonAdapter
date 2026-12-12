@@ -70,7 +70,9 @@ export type TypedFilter<
  * the untyped functions above behave and type exactly as today; this
  * wrapper changes no run-time behaviour (it calls them unchanged).
  */
-export interface TypedJsonAdapter<Q extends { readonly [K in keyof Q]: JsonAdapterQueryDef }> {
+export interface TypedJsonAdapter<
+  Q extends { readonly [K in keyof Q]: JsonAdapterQueryDef },
+> {
   /**
    * Runs a plain read of a declared read query and resolves with its rows
    * (typed when the manifest declares a `row` shape).
