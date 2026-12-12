@@ -80,6 +80,11 @@ export async function query<T = Record<string, unknown>>(
     if (opts.size !== undefined) {
       url = appendParam(url, 'size', String(opts.size));
     }
+    // Only an explicit false is sent: the default (and total: true) request
+    // stays byte-for-byte what it is today (contract B.6).
+    if (opts.total === false) {
+      url = appendParam(url, 'total', 'false');
+    }
   }
 
   const body = await send<{ data: T[]; page?: Paged<T>['page'] }>({

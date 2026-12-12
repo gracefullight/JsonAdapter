@@ -4,6 +4,33 @@
 
 ### Added
 
+* Consistent paging totals and an optional total in protocol v3, in every
+  adapter (PHP, .NET, JSP and Classic ASP) and the client: a paged read now
+  runs its `SELECT COUNT(*) FROM (...)` and its page query on one connection
+  inside one transaction, ended (commit or roll back) on every path, so a
+  write between the two statements can no longer make `total` disagree with
+  the rows. Snapshot isolation (`REPEATABLE READ`) is requested only where
+  the database gives a consistent snapshot without read locks —
+  MySQL/MariaDB (already its default), PostgreSQL and SQLite — detected from
+  what each adapter already knows (PDO driver name, JDBC
+  `DatabaseMetaData` product name, the .NET provider setting, the ADO
+  `"DBMS Name"` property; no new setting). On SQL Server and every other
+  database the default isolation level is kept and never raised, because
+  `REPEATABLE READ` there takes shared locks on everything the COUNT reads;
+  `total` can still drift there under concurrent writes, where
+  `total=false` is recommended when exact totals are not needed. A paged
+  read accepts a `total` query-string field, `"true"` (the default) or
+  `"false"` (case-insensitive; anything else with `page` present is
+  `400 bad_request`; `total` without `page` is ignored exactly as `size`
+  is). With `total=false` no COUNT runs: the adapter fetches `size + 1`
+  rows, returns at most `size`, and answers
+  `{ data, page: { page, size, hasMore } }` with no `total` field. The
+  client gains a `total` paging option (`db.query(..., { total: false })`)
+  and `Page.total`/`Page.hasMore` are optional accordingly; the default
+  client request is byte-for-byte what it was. Existing v3 requests,
+  responses and configurations keep working unchanged, and v2 is untouched.
+  The contract is in `docs/backend-contract.md` B.6 and
+  `docs/openapi-v3.yaml`.
 * Idempotency keys for writes in protocol v3, in every adapter (PHP,
   .NET, JSP and Classic ASP): a write or batch `POST` may carry an
   `Idempotency-Key: <key>` header (1 to 128 visible ASCII characters;

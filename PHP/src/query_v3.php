@@ -132,8 +132,8 @@ function ja_v3_read(array $config, array $query): array
         return [200, ['data' => $statement->fetchAll(PDO::FETCH_ASSOC)]];
     }
 
-    [$page, $size] = $paging;
-    return ja_v3_run_paged($pdo, $sql, $bindings, $page, $size);
+    [$page, $size, $wantTotal] = $paging;
+    return ja_v3_run_paged($pdo, $sql, $bindings, $page, $size, $wantTotal);
 }
 
 /**
@@ -1005,7 +1005,10 @@ function ja_v3_build_filters(array $queryDef, string $sql, array $filters): arra
  * Strict paging (B.6): paging happens only when page is present. page and
  * size must be integers; page < 1, non-integer page/size and size < 1 are
  * refused; size above the maximum is clamped; a missing size uses the
- * default. Returns null when page is absent, array{0: int, 1: int} otherwise.
+ * default. The optional total field is "true" (the default) or "false"
+ * (case-insensitive); any other value is refused, and without page it is
+ * ignored exactly as size is. Returns null when page is absent,
+ * array{0: int, 1: int, 2: bool} otherwise.
  */
 function ja_v3_paging(array $config, array $query): ?array
 {
@@ -1028,7 +1031,25 @@ function ja_v3_paging(array $config, array $query): ?array
             throw new JaV3Problem('Bad request', 400, 'bad_request', 'size must be at least 1');
         }
     }
-    return [$page, min($size, $maxSize)];
+    // total: "true" (default) or "false", case-insensitive; anything else is
+    // refused. Without page this function never runs, so total is ignored
+    // exactly as size is on an unpaged read.
+    $wantTotal = true;
+    if (array_key_exists('total', $query)) {
+        $totalValue = $query['total'];
+        if (!is_string($totalValue) && !is_int($totalValue) && !is_bool($totalValue)) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'total must be true or false');
+        }
+        $totalText = strtolower(trim((string) $totalValue));
+        if ($totalText === 'true') {
+            $wantTotal = true;
+        } elseif ($totalText === 'false') {
+            $wantTotal = false;
+        } else {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'total must be true or false');
+        }
+    }
+    return [$page, min($size, $maxSize), $wantTotal];
 }
 
 function ja_v3_integer(mixed $value, string $what): int
@@ -1045,20 +1066,88 @@ function ja_v3_integer(mixed $value, string $what): int
 /**
  * Runs the filtered query for one page and counts the total over the same
  * filtered query. LIMIT/OFFSET are bound as named parameters too.
+ *
+ * When a total is requested (the default), the COUNT and the page query run
+ * on this one connection inside one transaction, ended on every path
+ * (commit or roll back, including errors), so a concurrent write between
+ * them cannot make total disagree with the rows — on the databases that
+ * give a consistent snapshot without read locks (MySQL/MariaDB
+ * REPEATABLE READ, already its default; PostgreSQL REPEATABLE READ; SQLite,
+ * where a transaction is already a snapshot). On every other driver the
+ * default isolation level is kept: REPEATABLE READ elsewhere (SQL Server)
+ * takes shared locks on everything the COUNT reads and would block writers.
+ * With total=false no COUNT runs at all: size + 1 rows are fetched, at most
+ * size returned, and the envelope carries hasMore instead of total.
  */
-function ja_v3_run_paged(PDO $pdo, string $sql, array $bindings, int $page, int $size): array
+function ja_v3_run_paged(PDO $pdo, string $sql, array $bindings, int $page, int $size, bool $wantTotal = true): array
 {
-    $count = $pdo->prepare('SELECT COUNT(*) FROM (' . $sql . ') AS ja_count');
-    ja_v3_execute($count, $bindings);
-    $total = (int) $count->fetchColumn();
-
     $offset = ($page - 1) * $size;
-    $pageBindings = $bindings + ['ja_limit' => $size, 'ja_offset' => $offset];
-    $statement = $pdo->prepare('SELECT * FROM (' . $sql . ') AS ja_page LIMIT :ja_limit OFFSET :ja_offset');
-    ja_v3_execute($statement, $pageBindings);
+    if (!$wantTotal) {
+        $pageBindings = $bindings + ['ja_limit' => $size + 1, 'ja_offset' => $offset];
+        $statement = $pdo->prepare('SELECT * FROM (' . $sql . ') AS ja_page LIMIT :ja_limit OFFSET :ja_offset');
+        ja_v3_execute($statement, $pageBindings);
+        $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+        $hasMore = count($rows) > $size;
+        if ($hasMore) {
+            $rows = array_slice($rows, 0, $size);
+        }
+        return [200, [
+            'data' => $rows,
+            'page' => ['page' => $page, 'size' => $size, 'hasMore' => $hasMore],
+        ]];
+    }
+
+    $driver = '';
+    try {
+        $driver = strtolower((string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
+    } catch (Throwable) {
+        $driver = '';
+    }
+    $inTransaction = false;
+    try {
+        if ($driver === 'pgsql') {
+            $pdo->beginTransaction(PDO::PGSQL_TRANSACTION_REPEATABLE_READ);
+        } elseif ($driver === 'mysql' || $driver === 'sqlite') {
+            // MySQL/MariaDB REPEATABLE READ is already the default, and a
+            // SQLite transaction is already a snapshot: begin plainly.
+            $pdo->beginTransaction();
+        } else {
+            // Every other driver (SQL Server included, and unknown drivers):
+            // one transaction at the default isolation level — never raised.
+            $pdo->beginTransaction();
+        }
+        $inTransaction = true;
+
+        $count = $pdo->prepare('SELECT COUNT(*) FROM (' . $sql . ') AS ja_count');
+        ja_v3_execute($count, $bindings);
+        $total = (int) $count->fetchColumn();
+
+        $pageBindings = $bindings + ['ja_limit' => $size, 'ja_offset' => $offset];
+        $statement = $pdo->prepare('SELECT * FROM (' . $sql . ') AS ja_page LIMIT :ja_limit OFFSET :ja_offset');
+        ja_v3_execute($statement, $pageBindings);
+        $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+
+        $pdo->commit();
+        $inTransaction = false;
+    } catch (Throwable $e) {
+        if ($inTransaction) {
+            try {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+            } catch (Throwable) {
+                // The original failure is the one to report.
+            }
+            $inTransaction = false;
+        }
+        if ($e instanceof JaV3Problem) {
+            throw $e;
+        }
+        throw new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $e->getMessage());
+    }
 
     return [200, [
-        'data' => $statement->fetchAll(PDO::FETCH_ASSOC),
+        'data' => $rows,
         'page' => ['page' => $page, 'size' => $size, 'total' => $total],
     ]];
 }

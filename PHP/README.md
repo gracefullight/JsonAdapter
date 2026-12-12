@@ -235,7 +235,17 @@ Paging happens only when `page` is present. `page` and `size` must be
 integers; `page < 1`, a non-integer `page`/`size`, or `size < 1` is
 `400 bad_request`. `size` above `paging.max_size` is clamped, `page` is capped
 at 10000, a missing `size` uses `paging.default_size`, and `size` without
-`page` is ignored.
+`page` is ignored. The optional `total` field (`"true"` by default, or
+`"false"`) controls the COUNT: with a total requested the COUNT and the page
+query run on one connection in one transaction (at `REPEATABLE READ` on
+PostgreSQL, where PDO supports it; MySQL/MariaDB defaults to it and SQLite
+transactions are snapshots; every other driver keeps its default isolation
+level, never raised, so `total` can still drift under concurrent writes on
+SQL Server and others — prefer `total=false` there when exact totals are not
+needed). `total=false` runs no COUNT: it fetches `size + 1` rows, returns at
+most `size`, and answers `page.hasMore` with no `total`. Any other `total`
+value with `page` present is `400 bad_request`; `total` without `page` is
+ignored exactly like `size`.
 
 ## Tests
 

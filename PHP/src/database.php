@@ -320,10 +320,18 @@ function ja_open_database(array $host): PDO
         throw new JaError('server error', 'host dsn is missing', 500);
     }
     $options = is_array($host['options'] ?? null) ? $host['options'] : [];
+    // Test seam (V3Test): a truthy ja_test_counting_pdo marker selects the
+    // counting PDO subclass so a test can observe prepared statements and
+    // transaction boundaries. Production configs never carry the marker.
+    $countingPdo = !empty($options['ja_test_counting_pdo']);
+    unset($options['ja_test_counting_pdo']);
     $options[PDO::ATTR_ERRMODE] = PDO::ERRMODE_EXCEPTION;
     $options[PDO::ATTR_DEFAULT_FETCH_MODE] = PDO::FETCH_ASSOC;
     if (!isset($options[PDO::ATTR_EMULATE_PREPARES])) {
         $options[PDO::ATTR_EMULATE_PREPARES] = false;
+    }
+    if ($countingPdo && class_exists('JaV3TestCountingPdo')) {
+        $options[PDO::ATTR_CLASS] = ['JaV3TestCountingPdo'];
     }
     try {
         return new PDO($dsn, $host['user'] ?? null, $host['password'] ?? null, $options);

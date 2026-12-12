@@ -452,6 +452,127 @@ final class V3Test extends TestCase
         self::assertCount(4, $body['data']);
     }
 
+    public function testTotalFalseOnAFullPageReportsHasMoreAndRunsNoCount(): void
+    {
+        // Four rows at size 2: page 1 is full and a third row exists, so the
+        // size + 1 fetch sees more — hasMore true, at most size rows back,
+        // and no total field anywhere.
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '1', 'size' => '2', 'total' => 'false']);
+        self::assertSame(200, $status);
+        self::assertSame([1, 2], array_column($body['data'], 'id'));
+        self::assertSame(['page' => 1, 'size' => 2, 'hasMore' => true], $body['page']);
+
+        // The statement counter proves the COUNT never ran.
+        $this->assertNoCountStatementRan('false');
+    }
+
+    public function testTotalFalseOnTheLastPageReportsNoMore(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '2', 'size' => '2', 'total' => 'false']);
+        self::assertSame(200, $status);
+        self::assertSame([3, 4], array_column($body['data'], 'id'));
+        self::assertSame(['page' => 2, 'size' => 2, 'hasMore' => false], $body['page']);
+    }
+
+    public function testTotalFalseBeyondTheLastPageReportsNoMore(): void
+    {
+        [, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '9', 'size' => '2', 'total' => 'false']);
+        self::assertSame([], $body['data']);
+        self::assertSame(false, $body['page']['hasMore']);
+    }
+
+    public function testTotalTrueIsTheDefaultResponseUnchanged(): void
+    {
+        // Absent and explicit "true" are byte-for-byte the pre-existing
+        // envelope (page/size/total, no hasMore).
+        foreach ([[], ['total' => 'true']] as $extra) {
+            [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'page' => '2', 'size' => '2'] + $extra);
+            self::assertSame(200, $status);
+            self::assertSame(['page' => 2, 'size' => 2, 'total' => 4], $body['page']);
+            self::assertSame([3, 4], array_column($body['data'], 'id'));
+        }
+    }
+
+    public function testDefaultPagedReadRunsCountAndPageInOneTransaction(): void
+    {
+        // A counting PDO subclass records prepare/begin/commit: the default
+        // paged read must prepare COUNT then page inside one transaction.
+        $config = $this->config();
+        $config['hosts']['main']['options'] = ['ja_test_counting_pdo' => true];
+        [, $body] = $this->read($config, ['name' => 'listUsers', 'page' => '1', 'size' => '2']);
+        self::assertSame(4, $body['page']['total']);
+
+        $log = JaV3TestCountingPdo::$lastLog;
+        self::assertNotNull($log);
+        $begins = array_keys(array_filter($log, static fn (string $event): bool => $event === 'begin'));
+        $commits = array_keys(array_filter($log, static fn (string $event): bool => $event === 'commit'));
+        $rollbacks = array_keys(array_filter($log, static fn (string $event): bool => $event === 'rollback'));
+        self::assertCount(1, $begins, 'exactly one transaction: ' . implode(',', $log));
+        self::assertCount(1, $commits);
+        self::assertCount(0, $rollbacks);
+        $countAt = array_search('prepare:' . JaV3TestCountingPdo::COUNT_SQL, $log, true);
+        $pageAt = array_search('prepare:' . JaV3TestCountingPdo::PAGE_SQL, $log, true);
+        self::assertIsInt($countAt);
+        self::assertIsInt($pageAt);
+        self::assertLessThan($countAt, $begins[0]);
+        self::assertLessThan($pageAt, $countAt);
+        self::assertGreaterThan($pageAt, $commits[0]);
+    }
+
+    #[DataProvider('badTotalProvider')]
+    public function testBogusTotalIs400(array $query): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'listUsers'] + $query);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    /** @return array<string, array{0: array<string, string>}> */
+    public static function badTotalProvider(): array
+    {
+        return [
+            'bogus' => [['page' => '1', 'size' => '2', 'total' => 'bogus']],
+            'one' => [['page' => '1', 'size' => '2', 'total' => '1']],
+            'zero' => [['page' => '1', 'size' => '2', 'total' => '0']],
+            'yes' => [['page' => '1', 'size' => '2', 'total' => 'yes']],
+            'empty' => [['page' => '1', 'size' => '2', 'total' => '']],
+        ];
+    }
+
+    public function testTotalWithoutPageIsIgnoredLikeSize(): void
+    {
+        // The documented rule (B.6): without page, total is ignored exactly
+        // as size is — no paging envelope, no refusal, even for bogus values.
+        foreach (['false', 'true', 'bogus'] as $value) {
+            [$status, $body] = $this->read($this->config(), ['name' => 'listUsers', 'total' => $value]);
+            self::assertSame(200, $status, $value);
+            self::assertArrayNotHasKey('page', $body);
+            self::assertCount(4, $body['data']);
+        }
+    }
+
+    /**
+     * Runs a total=false paged read through a counting PDO (the test-only
+     * subclass below, selected by a config marker the adapter reads in
+     * ja_open_database) and asserts no COUNT SQL was prepared.
+     */
+    private function assertNoCountStatementRan(string $totalValue): void
+    {
+        $config = $this->config();
+        $config['hosts']['main']['options'] = ['ja_test_counting_pdo' => true];
+        [$status, $body] = $this->read($config, ['name' => 'listUsers', 'page' => '1', 'size' => '2', 'total' => $totalValue]);
+        self::assertSame(200, $status);
+        self::assertSame(true, $body['page']['hasMore']);
+
+        $log = JaV3TestCountingPdo::$lastLog;
+        self::assertNotNull($log);
+        foreach ($log as $event) {
+            self::assertStringNotContainsString('COUNT(*)', $event, 'total=false must run no COUNT');
+        }
+        // And no transaction is needed when no total is requested.
+        self::assertNotContains('begin', $log);
+    }
+
     #[DataProvider('badPagingProvider')]
     public function testInvalidPagingIs400(array $query): void
     {
@@ -1406,5 +1527,52 @@ final class V3Test extends TestCase
 
         self::assertSame(400, $status);
         self::assertSame('bad_request', $body['code']);
+    }
+}
+
+/**
+ * Test-only PDO subclass selected via PDO::ATTR_CLASS when a test config
+ * carries the ja_test_counting_pdo marker: it records every prepared SQL
+ * string and every transaction boundary, so the paging tests can prove the
+ * COUNT never runs under total=false and that the default COUNT + page run
+ * inside one transaction. The adapter's production code never names it.
+ */
+final class JaV3TestCountingPdo extends PDO
+{
+    public const COUNT_SQL = 'SELECT COUNT(*) FROM (SELECT id, name, age, status FROM users WHERE 1 = 1 ORDER BY id) AS ja_count';
+    public const PAGE_SQL = 'SELECT * FROM (SELECT id, name, age, status FROM users WHERE 1 = 1 ORDER BY id) AS ja_page LIMIT :ja_limit OFFSET :ja_offset';
+
+    /** @var list<string>|null */
+    public static ?array $lastLog = null;
+
+    /** @var list<string> */
+    private array $log = [];
+
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        $this->log[] = 'prepare:' . $query;
+        self::$lastLog = $this->log;
+        return parent::prepare($query, $options);
+    }
+
+    public function beginTransaction(): bool
+    {
+        $this->log[] = 'begin';
+        self::$lastLog = $this->log;
+        return parent::beginTransaction();
+    }
+
+    public function commit(): bool
+    {
+        $this->log[] = 'commit';
+        self::$lastLog = $this->log;
+        return parent::commit();
+    }
+
+    public function rollBack(): bool
+    {
+        $this->log[] = 'rollback';
+        self::$lastLog = $this->log;
+        return parent::rollBack();
     }
 }

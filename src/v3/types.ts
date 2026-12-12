@@ -20,11 +20,19 @@ export interface Filter {
   value: unknown;
 }
 
-/** The paging envelope read responses carry when page was requested. */
+/**
+ * The paging envelope read responses carry when page was requested.
+ * Exactly one of `total` and `hasMore` is present: `total` (the default)
+ * when the read computes the total row count, `hasMore` when the caller
+ * passed `total: false` to skip the COUNT (contract B.6).
+ */
 export interface Page {
   page: number;
   size: number;
-  total: number;
+  /** total rows matching the query; absent when the read ran with `total: false` */
+  total?: number;
+  /** whether another page exists; present only when the read ran with `total: false` */
+  hasMore?: boolean;
 }
 
 /** A paged read result. */
@@ -95,6 +103,13 @@ export interface QueryOptions extends RequestOptions {
   page?: number;
   /** page size; meaningful only with page */
   size?: number;
+  /**
+   * Whether the adapter computes the total row count. The default (`true`)
+   * keeps today's request and response; `false` skips the COUNT, fetches
+   * size + 1 rows and answers `page.hasMore` with no `total` (contract B.6).
+   * Meaningful only with page.
+   */
+  total?: boolean;
 }
 
 /** Options for a write. */

@@ -57,7 +57,8 @@ Function JaHandleQueryV3(config, method)
             Exit Function
         End If
         Set body = JaV3RunRead(config, CStr(Request.QueryString("name")), paramsObj, filterObj, _
-            CStr(Request.QueryString("page")), CStr(Request.QueryString("size")))
+            CStr(Request.QueryString("page")), CStr(Request.QueryString("size")), _
+            CStr(Request.QueryString("total")))
     Else
         ' A malformed Idempotency-Key is refused before anything runs (B.2.4).
         If JaIdempotencyKeyPresent() Then

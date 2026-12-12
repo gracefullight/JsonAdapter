@@ -79,7 +79,15 @@ info:
     - Paging: page/size must be integers; page<1, non-integer page/size, or
       size<1 is 400 bad_request; size above max is clamped to max; page above
       10000 is clamped to 10000; missing size uses default; page.size reports
-      the applied size; size without page is ignored.
+      the applied size; size without page is ignored. The optional total
+      field ("true" default, or "false"; anything else with page present is
+      400 bad_request; ignored without page, like size) skips the COUNT when
+      false: the adapter fetches size+1 rows and answers page.hasMore with no
+      page.total. With a total requested the COUNT and the page query run on
+      one connection in one transaction (snapshot isolation only on
+      MySQL/MariaDB, PostgreSQL and SQLite; SQL Server and others keep the
+      default level, where total can still drift under concurrent writes —
+      prefer total=false there when exact totals are not needed).
     - Success: read {data} or {data,page}; write {affected, insertId?}; upload 201.
     - Errors: RFC 9457 application/problem+json with stable code.
     - Auth hook returns allow/deny/unauthenticated (PHP true/false/null;
@@ -140,7 +148,13 @@ paths:
         page < 1, non-integer page/size, or size < 1 is 400 bad_request; size above
         the configured maximum is clamped to the maximum; page above 10000 is
         clamped to 10000; missing size uses the configured default; size without
-        page is ignored.
+        page is ignored. The optional total field ("true" default or "false";
+        any other value with page present is 400 bad_request; ignored without
+        page like size) controls the COUNT: false runs no COUNT, fetches
+        size+1 rows and returns page.hasMore with no page.total. With a total
+        requested the COUNT and the page query run on one connection in one
+        transaction (snapshot isolation only on MySQL/MariaDB, PostgreSQL and
+        SQLite; SQL Server and others keep the default isolation level).
       parameters:
         - $ref: "#/components/parameters/XJaVersionOptional"
         - name: name
@@ -185,6 +199,26 @@ paths:
           schema:
             type: integer
             minimum: 1
+        - name: total
+          in: query
+          required: false
+          description: |
+            Whether a paged read also computes the total row count. "true"
+            (the default) keeps today's behaviour and response; "false" runs
+            no COUNT, fetches size+1 rows and answers page.hasMore with no
+            page.total. Any other value with page present is 400 bad_request.
+            Without page, total is ignored exactly as size is. With a total
+            requested, the COUNT and the page query run on one connection in
+            one transaction (snapshot isolation only where the database gives
+            a consistent snapshot without read locks: MySQL/MariaDB,
+            PostgreSQL, SQLite; SQL Server and others keep the default level
+            and total can still drift under concurrent writes).
+          schema:
+            type: string
+            enum:
+              - "true"
+              - "false"
+            default: "true"
       responses:
         "200":
           description: Read result (paged or unpaged).
@@ -620,13 +654,20 @@ components:
       description: |
         Paging envelope for v3 reads. Present only when page was requested.
         page.size reports the size actually applied (clamped/defaulted per contract).
+        Exactly one of total and hasMore is present: total (the default
+        response) when the read computes the total row count, hasMore when
+        total=false asked the adapter to skip the COUNT.
       type: object
-      required: [page, size, total]
+      required: [page, size]
       additionalProperties: false
       properties:
         page: { type: integer, minimum: 1 }
         size: { type: integer, minimum: 1 }
         total: { type: integer, minimum: 0 }
+        hasMore: { type: boolean }
+      anyOf:
+        - required: [total]
+        - required: [hasMore]
 
     V3PagedReadSuccess:
       description: v3 read success with paging.

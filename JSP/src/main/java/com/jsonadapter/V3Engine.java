@@ -99,10 +99,26 @@ public final class V3Engine {
 
         String pageRaw = stringField(input.get("page"), "page");
         String sizeRaw = stringField(input.get("size"), "size");
+        String totalRaw = stringField(input.get("total"), "total");
         Long page = pageRaw == null ? null : parsePositiveLong(pageRaw, "page");
         Long size = sizeRaw == null ? null : parsePositiveLong(sizeRaw, "size");
+        boolean wantTotal = true;
+        if (page != null && totalRaw != null) {
+            // total: "true" (the default) or "false", case-insensitive; any
+            // other value is refused (never guessed). Without page, total is
+            // ignored exactly as size is, so it is not validated there.
+            String totalValue = totalRaw.trim().toLowerCase(Locale.ROOT);
+            if ("true".equals(totalValue)) {
+                wantTotal = true;
+            } else if ("false".equals(totalValue)) {
+                wantTotal = false;
+            } else {
+                throw problem(400, "bad_request", "Bad request", "total must be true or false");
+            }
+        }
         if (page == null) {
             size = null; // size without page is ignored
+            totalRaw = null; // total without page is ignored, exactly like size
         }
 
         SqlBinds sql = buildSql(query, name, params, filters);
@@ -110,7 +126,7 @@ public final class V3Engine {
             if (page == null) {
                 return readRows(conn, sql.sql, sql.bindings);
             }
-            return readPaged(conn, sql.sql, sql.bindings, page, size);
+            return readPaged(conn, sql.sql, sql.bindings, page, size, wantTotal);
         } catch (JaException e) {
             throw e;
         } catch (SQLException e) {
@@ -590,7 +606,7 @@ public final class V3Engine {
         }
     }
 
-    private Map<String, Object> readPaged(Connection conn, String sql, List<Object> bindings, long page, Long requestedSize) throws SQLException {
+    private Map<String, Object> readPaged(Connection conn, String sql, List<Object> bindings, long page, Long requestedSize, boolean wantTotal) throws SQLException {
         int maxSize = Math.max(1, config.pagingMaxSize);
         int defaultSize = Math.max(1, config.pagingDefaultSize);
         int size = requestedSize == null ? defaultSize : (int) Math.min(requestedSize, maxSize);
@@ -598,37 +614,147 @@ public final class V3Engine {
         page = Math.min(page, MAX_PAGE);
         long offset = (page - 1) * (long) size;
 
-        long total;
-        String countSql = "SELECT COUNT(*) FROM (" + sql + ") AS ja_count";
-        try (PreparedStatement stmt = conn.prepareStatement(countSql)) {
-            bind(stmt, bindings);
-            try (ResultSet rs = stmt.executeQuery()) {
-                rs.next();
-                total = rs.getLong(1);
+        if (!wantTotal) {
+            // No COUNT at all: fetch size + 1, return at most size, and let
+            // the extra row's presence answer hasMore (contract B.6).
+            String pageSql = "SELECT * FROM (" + sql + ") AS ja_page LIMIT ? OFFSET ?";
+            List<Object> pageBindings = new ArrayList<>(bindings);
+            pageBindings.add(size + 1);
+            pageBindings.add(offset);
+            List<Map<String, Object>> data;
+            try (PreparedStatement stmt = conn.prepareStatement(pageSql)) {
+                bind(stmt, pageBindings);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    data = rows(rs);
+                }
             }
+            boolean hasMore = data.size() > size;
+            if (hasMore) {
+                data = new ArrayList<>(data.subList(0, size));
+            }
+            Map<String, Object> pageInfo = new LinkedHashMap<>();
+            pageInfo.put("page", page);
+            pageInfo.put("size", size);
+            pageInfo.put("hasMore", hasMore);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("data", data);
+            out.put("page", pageInfo);
+            return out;
         }
 
-        String pageSql = "SELECT * FROM (" + sql + ") AS ja_page LIMIT ? OFFSET ?";
-        List<Object> pageBindings = new ArrayList<>(bindings);
-        pageBindings.add(size);
-        pageBindings.add(offset);
-        List<Map<String, Object>> data;
-        try (PreparedStatement stmt = conn.prepareStatement(pageSql)) {
-            bind(stmt, pageBindings);
-            try (ResultSet rs = stmt.executeQuery()) {
-                data = rows(rs);
+        // With a total requested (the default), the COUNT and the page query
+        // run on this one connection inside one transaction, ended on every
+        // path (contract B.6), so a concurrent write between them cannot
+        // make total disagree with the rows. Snapshot isolation is requested
+        // only where the database gives a consistent snapshot without read
+        // locks (MySQL/MariaDB, PostgreSQL, SQLite — detected from the JDBC
+        // DatabaseMetaData product name, the signal this adapter already
+        // has); on every other database, SQL Server included, the default
+        // isolation level is kept and never raised, because REPEATABLE READ
+        // there takes shared locks on everything the COUNT reads.
+        boolean previousAutoCommit = conn.getAutoCommit();
+        int previousIsolation = conn.getTransactionIsolation();
+        int snapshotIsolation = snapshotIsolationFor(conn);
+        boolean committed = false;
+        try {
+            conn.setAutoCommit(false);
+            if (snapshotIsolation != previousIsolation) {
+                conn.setTransactionIsolation(snapshotIsolation);
             }
+            long total;
+            String countSql = "SELECT COUNT(*) FROM (" + sql + ") AS ja_count";
+            try (PreparedStatement stmt = conn.prepareStatement(countSql)) {
+                bind(stmt, bindings);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    rs.next();
+                    total = rs.getLong(1);
+                }
+            }
+
+            String pageSql = "SELECT * FROM (" + sql + ") AS ja_page LIMIT ? OFFSET ?";
+            List<Object> pageBindings = new ArrayList<>(bindings);
+            pageBindings.add(size);
+            pageBindings.add(offset);
+            List<Map<String, Object>> data;
+            try (PreparedStatement stmt = conn.prepareStatement(pageSql)) {
+                bind(stmt, pageBindings);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    data = rows(rs);
+                }
+            }
+
+            conn.commit();
+            committed = true;
+
+            Map<String, Object> pageInfo = new LinkedHashMap<>();
+            pageInfo.put("page", page);
+            pageInfo.put("size", size);
+            pageInfo.put("total", total);
+
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("data", data);
+            out.put("page", pageInfo);
+            return out;
+        } catch (SQLException e) {
+            if (!committed) {
+                try {
+                    conn.rollback();
+                } catch (SQLException ignored) {
+                    // The original failure is the one to report.
+                }
+            }
+            throw e;
+        } finally {
+            // Restore the borrowed connection's mode on every path, so a
+            // pooled connection never inherits manual-transaction mode or a
+            // raised isolation level.
+            try {
+                if (conn.getTransactionIsolation() != previousIsolation) {
+                    conn.setTransactionIsolation(previousIsolation);
+                }
+            } catch (SQLException ignored) {
+                // The close() in the caller returns pooled connections regardless.
+            }
+            restoreAutoCommitQuietly(conn, previousAutoCommit);
         }
+    }
 
-        Map<String, Object> pageInfo = new LinkedHashMap<>();
-        pageInfo.put("page", page);
-        pageInfo.put("size", size);
-        pageInfo.put("total", total);
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("data", data);
-        out.put("page", pageInfo);
-        return out;
+    /**
+     * The transaction isolation a paged read asks for (contract B.6): the
+     * database's REPEATABLE READ — the level at which MySQL/MariaDB (already
+     * its default), PostgreSQL and SQLite give a consistent snapshot without
+     * read locks — when the DatabaseMetaData product name says one of those
+     * three, and the connection's current level otherwise (SQL Server and
+     * every other database keep their default; never raised). An
+     * unreadable product name or an unsupported level also keeps the current
+     * level rather than failing the read.
+     */
+    private static int snapshotIsolationFor(Connection conn) throws SQLException {
+        int current = conn.getTransactionIsolation();
+        String product = "";
+        try {
+            product = conn.getMetaData().getDatabaseProductName();
+        } catch (SQLException | RuntimeException ignored) {
+            return current;
+        }
+        if (product == null) {
+            return current;
+        }
+        String name = product.toLowerCase(Locale.ROOT);
+        boolean snapshotDb = name.contains("mysql") || name.contains("maria")
+                || name.contains("postgresql") || name.contains("sqlite");
+        if (!snapshotDb) {
+            return current;
+        }
+        int repeatableRead;
+        try {
+            repeatableRead = conn.getMetaData().supportsTransactionIsolationLevel(Connection.TRANSACTION_REPEATABLE_READ)
+                    ? Connection.TRANSACTION_REPEATABLE_READ
+                    : current;
+        } catch (SQLException | RuntimeException ignored) {
+            return current;
+        }
+        return repeatableRead;
     }
 
     private Map<String, Object> runWrite(Connection conn, String sql, List<Object> bindings) throws SQLException {
