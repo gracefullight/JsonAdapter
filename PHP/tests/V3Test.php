@@ -513,7 +513,9 @@ final class V3Test extends TestCase
         $cursor = $body['page']['next'];
         self::assertIsString($cursor);
         self::assertMatchesRegularExpression('/^[A-Za-z0-9_-]+$/', $cursor);
-        $decoded = json_decode((string) base64_decode(strtr($cursor, '-_', '+/') . '==', true), true);
+        $standard = strtr($cursor, '-_', '+/');
+        $standard .= str_repeat('=', (4 - strlen($standard) % 4) % 4);
+        $decoded = json_decode((string) base64_decode($standard, true), true);
         self::assertSame(['v' => 1, 'values' => [40, 2]], $decoded);
 
         [$status2, $body2] = $this->read($this->config(), ['name' => 'listUsersKeyset', 'after' => $cursor, 'size' => '2']);

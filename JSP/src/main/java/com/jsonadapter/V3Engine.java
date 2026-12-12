@@ -814,8 +814,19 @@ public final class V3Engine {
     private static String mintCursor(List<AdapterConfig.KeysetColumn> columns, Map<String, Object> row) {
         List<Object> values = new ArrayList<>();
         for (AdapterConfig.KeysetColumn entry : columns) {
+            // Row labels arrive in the database's casing (H2 uppercases
+            // them); look the configured column up case-insensitively,
+            // exactly as the rest of the engine reads labels.
             Object value = row.get(entry.column);
-            if (!row.containsKey(entry.column) || value == null
+            if (!row.containsKey(entry.column)) {
+                for (Map.Entry<String, Object> field : row.entrySet()) {
+                    if (field.getKey() != null && field.getKey().equalsIgnoreCase(entry.column)) {
+                        value = field.getValue();
+                        break;
+                    }
+                }
+            }
+            if (value == null
                     || !(value instanceof String || value instanceof Number || value instanceof Boolean)) {
                 throw problem(500, "server_error", "Server error",
                         "keyset column " + entry.column + " is missing or NULL in a result row");
