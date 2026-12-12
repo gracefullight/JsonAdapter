@@ -4,7 +4,9 @@
   "state": "seed",
   "request": {
     "method": "POST",
-    "body": { "read": { "name": "renameUser", "params": { "name": "x", "id": 1 } } }
+    "body": {
+      "read": { "name": "renameUser", "params": { "name": "x", "id": 1 } }
+    }
   },
   "expect": {
     "status": 405,

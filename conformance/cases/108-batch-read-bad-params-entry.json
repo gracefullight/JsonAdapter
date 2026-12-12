@@ -18,7 +18,11 @@
       "results": [
         {
           "status": 200,
-          "body": { "data": [{ "id": 1, "name": "alice", "age": 30, "status": "active" }] }
+          "body": {
+            "data": [
+              { "id": 1, "name": "alice", "age": 30, "status": "active" }
+            ]
+          }
         },
         {
           "status": 400,
@@ -31,7 +35,11 @@
         },
         {
           "status": 200,
-          "body": { "data": [{ "id": 3, "name": "carol", "age": 20, "status": "inactive" }] }
+          "body": {
+            "data": [
+              { "id": 3, "name": "carol", "age": 20, "status": "inactive" }
+            ]
+          }
         }
       ]
     }

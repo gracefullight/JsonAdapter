@@ -4,7 +4,9 @@
   "state": "seed",
   "request": {
     "method": "POST",
-    "body": { "read": { "name": "listUsers", "params": {}, "page": 1, "size": 2 } }
+    "body": {
+      "read": { "name": "listUsers", "params": {}, "page": 1, "size": 2 }
+    }
   },
   "expect": {
     "status": 200,

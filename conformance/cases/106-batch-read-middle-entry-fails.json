@@ -18,7 +18,9 @@
       "results": [
         {
           "status": 200,
-          "body": { "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }] }
+          "body": {
+            "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+          }
         },
         {
           "status": 404,
@@ -31,7 +33,9 @@
         },
         {
           "status": 200,
-          "body": { "data": [{ "id": 4, "name": "dave", "age": 50, "status": "active" }] }
+          "body": {
+            "data": [{ "id": 4, "name": "dave", "age": 50, "status": "active" }]
+          }
         }
       ]
     }

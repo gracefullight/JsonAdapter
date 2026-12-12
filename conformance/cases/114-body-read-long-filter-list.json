@@ -12,542 +12,302 @@
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           },
           {
             "column": "id",
             "op": "in",
-            "value": [
-              1,
-              2,
-              3
-            ]
+            "value": [1, 2, 3]
           }
         ]
       }
