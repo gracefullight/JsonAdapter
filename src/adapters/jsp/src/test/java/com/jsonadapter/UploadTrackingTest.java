@@ -4,6 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.ExtensionContext;
+import org.junit.jupiter.api.extension.InvocationInterceptor;
+import org.junit.jupiter.api.extension.ReflectiveInvocationContext;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,7 +29,43 @@ import static org.junit.jupiter.api.Assertions.*;
  * pin the JSP-specific edges (a failed recording deletes the file wherever
  * it was dropped, the sweep's static gate, path resolution).
  */
+@ExtendWith(UploadTrackingTest.SweepGateLockExtension.class)
 public class UploadTrackingTest {
+    /**
+     * Holds {@link UploadSweepGateLock#LOCK} across each test's setup, body
+     * and assertions, so the gate reset in {@code setUp} and the uploads
+     * that follow stay atomic against {@code V3ConformanceTest} even if the
+     * suite ever runs in parallel.
+     */
+    static final class SweepGateLockExtension implements InvocationInterceptor {
+        @Override
+        public void interceptTestTemplateMethod(Invocation<Void> invocation,
+                ReflectiveInvocationContext<java.lang.reflect.Method> invocationContext,
+                ExtensionContext extensionContext) throws Throwable {
+            synchronized (UploadSweepGateLock.LOCK) {
+                invocation.proceed();
+            }
+        }
+
+        @Override
+        public void interceptBeforeEachMethod(Invocation<Void> invocation,
+                ReflectiveInvocationContext<java.lang.reflect.Method> invocationContext,
+                ExtensionContext extensionContext) throws Throwable {
+            synchronized (UploadSweepGateLock.LOCK) {
+                invocation.proceed();
+            }
+        }
+
+        @Override
+        public void interceptAfterEachMethod(Invocation<Void> invocation,
+                ReflectiveInvocationContext<java.lang.reflect.Method> invocationContext,
+                ExtensionContext extensionContext) throws Throwable {
+            synchronized (UploadSweepGateLock.LOCK) {
+                invocation.proceed();
+            }
+        }
+    }
+
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String DB_URL = "jdbc:h2:mem:trackingtest;DB_CLOSE_DELAY=-1";
 
@@ -36,6 +76,9 @@ public class UploadTrackingTest {
     void setUp() throws Exception {
         // Reset the sweep gate (a production static) by reflection, so the
         // sweep tests can run in this process without a production seam.
+        // SweepGateLockExtension above holds UploadSweepGateLock across the
+        // whole test, so no parallel gate-touching test can reset or stamp
+        // the gate between this reset and the assertions.
         java.lang.reflect.Field sweepField = UploadHandler.class.getDeclaredField("lastSweepMillis");
         sweepField.setAccessible(true);
         sweepField.setLong(null, 0L);

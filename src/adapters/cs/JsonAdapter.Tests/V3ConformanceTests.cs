@@ -29,6 +29,7 @@ namespace JsonAdapter.Tests;
 /// with the fixture's upload policy, stored into a per-case scratch directory
 /// removed with the factory.
 /// </summary>
+[Collection(UploadSweepCollection.Name)]
 public sealed class V3ConformanceTests
 {
     private static readonly string Root = FindRoot();

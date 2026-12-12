@@ -159,6 +159,21 @@
 
 ### Tests
 
+* The .NET and JSP upload sweep tests can no longer race each other (shared
+  conformance cases 95–96 flaked once in CI and passed on rerun with no code
+  change): the sweep's once-per-interval gate is a static in production
+  (`LastSweep` in .NET, `lastSweepMillis` in JSP), the tests reset it by
+  reflection, and xUnit runs test classes in parallel by default — so a
+  parallel class's reset could discard a sweep's slot claim, or its tracked
+  upload could stamp the gate inside the hour, and the sweep case's upload
+  then skipped its sweep. The two .NET classes that reset the gate
+  (`V3ConformanceTests`, `V3UploadTrackingTests`) now share one xUnit
+  collection with `DisableParallelization = true`, and the two JSP classes
+  (`V3ConformanceTest`, `UploadTrackingTest`) hold a shared test-only lock
+  across each case/test — JSP has no xUnit-style collection, and surefire
+  runs classes sequentially today, so the lock guards a future parallel
+  configuration. No adapter behaviour changes; the reflection resets and
+  the gate itself are untouched.
 * Shared v3 upload conformance cases (conformance/cases 70–88) in every
   adapter's in-process harness (PHP, .NET, JSP) and the HTTP runner
   (`conformance/run-http.mjs`): a valid image upload (201 with the stored
