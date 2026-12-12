@@ -309,19 +309,26 @@ public class V3ConformanceTest {
         if (node.isTextual() && node.asText().contains("$GENERATED_")) {
             // The token may be embedded ("doc/$GENERATED_DOC_TXT"): replace
             // it with the captured path's file name.
-            String replaced = node.asText().replaceAll(
-                    "\\$GENERATED_([A-Za-z0-9]+)_([A-Za-z0-9]+)",
-                    match -> {
-                        String captured = generatedPaths.get(match.group(1).toLowerCase(Locale.ROOT)
-                                + "|" + match.group(2).toLowerCase(Locale.ROOT));
-                        if (captured == null) {
-                            return match.group(0);
-                        }
-                        int slash = captured.lastIndexOf('/');
-                        return slash < 0 ? captured : captured.substring(slash + 1);
-                    });
-            if (!replaced.equals(node.asText())) {
-                return MAPPER.getNodeFactory().textNode(replaced);
+            String text = node.asText();
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("\\$GENERATED_([A-Za-z0-9]+)_([A-Za-z0-9]+)")
+                    .matcher(text);
+            StringBuffer replaced = new StringBuffer();
+            boolean changed = false;
+            while (matcher.find()) {
+                String captured = generatedPaths.get(matcher.group(1).toLowerCase(Locale.ROOT)
+                        + "|" + matcher.group(2).toLowerCase(Locale.ROOT));
+                String replacement = matcher.group(0);
+                if (captured != null) {
+                    int slash = captured.lastIndexOf('/');
+                    replacement = slash < 0 ? captured : captured.substring(slash + 1);
+                    changed = true;
+                }
+                matcher.appendReplacement(replaced, java.util.regex.Matcher.quoteReplacement(replacement));
+            }
+            matcher.appendTail(replaced);
+            if (changed) {
+                return MAPPER.getNodeFactory().textNode(replaced.toString());
             }
         }
         return node;
