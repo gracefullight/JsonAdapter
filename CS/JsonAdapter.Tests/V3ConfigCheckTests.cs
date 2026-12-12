@@ -189,6 +189,14 @@ public sealed class V3ConfigCheckTests
                     break;
                 case "keysetBadOrder":
                     listUsers.Keyset = [new() { Column = "age", Order = "up" }];
+                case "timeoutZero":
+                    getUser.Timeout = 0;
+                    break;
+                case "timeoutNegative":
+                    getUser.Timeout = -5;
+                    break;
+                case "defaultTimeout":
+                    options.V3.QueryTimeout = 0;
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(rule), rule, null);

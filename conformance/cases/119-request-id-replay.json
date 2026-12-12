@@ -4,7 +4,10 @@
   "state": "seed",
   "request": {
     "method": "POST",
-    "headers": { "Idempotency-Key": "conf-order-119", "X-Request-Id": "conf-first-119" },
+    "headers": {
+      "Idempotency-Key": "conf-order-119",
+      "X-Request-Id": "conf-first-119"
+    },
     "body": {
       "name": "insertUser",
       "params": { "name": "eve", "age": 22, "status": "active" }
@@ -12,7 +15,10 @@
   },
   "repeat": {
     "method": "POST",
-    "headers": { "Idempotency-Key": "conf-order-119", "X-Request-Id": "conf-replay-119" },
+    "headers": {
+      "Idempotency-Key": "conf-order-119",
+      "X-Request-Id": "conf-replay-119"
+    },
     "body": {
       "name": "insertUser",
       "params": { "name": "eve", "age": 22, "status": "active" }
@@ -25,7 +31,10 @@
   },
   "expect_repeat": {
     "status": 200,
-    "headers": { "idempotency-replayed": "true", "x-request-id": "conf-replay-119" },
+    "headers": {
+      "idempotency-replayed": "true",
+      "x-request-id": "conf-replay-119"
+    },
     "body": { "affected": 1, "insertId": 5 }
   }
 }

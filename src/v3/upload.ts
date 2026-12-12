@@ -1,4 +1,9 @@
-import { JsonAdapterError, problemError, responseRequestId, transportError } from './error';
+import {
+  JsonAdapterError,
+  problemError,
+  responseRequestId,
+  transportError,
+} from './error';
 import {
   credentialsMode,
   defaultTimeout,
@@ -6,7 +11,7 @@ import {
   resolveHeaders,
   uploadEndpoint,
 } from './settings';
-import { VERSION_HEADER, requestIdHeaders } from './transport';
+import { requestIdHeaders, VERSION_HEADER } from './transport';
 import type { UploadOptions, UploadResult } from './types';
 
 type UploadSource = File | Blob | HTMLInputElement;
@@ -233,7 +238,9 @@ function uploadWithProgress(
             statusText: xhr.statusText,
             headers: {
               get: (name: string) =>
-                name.toLowerCase() === 'x-request-id' ? (xhrRequestId ?? null) : null,
+                name.toLowerCase() === 'x-request-id'
+                  ? (xhrRequestId ?? null)
+                  : null,
             },
           } as unknown as Response;
           if (!response.ok) {
