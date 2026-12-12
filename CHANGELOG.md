@@ -50,6 +50,52 @@
   snippet against the simulation so the examples cannot rot. The
   simulated backend ships only in the site build, never in the npm
   package or the library bundle.
+* The shared query manifest and generated TypeScript types (contract
+  B.3.2/B.3.3), in every adapter (PHP, .NET, JSP, Classic ASP) and the
+  client. One neutral JSON file now holds the v3 query definitions only —
+  per query its `kind`, `connection`, `sql`, `params`, `server_params`,
+  `array_params`, `filters`, `keyset` and `timeout`, exactly the concepts
+  the adapters already have — with a JSON Schema at
+  `docs/query-manifest.schema.json` for editor validation. The file holds
+  no secrets (connections are named); each adapter keeps its connection
+  strings, credentials, upload and idempotency settings in its own config
+  as today. Each adapter can be pointed at a manifest with one setting —
+  PHP `v3.manifest`, .NET `V3.Manifest`, JSP `queryManifest`, Classic ASP
+  `query_manifest` — and loads its queries from there. Queries declared
+  inline keep working alongside it; a name declared in both places is a
+  configuration problem (reported by the configuration check, and that
+  query answers `500 server_error`), and a missing or unparsable manifest
+  is reported by the check and makes only the manifest queries unavailable
+  (`404 unknown_query`) without breaking inline ones. The configuration
+  check (and PHP's `check-config.php`) validates manifest queries with the
+  same rules as inline ones. `conformance/fixture.json` now names
+  `conformance/manifest.json`, and the three in-process harnesses plus the
+  generated Classic ASP config (`manifest-only` mode) load it through each
+  adapter's manifest support, so the shared suite proves all four adapters
+  read the same file the same way (new cases 138–139; Classic ASP is
+  covered by the same cases on IIS via the HTTP runner and by
+  `scripts/check-asp.py` statically).
+  A small Node command shipped with the package (`json-adapter-gen-types`,
+  a bin entry with no runtime dependency) reads a manifest and writes a
+  TypeScript declaration: one entry per query with its kind, its client
+  parameter names (server parameters excluded, array parameters typed as
+  arrays), whether it accepts filters and which columns, and whether it
+  supports keyset paging. The manifest may optionally declare value types
+  (`param_types`) and a read's row shape (`row`) with simple scalar type
+  names; when present the generated types use them, when absent parameters
+  are scalars and rows are records — adapters ignore the hints at run time
+  and the JSON Schema documents them. The client gains a typed entry point
+  (`createTypedClient<Q>()` in `src/v3`) that takes the generated type:
+  with it, `query`, `mutate`, `batch`, `queryAll` and the filter builder
+  accept only declared query names, require the declared parameters,
+  reject unknown ones at compile time, and type the rows when a row shape
+  is declared. Without the generated type everything behaves and types as
+  today; no run-time behaviour changes. Type-level tests
+  (`test/v3-typed.ts`, checked by `tsc`; runtime delegation in
+  `test/v3-typed.test.ts`) prove a wrong name, a missing parameter, an
+  extra parameter and a scalar for an array parameter are compile errors,
+  and a valid call compiles. v2 and existing v3 requests and configs are
+  unchanged.
 
 * Keyset (cursor) paging for v3 reads (contract B.6), in every adapter (PHP,
   .NET, JSP, Classic ASP) and the client. A read query may declare a `keyset`

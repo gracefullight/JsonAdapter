@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/http.php';
 require_once __DIR__ . '/database.php';
+require_once __DIR__ . '/manifest.php';
 require_once __DIR__ . '/query_v3.php';
 
 /**
@@ -151,6 +152,29 @@ function ja_v3_check_config(array $config): array
     $problems = [];
     $hosts = is_array($config['hosts'] ?? null) ? $config['hosts'] : [];
     $queries = is_array($config['v3']['queries'] ?? null) ? $config['v3']['queries'] : [];
+
+    // The shared query manifest (contract B.3.2): a missing or unparsable
+    // manifest is reported (inline queries are still checked and still
+    // serve); manifest queries are checked with the same rules as inline
+    // ones; a name declared in both places is reported once here and is
+    // skipped below, so it is not double-reported as two definitions.
+    $manifest = ja_v3_manifest($config);
+    if ($manifest['problem'] !== null) {
+        $problems[] = $manifest['problem'];
+    }
+    $manifestQueries = $manifest['queries'];
+    foreach ($queries as $name => $_def) {
+        if (array_key_exists((string) $name, $manifestQueries)) {
+            $problems[] = (string) $name . ': the query is declared both inline and in the query manifest.';
+        }
+    }
+    $allQueries = $queries;
+    foreach ($manifestQueries as $name => $queryDef) {
+        if (!array_key_exists((string) $name, $allQueries)) {
+            $allQueries[(string) $name] = $queryDef;
+        }
+    }
+    $queries = $allQueries;
 
     // A configured idempotency table name must be a plain or
     // schema-qualified identifier (the rule ja_v3_idempotency_table applies

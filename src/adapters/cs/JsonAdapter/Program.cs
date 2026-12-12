@@ -20,6 +20,10 @@ var app = builder.Build();
 // keeps serving, and a broken one still answers its existing 500.
 {
     var startupOptions = app.Services.GetRequiredService<IOptionsMonitor<JsonAdapterOptions>>().CurrentValue;
+    // The shared query manifest (contract B.3.2) merges into V3.Queries
+    // before the check and the request path run; a broken manifest leaves
+    // the inline queries serving and is reported by the check below.
+    startupOptions.LoadManifest();
     var startupLog = app.Services.GetRequiredService<JaLogger>();
     foreach (var problem in V3ConfigCheck.Check(startupOptions))
     {

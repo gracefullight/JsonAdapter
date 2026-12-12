@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
@@ -334,6 +336,110 @@ public class V3ConfigCheckTest {
         assertEquals("server_error", broken.get("code").asText());
 
         assertTrue(V3ConfigCheck.check(config).contains("broken: placeholder :undeclared is not declared."));
+    }
+
+    private Path writeManifest(String json) throws Exception {
+        Path path = Files.createTempFile("ja_manifest_", ".json");
+        Files.writeString(path, json);
+        return path;
+    }
+
+    @Test
+    void manifestQueryIsCheckedLikeAnInlineOne() throws Exception {
+        // Contract B.3.2: a manifest-only query loads through
+        // queryManifest + loadManifest and is checked by the same rules.
+        Path path = writeManifest("""
+                {
+                  "queries": {
+                    "manifestUser": {
+                      "kind": "read",
+                      "connection": "main",
+                      "sql": "SELECT id, name FROM users WHERE id = :id",
+                      "params": ["id"],
+                      "param_types": { "id": "number" },
+                      "row": { "id": "number", "name": "string" }
+                    },
+                    "manifestBroken": {
+                      "kind": "read",
+                      "connection": "main",
+                      "sql": "SELECT id FROM users WHERE id = :id AND age = :undeclared",
+                      "params": ["id"]
+                    }
+                  }
+                }
+                """);
+        try {
+            config.queryManifest = path.toString();
+            config.loadManifest(MAPPER);
+            List<String> problems = V3ConfigCheck.check(config);
+            assertTrue(problems.contains("manifestBroken: placeholder :undeclared is not declared."), String.valueOf(problems));
+            assertTrue(problems.stream().noneMatch(p -> p.startsWith("manifestUser:")), String.valueOf(problems));
+
+            // The valid manifest query serves through the engine.
+            JsonNode ok = invoke("GET", "name=manifestUser&params=" + enc("{\"id\":1}"), null);
+            assertEquals("alice", field(ok.get("data").get(0), "name").asText());
+        } finally {
+            Files.deleteIfExists(path);
+        }
+    }
+
+    @Test
+    void duplicateInlineAndManifestQueryIsReportedAndAnswers500() throws Exception {
+        Path path = writeManifest("""
+                {
+                  "queries": {
+                    "getUser": {
+                      "kind": "read",
+                      "connection": "main",
+                      "sql": "SELECT id, name FROM users WHERE id = :id",
+                      "params": ["id"]
+                    }
+                  }
+                }
+                """);
+        try {
+            config.queryManifest = path.toString();
+            config.loadManifest(MAPPER);
+            assertTrue(config.manifestDuplicates.contains("getUser"));
+            assertTrue(V3ConfigCheck.check(config).contains(
+                    "getUser: the query is declared both inline and in the query manifest."),
+                    String.valueOf(V3ConfigCheck.check(config)));
+
+            JsonNode duplicate = invoke("GET", "name=getUser&params=" + enc("{\"id\":1}"), null);
+            assertEquals(500, duplicate.get("status").asInt());
+            assertEquals("server_error", duplicate.get("code").asText());
+        } finally {
+            Files.deleteIfExists(path);
+        }
+    }
+
+    @Test
+    void missingManifestIsReportedAndInlineQueriesStillServe() throws Exception {
+        config.queryManifest = Files.createTempDirectory("ja_no_manifest_").resolve("missing.json").toString();
+        config.loadManifest(MAPPER);
+        assertTrue(config.manifestBroken);
+        assertTrue(V3ConfigCheck.check(config).stream()
+                .anyMatch(p -> p.contains("could not be read or parsed")), String.valueOf(V3ConfigCheck.check(config)));
+
+        JsonNode ok = invoke("GET", "name=getUser&params=" + enc("{\"id\":1}"), null);
+        assertEquals("alice", field(ok.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void unparsableManifestIsReportedAndInlineQueriesStillServe() throws Exception {
+        Path path = writeManifest("not json {");
+        try {
+            config.queryManifest = path.toString();
+            config.loadManifest(MAPPER);
+            assertTrue(config.manifestBroken);
+            assertTrue(V3ConfigCheck.check(config).stream()
+                    .anyMatch(p -> p.contains("could not be read or parsed")), String.valueOf(V3ConfigCheck.check(config)));
+
+            JsonNode ok = invoke("GET", "name=getUser&params=" + enc("{\"id\":1}"), null);
+            assertEquals("alice", field(ok.get("data").get(0), "name").asText());
+        } finally {
+            Files.deleteIfExists(path);
+        }
     }
 
     @Test

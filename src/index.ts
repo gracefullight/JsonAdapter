@@ -70,6 +70,13 @@ export type {
   UploadResult,
 } from './v3/types';
 export { upload } from './v3/upload';
+export { createTypedClient } from './v3/typed';
+export type {
+  JsonAdapterQueryTable,
+  TypedFilter,
+  TypedJsonAdapter,
+  TypedRow,
+} from './v3/typed';
 
 /**
  * Runs a SELECT query through the 2.x (protocol v2) wire format.

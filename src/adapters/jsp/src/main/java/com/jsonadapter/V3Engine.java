@@ -335,6 +335,11 @@ public final class V3Engine {
         if (name == null || name.isBlank()) {
             throw problem(400, "bad_request", "Bad request", "query name is missing");
         }
+        // A name declared both inline and in the shared manifest is a
+        // configuration problem (contract B.3.2): 500, never a guess.
+        if (config.manifestDuplicates.contains(name)) {
+            throw problem(500, "server_error", "Server error", "query " + name + " is declared both inline and in the query manifest");
+        }
         for (AdapterConfig.HostConfig host : config.hosts.values()) {
             AdapterConfig.QueryConfig query = host.queries.get(name);
             if (query != null && query.sql != null && !query.sql.isBlank()) {

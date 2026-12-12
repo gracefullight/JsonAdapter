@@ -149,6 +149,18 @@ return [
     // connection — in ONE transaction (all or nothing; contract B.2.3).
     // See ../../../docs/backend-contract.md Part B.
     'v3' => [
+        // Optional shared query manifest (contract B.3.2): path to one
+        // neutral JSON file whose `queries` object holds the v3 definitions
+        // (kind/connection/sql/params/server_params/array_params/filters/
+        // keyset/timeout) every adapter can load. Connections are named in
+        // the file — no secrets belong there; this config keeps the DSNs,
+        // credentials, upload and idempotency settings. Inline queries below
+        // keep working alongside it; a name declared in both places is a
+        // configuration problem (the check reports it, that query answers
+        // 500). A missing or unparsable manifest is reported by the check
+        // and makes only the manifest queries unavailable. The JSON Schema
+        // lives at ../../../docs/query-manifest.schema.json.
+        // 'manifest' => '/srv/app/queries.manifest.json',
         // Optional default query time limit in whole seconds for every v3
         // query (contract B.3.1); a query's own 'timeout' overrides it.
         // Unset means no limit. PHP enforcement is per PDO driver: pgsql

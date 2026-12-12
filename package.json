@@ -38,7 +38,11 @@
       "default": "./dist/json-adapter.cjs"
     }
   },
+  "bin": {
+    "json-adapter-gen-types": "./bin/json-adapter-gen-types.mjs"
+  },
   "files": [
+    "bin",
     "dist",
     "json_adapter.js",
     "LICENSE",
@@ -49,7 +53,8 @@
   "scripts": {
     "lint": "biome check .",
     "format": "biome check --write .",
-    "test": "vitest run",
+    "test": "vitest run && tsc -p tsconfig.test.json",
+    "gen-types": "node bin/json-adapter-gen-types.mjs",
     "build": "tsup && tsc -p tsconfig.build.json && node scripts/postbuild.mjs",
     "build:site": "node site/build.mjs",
     "prepare": "npm run build",

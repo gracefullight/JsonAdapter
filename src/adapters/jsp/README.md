@@ -176,6 +176,20 @@ A v3 query is a normal entry in `hosts.<name>.queries` that declares `kind`:
 
 v2 entries (`write`, `custom`, positional `?`) keep working unchanged, and a query may be used by both versions when its SQL fits both placeholder styles.
 
+**Shared manifest**: point the top-level `queryManifest` setting at one
+neutral JSON file whose `queries` object holds the same v3 definitions
+(contract B.3.2; the format is
+[../../../docs/query-manifest.schema.json](../../../docs/query-manifest.schema.json)),
+and this adapter loads them at config-load time, onto the host each query's
+`connection` names. The file holds no secrets — connections are named there
+and the DSNs/credentials stay in this config — so a site running JSP and
+another adapter writes the queries once. Inline v3 entries keep working
+alongside it; a name declared in both places is reported by the
+configuration check and answers `500 server_error`, and a missing or
+unparsable manifest is reported by the check and makes only the manifest
+queries unavailable (inline ones keep serving). Manifest queries are
+validated by the check with the same rules as inline ones.
+
 ### v3 requests and responses
 
 ```text

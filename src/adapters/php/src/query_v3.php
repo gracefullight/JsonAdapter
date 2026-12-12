@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/http.php';
 require_once __DIR__ . '/database.php';
+require_once __DIR__ . '/manifest.php';
 require_once __DIR__ . '/check_v3.php';
 
 /**
@@ -109,7 +110,16 @@ function ja_run_query_v3(array $config, string $method, array $query, ?string $r
 function ja_v3_query_definition(array $config, string $name): array
 {
     $queries = is_array($config['v3']['queries'] ?? null) ? $config['v3']['queries'] : [];
-    $queryDef = $queries[$name] ?? null;
+    // The shared manifest (contract B.3.2): a name declared in both places
+    // is a configuration problem and answers 500 — the adapter never
+    // guesses which definition wins. A manifest query resolves exactly
+    // like an inline one; a broken manifest leaves inline queries serving
+    // and its own names unknown (404 below).
+    $manifestQueries = ja_v3_manifest($config)['queries'];
+    if (ja_v3_manifest_duplicate($queries, $manifestQueries, $name)) {
+        throw new JaV3Problem('Server error', 500, 'server_error', "query $name is declared both inline and in the query manifest");
+    }
+    $queryDef = $queries[$name] ?? ($manifestQueries[$name] ?? null);
     if (!is_array($queryDef) || !in_array($queryDef['kind'] ?? null, ['read', 'write'], true)) {
         throw new JaV3Problem('Unknown query', 404, 'unknown_query', "query $name is not configured");
     }

@@ -38,3 +38,10 @@ export type {
   UploadResult,
 } from './types';
 export { upload } from './upload';
+export { createTypedClient } from './typed';
+export type {
+  JsonAdapterQueryTable,
+  TypedJsonAdapter,
+  TypedRow,
+  TypedFilter,
+} from './typed';

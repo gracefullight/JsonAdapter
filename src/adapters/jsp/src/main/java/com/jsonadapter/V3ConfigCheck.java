@@ -110,6 +110,20 @@ public final class V3ConfigCheck {
             return problems;
         }
 
+        // The shared query manifest (contract B.3.2): a missing or
+        // unparsable manifest is reported (inline queries are still checked
+        // and still serve); a name declared in both places is reported
+        // once per such name. Manifest queries were merged into the hosts
+        // at load time, so the per-query loop below checks them with the
+        // same rules as inline ones; a duplicate keeps its inline
+        // definition there (reported here, so it is not double-reported).
+        if (config.manifestBroken) {
+            problems.add("the configured query manifest (" + config.queryManifest + ") could not be read or parsed.");
+        }
+        for (String name : config.manifestDuplicates) {
+            problems.add(name + ": the query is declared both inline and in the query manifest.");
+        }
+
         // A configured idempotency table name must be a plain or
         // schema-qualified identifier (the rule idempotencyTableFor applies
         // at request time); an unset one is fine (keyed writes then refuse
@@ -160,6 +174,12 @@ public final class V3ConfigCheck {
                 String name = entry.getKey();
                 AdapterConfig.QueryConfig query = entry.getValue();
                 if (query == null || !query.isV3()) {
+                    continue;
+                }
+                // A duplicate (contract B.3.2) was already reported above
+                // with its inline definition kept here; checking it again
+                // would double-report the same name.
+                if (config.manifestDuplicates.contains(name)) {
                     continue;
                 }
                 checkQuery(config, name, query, problems);

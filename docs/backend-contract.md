@@ -902,6 +902,144 @@ concept: PHP `v3.query_timeout`, .NET `V3.QueryTimeout`, JSP a top-level
 `queryTimeout`, Classic ASP a top-level `query_timeout` config entry. A
 query's own `timeout` overrides the default. Neither set means no limit,
 exactly as before (B.3.1).
+
+#### B.3.2. The shared query manifest
+
+A site that runs more than one adapter — or moves between adapters — should
+not have to write the same v3 queries in every adapter's config idiom. A
+**query manifest** is one neutral JSON file holding the v3 query definitions
+only, in exactly the concepts of this section:
+
+```json
+{
+  "queries": {
+    "getUser": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, age FROM users WHERE id = :id",
+      "params": ["id"],
+      "param_types": { "id": "number" },
+      "row": { "id": "number", "name": "string", "age": "number" }
+    },
+    "listUsers": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, age FROM users WHERE {filters} ORDER BY id",
+      "params": [],
+      "filters": ["id", "name", "age"]
+    },
+    "getUsersByIds": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, age FROM users WHERE id IN (:ids)",
+      "params": ["ids"],
+      "array_params": ["ids"]
+    },
+    "updateUser": {
+      "kind": "write",
+      "connection": "main",
+      "sql": "UPDATE users SET name = :name WHERE id = :id",
+      "params": ["name", "id"],
+      "timeout": 10
+    }
+  }
+}
+```
+
+- The top level carries one member, `queries`: an object mapping each query
+  name to its definition, with the same fields as B.3 (`kind`, `connection`,
+  `sql`, `params`, `array_params`, `server_params`, `filters`, `keyset`,
+  `timeout`). `params`, `server_params`, `array_params` and `filters` default
+  to empty when absent, exactly as an inline definition that omits them.
+- The manifest holds **no secrets**: a query names its connection by name
+  (`connection`), never by connection string. Each adapter keeps its
+  connection strings, credentials, upload and idempotency settings in its own
+  configuration, exactly as today — those stay out of the manifest. A site
+  that runs two adapters points both at the same file, with the connection
+  names the file uses present in each adapter's own configuration.
+- A query definition MAY also carry two optional **type hints**, used only by
+  the TypeScript generator (B.3.3) and ignored by every adapter at run time:
+  `param_types`, an object mapping a declared client parameter name to a
+  simple scalar type name (`string`, `number`, `boolean`), and `row`, for a
+  read query, an object mapping a result column name to the same simple
+  scalar type names. A hint naming an undeclared parameter, or a value that
+  is not a simple scalar type name, is not a configuration problem — the
+  generator refuses it (B.3.3) and the adapters ignore the hints entirely.
+- The manifest's shape is described by the JSON Schema in
+  [`query-manifest.schema.json`](query-manifest.schema.json) (next to this
+  document), so editors validate a manifest as it is written. The schema
+  documents the type hints as well.
+
+Each adapter MAY be pointed at a manifest file with one setting — the same
+concept in each adapter's config idiom: PHP `v3.manifest` (a filesystem
+path), .NET `V3.Manifest` (a filesystem path), JSP a top-level
+`queryManifest` (a filesystem path), Classic ASP a top-level `query_manifest`
+config entry (a filesystem path). Unset, no manifest is read and every query
+comes from the adapter's own configuration, exactly as before.
+
+Rules, identical in every adapter:
+
+- Queries declared **inline** in the adapter's own configuration keep working
+  unchanged, whether or not a manifest is configured.
+- A name declared **both** inline and in the manifest is a configuration
+  problem: the configuration check reports it, and a request for that name
+  answers `500 server_error` (the adapter never guesses which definition
+  wins). The request is refused before the auth hook decides, like every
+  unknown-name-adjacent configuration error at lookup time.
+- A **missing or unparsable** manifest is reported by the configuration check
+  and makes the manifest queries unavailable — a request for a name only the
+  manifest declared answers `404 unknown_query` — **without breaking inline
+  ones**: inline queries keep serving exactly as before. "Unparsable" means
+  the file cannot be read, is not JSON, or its top level is not an object
+  carrying a `queries` object. A query definition inside an otherwise
+  parsable manifest that is not an object, or carries a field of the wrong
+  shape (a `params` that is not an array of strings, a `timeout` that is not
+  a number, a `keyset` entry that is not an object), is treated as an absent
+  definition: the check reports it, and a request for that name answers
+  `500 server_error` when the definition is present but unusable — adapters
+  either drop the unusable field (leaving a definition the check then
+  reports through the ordinary per-query rules) or refuse the query as
+  `500`; what MUST hold is that an unparsable manifest never breaks inline
+  queries and never silently runs a different query than the file declares.
+- The manifest is read in the adapter's own idiom and cadence: PHP reads it
+  per request (its configuration is re-read per request), .NET and JSP read
+  it when the adapter configuration loads, and Classic ASP reads it on the
+  first v3 request of the application (then caches it in Application state,
+  re-read when the application recycles). Editing the file takes effect on
+  the adapter's next configuration load.
+
+#### B.3.3. Generated TypeScript types
+
+The client package ships a small Node command, `json-adapter-gen-types`
+(basically `node bin/json-adapter-gen-types.mjs <manifest.json>`, no runtime
+dependency), that reads a manifest and writes a TypeScript declaration file:
+one entry per query carrying, for the typed client (Part B.11 in the
+client's `src/v3`):
+
+- the query `kind`;
+- its client parameter names — server parameters excluded — with a declared
+  `param_types` hint applied where present (parameters without a hint are
+  scalars: `string | number | boolean | null`), and array parameters typed
+  as arrays of their scalar type;
+- whether the query accepts filters, and which columns;
+- whether it supports keyset paging (it declares a `keyset`);
+- for a read with a `row` hint, the row shape (otherwise rows are records).
+
+The command refuses (exits non-zero, writes nothing) a manifest it cannot
+read or parse, a query whose `kind` is not `read`/`write`, a `param_types`
+hint naming an undeclared parameter or carrying a value other than `string`,
+`number` or `boolean`, and a `row` hint carrying such a value. Generated
+output is deterministic: queries in manifest order, stable formatting.
+
+The generated type is consumed by a **typed entry point** on the client
+(`src/v3`): with it, `query`, `mutate`, `batch`, `queryAll` and the filter
+builder accept only declared query names, require the declared parameters,
+reject unknown parameters at compile time, and type read rows when a `row`
+shape is declared. Without a generated type everything behaves and is typed
+exactly as today. There is **no run-time behaviour change**: the typed entry
+point issues byte-for-byte the same requests. (The typed client's exact
+generic shape is documented in the README's "Typed queries" section; it is a
+client-side convenience over this manifest, not a wire feature.)
 >>>>>>> f23f7b6 (feat: query time limits and request ids)
 
 The connection a query names MAY declare an idempotency table for keyed writes
@@ -2017,6 +2155,12 @@ every adapter:
   configured for a driver with no enforcement mechanism (sqlite and every
   driver other than pgsql, mysql and sqlsrv) is reported as not enforced —
   the check never lets a site believe a limit holds where it does not.
+- A configured query manifest (B.3.2) is read and validated with the same
+  rules as inline definitions: a missing or unparsable manifest is reported,
+  every manifest query is checked by all the rules above, and a name declared
+  both inline and in the manifest is reported once per such name. The check
+  never fails because the manifest is broken — it reports it and still checks
+  every inline query.
 
 Where the check runs is adapter-defined, but per-request behaviour never
 changes: a valid query keeps working while another is broken, and a broken
@@ -2049,3 +2193,4 @@ no new settings, environment variables or switches.
 17. Keyset (cursor) paging (B.6): a read query may declare `keyset` — 1 to 3 ordered `{column, order}` entries (identifier-pattern columns, `asc`/`desc`; the columns MUST be `NOT NULL` and together unique — end with a unique key). The presence of `after` selects it (`after=`/`null` first page, `after=<cursor>`/`"<cursor>"` later pages; body/batch entries carry it as a JSON string or null); `size` defaults/clamps as in page paging. `after` beside `page` or beside `total` is `400`; `after` on a query without a keyset is `400`; a malformed cursor (not base64url of `{v:1, values:[...]}`, wrong version/arity, a non-scalar or null value) is `400`. Wrap the filtered SQL and add the portable condition `(c1 > ?) OR (c1 = ? AND c2 > ?)` per column direction (`<` for desc), `ORDER BY` the columns with their directions, and a `size + 1` limit in the paging dialect — all cursor values bound, never concatenated, no growing OFFSET, no page clamp, no COUNT. Answer `{data, page:{size, hasMore, next}}` with `next` the opaque cursor (base64url of `{v:1, values:[...]}`) of the last returned row when `hasMore`, else `null`; the cursor is unsigned by design (it can only move the caller's position inside rows its query/filters/server params already allow). A keyset column missing from or NULL in a result row, or a broken keyset declaration used by a keyset read, is `500 server_error`. The configuration check validates the declaration (shape, count, identifier, no duplicate column, direction, read-only).
 18. Query time limits (B.3.1): accept an optional per-query `timeout` and one adapter-wide default (same concept in each adapter's config idiom;unset means no limit, exactly as before; a query's own value wins). The configuration check requires positive integers in whole seconds. Apply the limit per statement with what the platform offers — JDBC `Statement.setQueryTimeout`, ADO.NET `DbCommand.CommandTimeout`, ADO `Command.CommandTimeout`; PHP/PDO has no portable timeout, so apply the database's own mechanism per driver (pgsql `SET LOCAL statement_timeout` inside a transaction, mysql `MAX_EXECUTION_TIME` for SELECTs, the sqlsrv query-timeout attribute) and never claim enforcement the driver does not provide (sqlite and others: not enforced, and the check/README say so). The COUNT and the page query each get the limit; bookkeeping statements never carry it. A statement the driver reports as stopped by the limit answers `504 timeout` (title `Query timeout`) — batch: transaction rolled back, problem carries `step`; batch read: only that entry fails — where it cannot be told apart the existing `500 server_error` stays. No timed-out statement leaves a transaction open: commit or roll back (or discard) on every path.
 19. Request ids (B.8): every v3 response (success, problem, upload, replay) carries `X-Request-Id` — the request's `X-Request-Id` header verbatim when it is 1–64 characters from `A-Z a-z 0-9 . _ -`, otherwise a generated random id (32 lowercase hex from the platform's secure source; Classic ASP `JaRandomHex(16, config)`). The same id appears in every log line for the request and in the auth hook context (`requestId`; PHP/ASP `request_id`). Bodies gain no field; v2 responses are untouched.
+20. Shared query manifest (B.3.2): accept one optional manifest path setting (same concept per adapter: PHP `v3.manifest`, .NET `V3.Manifest`, JSP top-level `queryManifest`, Classic ASP top-level `query_manifest`) naming a neutral JSON file whose `queries` object holds the v3 definitions (kind/connection/sql/params/server_params/array_params/filters/keyset/timeout; `param_types`/`row` type hints are generator-only and ignored at run time). Connections are named, never secret-bearing, in the manifest. Inline queries keep working alongside it; a name declared in both places is reported by the configuration check and answers `500 server_error`. A missing or unparsable manifest is reported by the check, makes manifest queries unavailable (`404 unknown_query`), and never breaks inline queries. The configuration check validates manifest queries with the same rules as inline ones.

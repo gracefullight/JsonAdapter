@@ -213,6 +213,18 @@ v3 queries are declared under `v3.queries.<name>` (see
   matches); everything else stays `500 server_error`.
   A paged read's COUNT and page query each get the limit; a batch step
   stopped by it rolls the whole batch back and carries its `step`.
+- **Shared manifest**: point `v3.manifest` at one neutral JSON file whose
+  `queries` object holds the same definitions (the format is
+  [../../../docs/query-manifest.schema.json](../../../docs/query-manifest.schema.json),
+  contract B.3.2), and this adapter loads its v3 queries from it. The file
+  holds no secrets — connections are named and the DSNs/credentials stay in
+  `config.php` — so a site running PHP and another adapter writes the
+  queries once. Inline `v3.queries` keep working alongside it; a name
+  declared in both places is reported by `check-config.php` and answers
+  `500 server_error`, and a missing or unparsable manifest is reported by
+  the check and makes only the manifest queries unavailable (inline ones
+  keep serving). Manifest queries are validated by the check with the same
+  rules as inline ones.
 - Every v3 response carries `X-Request-Id`: a request header of 1 to 64
   characters from `A-Z a-z 0-9 . _ -` is echoed, anything else generates a
   random id. The same id appears in every log line (as `request_id=`) and in

@@ -239,6 +239,9 @@ JAASSIGN_ARRAY_ALLOWLIST = {
     ("inc/ja_json.asp", "JaAssign items(count), val"),
     ("inc/ja_db_helpers.asp", "JaAssign arr(i), dict(CStr(i))"),
     ("inc/ja_request.asp", "JaAssign arr(i), value(CStr(i))"),
+    # The manifest keyset builder (contract B.3.2) collects column
+    # Dictionaries into a plain array the same deliberate way.
+    ("inc/ja_v3_db.asp", "JaAssign items(count), col"),
 }
 for base, _, names in os.walk(ROOT):
     for name in sorted(names):
@@ -1048,7 +1051,62 @@ if re.search(r"nativeNum\s*=\s*105|errNumber\s*=\s*105|NativeError\).*105", v3_d
 if "JaV3IsTimeoutError" not in v3_db_text or "timeout expired" not in v3_db_text:
     BAD.append(v3_path + ": JaV3IsTimeoutError must recognise ADO error -2 and the timeout wording")
 
+# The shared query manifest (contract B.3.2): the loader (JaV3LoadManifest)
+# reads config("query_manifest") once per application (Application-cached,
+# locked first load), merges manifest queries into config("queries") in the
+# JaV3QueryDef shape (JaV3ManifestQueryDef), keeps inline definitions in
+# their slot and records duplicates (JaV3ManifestDuplicate -> 500 at the
+# three lookup points, step-indexed in the batch), and a broken manifest
+# only sets the broken flag (404 for its names, inline queries serving).
+# The configuration check reports a broken manifest and each duplicate with
+# the same sentences as the other adapters and skips duplicates in its loop.
+for needle, why in (
+    ("Sub JaV3LoadManifest", "the manifest loader must exist"),
+    ("Function JaV3ManifestDuplicate", "the duplicate predicate must exist"),
+    ("Function JaV3ManifestBroken", "the broken-manifest predicate must exist"),
+    ("Function JaV3ManifestQueryDef", "a manifest query must become a JaV3QueryDef-shaped Dictionary"),
+    ("Function JaV3ReadManifestText", "the manifest file reader must exist"),
+    ("ja_v3_manifest_cache", "the merged manifest must cache in Application state"),
+    ("ja_v3_manifest_duplicates", "duplicate names must cache in Application state"),
+    ("ja_v3_manifest_broken", "the broken flag must cache in Application state"),
+    ('config("query_manifest")', "the loader must read the query_manifest config entry"),
+    ("Application.Lock", "the first load must take the Application lock"),
+    ("JaJsonParse(textValue)", "the manifest must parse through the adapter JSON reader"),
+    ("connection_string is never read from the manifest", "the manifest must never carry a connection string"),
+):
+    if needle not in v3_db_text:
+        BAD.append(v3_path + ": " + why + ": " + needle)
+if 'JaV3ManifestDuplicate(config, name)' not in v3_db_text or 'JaV3ManifestDuplicate(config, nameValue)' not in v3_db_text:
+    BAD.append(v3_path + ": read, write and batch must all refuse a duplicate name with 500")
+if "declared both inline and in the query manifest" not in v3_db_text:
+    BAD.append(v3_path + ": a duplicate name must be reported/answered as declared both inline and in the manifest")
+# The loader must never assign through a Dictionary item as a ByRef target
+# and must guard every Exists read of the caches (reading a missing key
+# creates it): JaDictSet for writes, Exists before reads.
+loader_match = re.search(r"Sub JaV3LoadManifest\(config\).*?End Sub", v3_db_text, re.S)
+if not loader_match:
+    BAD.append(v3_path + ": JaV3LoadManifest not found")
+else:
+    loader_body = loader_match.group(0)
+    if "JaAssign merged(" in loader_body or "JaAssign queries(" in loader_body:
+        BAD.append(v3_path + ": JaV3LoadManifest must not JaAssign into a Dictionary item (ByRef); use JaDictSet")
+    if "JaV3ReplayManifest config, loaded" not in loader_body:
+        BAD.append(v3_path + ": JaV3LoadManifest must replay the cached merge into each request config")
+    if "CLng(" not in loader_body:
+        BAD.append(v3_path + ": JaV3LoadManifest must read counts with CLng")
+# The example documents the setting and the generator can emit a
+# manifest-only config.
+check(config_path, "query_manifest", "example manifest path entry")
+generator_text_manifest = read_text(os.path.join(REPO_ROOT, "conformance", "generate-asp-config.mjs"))
+for needle, why in (
+    ("query_manifest", "the generated config must carry the query_manifest entry in manifest-only mode"),
+    ("manifest-only", "the generator must support the manifest-only deployment"),
+    ("manifestFixture", "the generator must read the shared manifest file"),
+):
+    if needle not in generator_text_manifest:
+        BAD.append(os.path.join(REPO_ROOT, "conformance", "generate-asp-config.mjs") + ": " + why + ": " + needle)
+
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; body reads run through the shared read core with method POST and JSON-typed paging (page/size integers, total boolean), batch reads hold 1 to 20 independent entries with no transaction across them, and read shapes classify before the Idempotency-Key gate; tracking statements in every adapter stay portable (integer 0/1 claimed, no SQL LIMIT); keyset paging selects by after-presence, refuses page/total beside it and a missing declaration, validates the cursor (base64url, v=1, arity, scalars) and mints next from the last row (missing/NULL is 500), wraps the filtered SQL with the portable condition and ORDER BY and a size+1 limit with no COUNT, and the configuration check validates the declaration; query time limits apply per statement as CommandTimeout with a 504 timeout where ADO reports it, and the request id resolves once per v3 request and rides responses, logs and the hook context; upload cases: the ASP config generator carries the fixture upload policy and an unknown upload type is 415 unsupported_type; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; body reads run through the shared read core with method POST and JSON-typed paging (page/size integers, total boolean), batch reads hold 1 to 20 independent entries with no transaction across them, and read shapes classify before the Idempotency-Key gate; tracking statements in every adapter stay portable (integer 0/1 claimed, no SQL LIMIT); keyset paging selects by after-presence, refuses page/total beside it and a missing declaration, validates the cursor (base64url, v=1, arity, scalars) and mints next from the last row (missing/NULL is 500), wraps the filtered SQL with the portable condition and ORDER BY and a size+1 limit with no COUNT, and the configuration check validates the declaration; query time limits apply per statement as CommandTimeout with a 504 timeout where ADO reports it, and the request id resolves once per v3 request and rides responses, logs and the hook context; upload cases: the ASP config generator carries the fixture upload policy and an unknown upload type is 415 unsupported_type; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops; the shared query manifest loads once per application (Application-cached, locked first load, JaJsonParse) and merges into config queries with JaDictSet, duplicates answer 500 and report in the check, a broken manifest only sets the broken flag, and the generator can emit a manifest-only config")
