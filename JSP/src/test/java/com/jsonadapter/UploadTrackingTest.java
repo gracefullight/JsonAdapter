@@ -34,7 +34,11 @@ public class UploadTrackingTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        UploadHandler.resetSweepGateForTest();
+        // Reset the sweep gate (a production static) by reflection, so the
+        // sweep tests can run in this process without a production seam.
+        java.lang.reflect.Field sweepField = UploadHandler.class.getDeclaredField("lastSweepMillis");
+        sweepField.setAccessible(true);
+        sweepField.setLong(null, 0L);
         uploadDir = Files.createTempDirectory("ja_track_uploads_");
         config = new AdapterConfig();
         config.debug = false;

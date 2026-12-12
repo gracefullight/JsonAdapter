@@ -284,9 +284,6 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
     /// <summary>The last sweep time (contract B.9.3): a static gate, at most once per fixed 1-hour interval.</summary>
     private static DateTimeOffset LastSweep = DateTimeOffset.MinValue;
 
-    /// <summary>Test seam: resets the sweep gate so a test process can sweep again.</summary>
-    internal static void ResetSweepGateForTest() => LastSweep = DateTimeOffset.MinValue;
-
     /// <summary>
     /// The opportunistic unclaimed-file sweep (contract B.9.3): at most once
     /// per fixed 1-hour interval (a static here), delete unclaimed files

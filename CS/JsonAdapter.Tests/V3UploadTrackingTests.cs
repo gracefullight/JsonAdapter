@@ -154,10 +154,18 @@ public sealed class V3UploadTrackingTests
         await V3Http.AssertProblemAsync(response, 400, "bad_request");
     }
 
+    /// <summary>Resets the sweep gate (a production static) by reflection, so the sweep test can run in-process.</summary>
+    private static void ResetSweepGate()
+    {
+        var field = typeof(UploadHandler).GetField("LastSweep",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        field?.SetValue(null, DateTimeOffset.MinValue);
+    }
+
     [Fact]
     public async Task SweepRemovesOldUnclaimedButNotClaimedOrFresh()
     {
-        UploadHandler.ResetSweepGateForTest();
+        ResetSweepGate();
         using var harness = new UploadHarness(extraConfig: TrackingConfig());
         SeedUploadRow(harness.Factory.DbFile, "doc/old-unclaimed.txt", 0, "2020-01-01 00:00:00");
         SeedUploadRow(harness.Factory.DbFile, "doc/old-claimed.txt", 1, "2020-01-01 00:00:00");
@@ -180,7 +188,7 @@ public sealed class V3UploadTrackingTests
     [Fact]
     public async Task SweepSkipsPathsOutsideTheUploadFolders()
     {
-        UploadHandler.ResetSweepGateForTest();
+        ResetSweepGate();
         using var harness = new UploadHarness(extraConfig: TrackingConfig());
         SeedUploadRow(harness.Factory.DbFile, "../outside.txt", 0, "2020-01-01 00:00:00");
         SeedUploadRow(harness.Factory.DbFile, "doc/../escape.txt", 0, "2020-01-01 00:00:00");

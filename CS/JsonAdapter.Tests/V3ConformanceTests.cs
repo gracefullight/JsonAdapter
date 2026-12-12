@@ -59,7 +59,7 @@ public sealed class V3ConformanceTests
         // request headers itself, so repeat/after steps can run against the
         // same adapter and observe the state the first request left behind.
         // Reseed once, before the first step only.
-        UploadHandler.ResetSweepGateForTest();
+        ResetSweepGate();
         var probe = new JsonAdapterFactory(configureServices: _ => { });
         var dbFile = probe.DbFile;
         var otherFile = dbFile + ".other";
@@ -242,6 +242,18 @@ public sealed class V3ConformanceTests
                 File.WriteAllText(Path.Combine(dir, (string?)file["name"] ?? ""), "seeded");
             }
         }
+    }
+
+    /// <summary>
+    /// Resets the upload sweep's once-per-interval gate (a static in
+    /// production) by reflection, so each case's sweep can run in this test
+    /// process without a production test seam (contract B.9.3).
+    /// </summary>
+    private static void ResetSweepGate()
+    {
+        var field = typeof(UploadHandler).GetField("LastSweep",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        field?.SetValue(null, DateTimeOffset.MinValue);
     }
 
     private static void Reseed(string path)

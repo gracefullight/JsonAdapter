@@ -207,11 +207,6 @@ public final class UploadHandler {
     /** The last sweep time (contract B.9.3): a static gate, at most once per fixed 1-hour interval. */
     private static volatile long lastSweepMillis = 0L;
 
-    /** Test seam: resets the sweep gate so a test process can sweep again. */
-    static void resetSweepGateForTest() {
-        lastSweepMillis = 0L;
-    }
-
     /**
      * The opportunistic unclaimed-file sweep (contract B.9.3): at most once
      * per fixed 1-hour interval (a static here), delete unclaimed files
