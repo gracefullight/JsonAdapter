@@ -1401,7 +1401,6 @@ describe('v3 upload', () => {
   });
 });
 
-
 describe('v3 request ids', () => {
   let db: Db;
   let fetchMock: FetchMock;
@@ -1413,7 +1412,11 @@ describe('v3 request ids', () => {
   });
 
   it('sends a caller requestId as X-Request-Id and exposes the echoed id on the result rows', async () => {
-    const result = db.query('getUser', { id: 7 }, { requestId: 'client-req-1' });
+    const result = db.query(
+      'getUser',
+      { id: 7 },
+      { requestId: 'client-req-1' },
+    );
     await tick();
     expect(headersOf(fetchMock.calls[0].options)['X-Request-Id']).toBe(
       'client-req-1',
@@ -1440,7 +1443,11 @@ describe('v3 request ids', () => {
     );
     await expect(paged).resolves.toMatchObject({ requestId: 'r-1' });
 
-    const mutated = db.mutate('insertUser', { name: 'eve' }, { requestId: 'r-2' });
+    const mutated = db.mutate(
+      'insertUser',
+      { name: 'eve' },
+      { requestId: 'r-2' },
+    );
     await tick();
     expect(headersOf(fetchMock.calls[1].options)['X-Request-Id']).toBe('r-2');
     fetchMock.responses[1].resolve(
@@ -1493,7 +1500,10 @@ describe('v3 request ids', () => {
     const result = db.mutate('insertUser', { name: 'eve' });
     await tick();
     fetchMock.responses[0].resolve(jsonResponse({ affected: 1 }));
-    await expect(result).resolves.toEqual({ affected: 1, requestId: undefined });
+    await expect(result).resolves.toEqual({
+      affected: 1,
+      requestId: undefined,
+    });
   });
 
   it('sends requestId on uploads and exposes the echoed id', async () => {
