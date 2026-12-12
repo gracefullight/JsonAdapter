@@ -223,12 +223,7 @@ export function createTypedClient<
         params,
         options,
       )) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['queryKeysetPages'],
-    where: ((
-      _name: string,
-      column: string,
-      op: FilterOp,
-      value: unknown,
-    ) =>
+    where: ((_name: string, column: string, op: FilterOp, value: unknown) =>
       whereImpl(
         column,
         op,
