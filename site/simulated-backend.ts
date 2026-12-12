@@ -336,7 +336,7 @@ function applyFilters(
           return compareValues(cell, value) <= 0;
         case 'gt':
           return compareValues(cell, value) > 0;
-        case 'ge':
+        case 'gte':
           return compareValues(cell, value) >= 0;
         case 'in':
           return (value as unknown[]).some((item) => valuesEqual(cell, item));
