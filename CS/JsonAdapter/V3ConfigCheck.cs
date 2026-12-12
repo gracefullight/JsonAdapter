@@ -1,0 +1,231 @@
+using System.Text.RegularExpressions;
+
+namespace JsonAdapter;
+
+/// <summary>
+/// The v3 configuration check (docs/backend-contract.md Part B, "configuration
+/// check"): validates every v3 query definition ahead of requests and returns
+/// the complete list of problems — one plain sentence per problem, prefixed
+/// with the query name — instead of reporting the first failure at request
+/// time. The request path is unchanged: QueryEngineV3 keeps refusing the same
+/// broken query with the same 500; this routine only reports the same problems
+/// earlier (logged at application start, never fatal).
+///
+/// The helpers here are the single reading of the placeholder tokens, the
+/// column identifier pattern and the idempotency table identifier pattern;
+/// QueryEngineV3 calls them too, so the two cannot drift.
+/// </summary>
+public static partial class V3ConfigCheck
+{
+    /// <summary>
+    /// The :name tokens of a statement. A double colon is a cast, not a
+    /// parameter; the allowlisted SQL is server-authored, so colons inside
+    /// string literals stay out of scope.
+    /// </summary>
+    [GeneratedRegex(@"(?<!:):[A-Za-z_][A-Za-z0-9_]*")]
+    private static partial Regex NamedParameterPattern();
+
+    /// <summary>The filter column identifier the engine enforces (contract B.5).</summary>
+    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_.]*$")]
+    private static partial Regex ColumnPattern();
+
+    /// <summary>
+    /// The configured idempotency table name (contract B.2.4): a plain or
+    /// schema-qualified identifier, interpolated into the key SQL only after
+    /// this check.
+    /// </summary>
+    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")]
+    private static partial Regex IdempotencyTablePattern();
+
+    /// <summary>The distinct :name placeholder names of a statement, in first-use order, without the colon.</summary>
+    internal static List<string> SqlPlaceholders(string sql)
+    {
+        var names = new List<string>();
+        foreach (Match match in NamedParameterPattern().Matches(sql ?? ""))
+        {
+            var name = match.Value[1..];
+            if (!names.Contains(name))
+            {
+                names.Add(name);
+            }
+        }
+        return names;
+    }
+
+    /// <summary>True when a configured idempotency table name is a valid identifier (contract B.2.4).</summary>
+    internal static bool IdempotencyTableValid(string table) => IdempotencyTablePattern().IsMatch(table);
+
+    /// <summary>True when a filter column name matches the identifier pattern the engine enforces.</summary>
+    internal static bool ColumnValid(string column) => ColumnPattern().IsMatch(column);
+
+    /// <summary>Counts the {filters} markers of a statement.</summary>
+    internal static int CountMarkers(string sql) => CountOccurrences(sql ?? "", "{filters}");
+
+    private static int CountOccurrences(string text, string needle)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += needle.Length;
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// True when a declared parameter name collides with a name the engine
+    /// generates itself: the filter bindings (ja_f0, ja_f1, … — plus their
+    /// BETWEEN/IN splits ja_f0a/ja_f0b/ja_f0_0), the paging bindings
+    /// (ja_limit, ja_offset) and the array-expansion bindings (ja_a1_0, …).
+    /// Binding by that name would silently overwrite the generated value, so
+    /// the check reports it instead — the same ja_f prefix QueryEngineV3
+    /// refuses when a filtered read carries one, and the paging bindings it
+    /// adds under those two exact names.
+    /// </summary>
+    internal static bool ParamNameReserved(string name) =>
+        name is "ja_limit" or "ja_offset" || FilterParamNameReserved(name) || Regex.IsMatch(name, @"^ja_a\d+_\d+$");
+
+    /// <summary>
+    /// True when a name collides with a filter binding QueryEngineV3.BuildFilters
+    /// generates (ja_f&lt;digits&gt;, plus BETWEEN/IN splits ja_f0a/ja_f0b/ja_f0_0
+    /// in the shared families). This is the request path's refusal only: it
+    /// stays no wider than the ja_f guard the branch always had (narrowed to
+    /// the real generated shapes), so a filtered read declaring ja_limit,
+    /// ja_offset or a ja_a… name — reported by the configuration check —
+    /// keeps answering as before instead of becoming a new 500.
+    /// </summary>
+    internal static bool FilterParamNameReserved(string name) =>
+        Regex.IsMatch(name, @"^ja_f\d+(?:[ab]|_\d+)?$");
+
+    /// <summary>
+    /// The complete list of v3 configuration problems: one plain sentence
+    /// each, prefixed with the query name (<c>name: sentence</c>); connection
+    /// problems name the connection instead (<c>connection name: …</c>); the
+    /// paging dialect problem carries no prefix. An empty list means the
+    /// configuration is valid.
+    /// </summary>
+    public static List<string> Check(JsonAdapterOptions config)
+    {
+        var problems = new List<string>();
+
+        // A configured idempotency table name must be a plain or
+        // schema-qualified identifier (the rule IdempotencyTableFor applies
+        // at request time); an unset one is fine (keyed writes then refuse
+        // 400).
+        foreach (var (connectionName, connection) in config.V3.Connections)
+        {
+            var table = connection.IdempotencyTable;
+            if (!string.IsNullOrEmpty(table) && !IdempotencyTableValid(table))
+            {
+                problems.Add($"connection {connectionName}: the configured idempotency table name is not a valid identifier.");
+            }
+        }
+
+        // The paging dialect (.NET Paging.Dialect, Classic ASP
+        // paging.dialect) must name a known dialect; adapters without the
+        // setting page with LIMIT/OFFSET only. An unknown value falls back
+        // to LIMIT at request time (V3PortabilityTests), so this only
+        // reports it.
+        var dialect = (config.Paging.Dialect ?? "").Trim().ToLowerInvariant();
+        if (dialect.Length > 0 && dialect is not ("limit" or "offset_fetch"))
+        {
+            problems.Add($"the configured paging dialect \"{config.Paging.Dialect}\" is not valid; use \"limit\" or \"offset_fetch\".");
+        }
+
+        foreach (var (name, queryDef) in config.V3.Queries)
+        {
+            var kind = queryDef.Kind;
+            if (kind is not ("read" or "write"))
+            {
+                problems.Add($"{name}: kind must be read or write.");
+            }
+            var sql = queryDef.Sql ?? "";
+            var hasSql = !string.IsNullOrWhiteSpace(sql);
+            if (!hasSql)
+            {
+                problems.Add($"{name}: sql is missing or empty.");
+            }
+            var connection = queryDef.Connection ?? "";
+            if (connection.Length == 0 || !config.V3.Connections.ContainsKey(connection))
+            {
+                problems.Add($"{name}: the connection it names does not exist.");
+            }
+
+            var declared = queryDef.Params ?? [];
+            var serverDeclared = queryDef.ServerParams ?? [];
+            var arrayDeclared = queryDef.ArrayParams ?? [];
+            foreach (var serverName in serverDeclared)
+            {
+                if (declared.Contains(serverName))
+                {
+                    problems.Add($"{name}: server parameter {serverName} is also declared as a client parameter.");
+                }
+            }
+            foreach (var arrayName in arrayDeclared)
+            {
+                if (!declared.Contains(arrayName))
+                {
+                    problems.Add($"{name}: array parameter {arrayName} is not a declared client parameter.");
+                }
+                else if (serverDeclared.Contains(arrayName))
+                {
+                    problems.Add($"{name}: array parameter {arrayName} is also declared as a server parameter.");
+                }
+            }
+            foreach (var parameter in declared.Concat(serverDeclared))
+            {
+                if (ParamNameReserved(parameter))
+                {
+                    problems.Add($"{name}: parameter {parameter} collides with a name the engine generates.");
+                }
+            }
+
+            var filters = queryDef.Filters ?? [];
+            var markerCount = hasSql ? CountMarkers(sql) : 0;
+            if (kind == "write" && markerCount > 0)
+            {
+                problems.Add($"{name}: a write query must not contain a {{filters}} marker.");
+            }
+            if (kind == "read")
+            {
+                if (filters.Count > 0 && markerCount != 1)
+                {
+                    problems.Add($"{name}: a read that lists filter columns must contain exactly one {{filters}} marker.");
+                }
+                if (markerCount > 0 && filters.Count == 0)
+                {
+                    problems.Add($"{name}: a read with a {{filters}} marker must list at least one filter column.");
+                }
+            }
+            foreach (var column in filters)
+            {
+                if (!ColumnValid(column))
+                {
+                    problems.Add($"{name}: filter column {column} is not a valid identifier.");
+                }
+            }
+
+            if (hasSql)
+            {
+                var placeholders = SqlPlaceholders(sql);
+                foreach (var placeholder in placeholders)
+                {
+                    if (!declared.Contains(placeholder) && !serverDeclared.Contains(placeholder))
+                    {
+                        problems.Add($"{name}: placeholder :{placeholder} is not declared.");
+                    }
+                }
+                foreach (var parameter in declared.Concat(serverDeclared))
+                {
+                    if (!placeholders.Contains(parameter))
+                    {
+                        problems.Add($"{name}: declared parameter {parameter} is not used in the sql.");
+                    }
+                }
+            }
+        }
+
+        return problems;
+    }
+}

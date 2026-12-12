@@ -33,7 +33,10 @@ import java.util.regex.Pattern;
  */
 public final class V3Engine {
     private static final ObjectMapper MAPPER = HttpSupport.mapper();
-    private static final Pattern COLUMN_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_.]*$");
+    // The column identifier pattern and the idempotency identifier pattern
+    // live in V3ConfigCheck (the configuration check shares them, so the
+    // request path and the check cannot drift).
+    private static final Pattern COLUMN_PATTERN = V3ConfigCheck.COLUMN_PATTERN;
     private static final Pattern INTEGER_PATTERN = Pattern.compile("^-?\\d+$");
     /** The page upper bound v2 applies (QueryEngine.MAX_PAGE); the contract keeps it for v3. */
     private static final int MAX_PAGE = 10000;
@@ -979,13 +982,9 @@ public final class V3Engine {
     }
 
     private static int countOccurrences(String haystack, String needle) {
-        int count = 0;
-        int idx = 0;
-        while ((idx = haystack.indexOf(needle, idx)) >= 0) {
-            count++;
-            idx += needle.length();
-        }
-        return count;
+        // The {filters} marker count is shared with the configuration check
+        // (V3ConfigCheck.countMarkers), so the two cannot drift.
+        return V3ConfigCheck.countMarkers(haystack);
     }
 
     private static boolean isNameStart(char c) {
@@ -1281,7 +1280,8 @@ public final class V3Engine {
 
     // --- idempotency keys (contract B.2.4) -----------------------------------
 
-    private static final Pattern IDENTIFIER_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$");
+    // The idempotency table identifier pattern lives in V3ConfigCheck
+    // (idempotencyTableValid); the check and the request path share it.
 
     /**
      * The Idempotency-Key header of a write request, validated. Null when the
@@ -1317,7 +1317,7 @@ public final class V3Engine {
             throw problem(400, "bad_request", "Bad request",
                     "Idempotency-Key sent but no idempotency table is configured for this connection");
         }
-        if (!IDENTIFIER_PATTERN.matcher(table).matches()) {
+        if (!V3ConfigCheck.idempotencyTableValid(table)) {
             throw problem(500, "server_error", "Server error", "configured idempotency table name is not a valid identifier");
         }
         return table;

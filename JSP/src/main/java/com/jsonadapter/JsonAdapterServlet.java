@@ -31,6 +31,19 @@ public class JsonAdapterServlet extends HttpServlet {
             JsonAdapterAuthorizer auth = loadAuth(config);
             engine = new QueryEngine(config, auth);
             v3Engine = new V3Engine(config, auth);
+            // The v3 configuration check (docs/backend-contract.md, Part B):
+            // every v3 query definition is validated at servlet init and each
+            // problem is logged, so a broken config is visible before the
+            // first request. Init never fails because of the check: a valid
+            // query keeps serving, and a broken one still answers its
+            // existing 500.
+            try {
+                for (String problem : V3ConfigCheck.check(config)) {
+                    HttpSupport.logConfigProblem(config, problem);
+                }
+            } catch (RuntimeException checkFailure) {
+                HttpSupport.log(config, "v3 configuration check failed", String.valueOf(checkFailure.getMessage()));
+            }
         } catch (Exception e) {
             throw new ServletException("Failed to initialize JsonAdapterServlet", e);
         }

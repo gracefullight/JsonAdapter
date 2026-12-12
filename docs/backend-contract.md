@@ -1399,6 +1399,41 @@ Cache-Control: no-store
 }
 ```
 
+### Configuration check
+
+Every adapter MUST provide one validation routine that checks every v3 query
+definition ahead of requests and returns the complete list of problems — the
+query name plus a plain sentence each — rather than reporting the first
+failure when a request for that query arrives. The rules are the same in
+every adapter:
+
+- `kind` is `read` or `write`; `sql` is present; the connection it names
+  exists.
+- Every `:name` placeholder in the SQL is declared in `params` or
+  `server_params` (a `::` cast is not a placeholder); every declared
+  `params` and `server_params` name is used in the SQL.
+- `params` and `server_params` do not overlap; `array_params` is a subset of
+  `params` and is never a server parameter.
+- A write has no `{filters}` marker; a read that lists filter columns has
+  exactly one marker, and a read with a marker lists at least one column;
+  filter column names match the identifier pattern the engine already
+  enforces (`^[A-Za-z_][A-Za-z0-9_.]*$`).
+- No declared parameter name collides with the names the engines generate
+  (the `ja_f…`, `ja_limit`, `ja_offset`, `ja_a…` families); the check
+  reports it instead of letting a binding be overwritten silently.
+- A configured idempotency table name and the paging dialect have valid
+  values.
+
+Where the check runs is adapter-defined, but per-request behaviour never
+changes: a valid query keeps working while another is broken, and a broken
+query still answers its existing `500 server_error`. The check only reports
+earlier — at application start (logged, never fatal) in .NET and JSP, as a
+command-line script that exits non-zero in PHP, and once per application
+start on the first v3 request (logged) in Classic ASP. The routine's rule
+functions are reused in the request path where an engine already performs
+the same check, so the two cannot drift; no response changes, and there are
+no new settings, environment variables or switches.
+
 ### B.10. v3 checklist for adapters
 
 1. Detect `X-JA-Version`: missing means v3 (the default); `3` means v3; `2` means the v2 rules unchanged; any other present value is refused with `400 bad_request`.
@@ -1412,4 +1447,5 @@ Cache-Control: no-store
 9. Apply v2-equivalent upload safety rules and return the v3 upload success/error shapes.
 10. Emit `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response.
 11. Batch writes (B.2.3): accept `{ "batch": [...] }` with 1–50 steps and no top-level `name`/`params`; every step must be a `kind: write` query on one shared connection; run the auth hook per step and validate every step's parameters (server/array parameters and `$insertId` references included) before the transaction starts; then run all steps in order in one transaction, bind each `$insertId` reference to the earlier step's insert id, roll back on any database error, failed `expect.affected`, or missing referenced insert id, and commit or roll back on every path — never leaving a transaction open. Failed expectations answer `409 batch_failed`; every batch failure tied to one step carries its zero-based `step` index.
-12. Idempotency keys (B.2.4): a v3 write/batch `POST` may carry `Idempotency-Key` (1–128 visible ASCII, else `400 bad_request`); reads ignore it and uploads refuse it with `400`. The connection's configured idempotency table (identifier pattern, else `500 server_error` when a keyed request arrives; absent, `400 bad_request` and nothing runs) stores the key with a fingerprint covering the query/step names, client parameters (with batch `$insertId` references and `expect` values) and the bound server-supplied values. Run the auth hook first on every request, replays included. In one transaction on the write's connection: insert the key row, run the write/batch, store the success body, commit — any failure rolls back and leaves no key. A repeat with the same fingerprint answers the stored body with `Idempotency-Replayed: true` and runs nothing; a different fingerprint answers `409 idempotency_mismatch` and never the stored body. When the key insert fails, roll back and look the key up to decide replay / mismatch / `409 idempotency_in_progress` instead of trusting driver duplicate-key codes; no row found means answer the original error. The adapter never creates or cleans the table.
+12. Configuration check: provide one validation routine checking every v3 query definition ahead of requests (kind/sql/connection, placeholder and declaration agreement ignoring `::` casts, params/server_params/array_params overlap rules, `{filters}` marker rules for reads and writes, filter column identifiers, engine-generated `ja_*` name collisions, idempotency table name and paging dialect) and returning the complete list of problems (query name plus a plain sentence each); run it at application start (logged, never fatal), as an exit-code script, or once per application start as the adapter's idiom requires — per-request behaviour never changes.
+13. Idempotency keys (B.2.4): a v3 write/batch `POST` may carry `Idempotency-Key` (1–128 visible ASCII, else `400 bad_request`); reads ignore it and uploads refuse it with `400`. The connection's configured idempotency table (identifier pattern, else `500 server_error` when a keyed request arrives; absent, `400 bad_request` and nothing runs) stores the key with a fingerprint covering the query/step names, client parameters (with batch `$insertId` references and `expect` values) and the bound server-supplied values. Run the auth hook first on every request, replays included. In one transaction on the write's connection: insert the key row, run the write/batch, store the success body, commit — any failure rolls back and leaves no key. A repeat with the same fingerprint answers the stored body with `Idempotency-Replayed: true` and runs nothing; a different fingerprint answers `409 idempotency_mismatch` and never the stored body. When the key insert fails, roll back and look the key up to decide replay / mismatch / `409 idempotency_in_progress` instead of trusting driver duplicate-key codes; no row found means answer the original error. The adapter never creates or cleans the table.

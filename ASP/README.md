@@ -92,6 +92,16 @@ carry its own `idempotency_table` entry. `cfg("paging")`
 (`default_size`, `max_size`, `dialect`) and `cfg("filters")`
 (`max_in_values`) apply to v3 too.
 
+The v3 configuration check (contract Part B, "configuration check") runs
+once per application start on the first v3 request: `JaV3CheckConfigOnce`
+sets an Application-scoped flag (`ja_v3_config_checked`) under
+`Application.Lock` and logs every problem with `JaLog` (`v3 configuration
+problem` lines). A recycle of the application pool clears the flag and the
+next first v3 request re-runs it. There is no diagnostic page to open in a
+browser. Per-request behaviour is unchanged: a valid query keeps working
+while another is broken, and a broken query still answers its existing
+`500 server_error`.
+
 ### v3 requests
 
 ```text
@@ -283,6 +293,7 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 - [ ] Unknown format hint is ignored.
 - [ ] Error shape is consistent (`{code:0,message:"..."}`; no detail unless debug).
 - [ ] Debug mode adds `detail`; debug off omits it.
+- [ ] v3 configuration check: with a broken v3 definition (undeclared placeholder, declared-but-unused parameter, write with a `{filters}` marker, server/client overlap, bad filter column, unknown connection, invalid idempotency table, bad `paging.dialect`, or a `ja_f…`/`ja_limit`/`ja_offset`/`ja_a…` parameter name), the first v3 request after an application-pool recycle logs one `v3 configuration problem` line per problem (query name plus a plain sentence) via `JaLog`, later requests do not re-log, and there is no diagnostic page a browser can open. A valid config logs nothing; a valid query still serves while another is broken, and the broken query still answers `500 server_error`.
 
 ### Upload behavior
 

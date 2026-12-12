@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/http.php';
 require_once __DIR__ . '/database.php';
+require_once __DIR__ . '/check_v3.php';
 
 /**
  * Protocol v3 query engine: named queries from the server allowlist, named
@@ -815,12 +816,9 @@ function ja_v3_parse_filters(mixed $raw): array
  */
 function ja_v3_bind_params(array $config, array $queryDef, array $params, array $serverParams = []): array
 {
-    $declared = is_array($queryDef['params'] ?? null) ? $queryDef['params'] : [];
-    $declared = array_values(array_filter($declared, 'is_string'));
-    $serverDeclared = is_array($queryDef['server_params'] ?? null) ? $queryDef['server_params'] : [];
-    $serverDeclared = array_values(array_filter($serverDeclared, 'is_string'));
-    $arrayDeclared = is_array($queryDef['array_params'] ?? null) ? $queryDef['array_params'] : [];
-    $arrayDeclared = array_values(array_filter($arrayDeclared, 'is_string'));
+    $declared = ja_v3_declared_params($queryDef);
+    $serverDeclared = ja_v3_declared_server_params($queryDef);
+    $arrayDeclared = ja_v3_declared_array_params($queryDef);
 
     foreach ($serverDeclared as $parameter) {
         if (in_array($parameter, $declared, true)) {
@@ -834,8 +832,8 @@ function ja_v3_bind_params(array $config, array $queryDef, array $params, array 
     }
 
     // The declaration and the SQL must agree; a mismatch is a config error.
-    preg_match_all('/:([A-Za-z_][A-Za-z0-9_]*)/', (string) $queryDef['sql'], $matches);
-    $placeholders = array_values(array_unique($matches[1]));
+    // ja_v3_sql_placeholders ignores :: casts, like the PostgreSQL PDO driver.
+    $placeholders = ja_v3_sql_placeholders((string) $queryDef['sql']);
     foreach ($placeholders as $placeholder) {
         if (!in_array($placeholder, $declared, true) && !in_array($placeholder, $serverDeclared, true)) {
             throw new JaV3Problem('Server error', 500, 'server_error', "placeholder :$placeholder is not declared");
@@ -898,7 +896,7 @@ function ja_v3_bind_params(array $config, array $queryDef, array $params, array 
     // and ja_f/ja_limit/ja_offset are reserved by construction here.
     $occurrence = 0;
     $expanded = preg_replace_callback(
-        '/:([A-Za-z_][A-Za-z0-9_]*)/',
+        '/(?<!:):([A-Za-z_][A-Za-z0-9_]*)/',
         static function (array $match) use ($arrayValues, &$bindings, &$occurrence): string {
             $name = $match[1];
             if (!isset($arrayValues[$name])) {
