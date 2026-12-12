@@ -329,6 +329,17 @@ public sealed class V3ConformanceTests
         {
             var headers = context.Http.Request.Headers;
             var mode = headers.TryGetValue("X-Conformance-Auth", out var values) ? values.ToString() : "allow";
+            // "none" is the fixture's no-hook-configured value: with no hook
+            // registered the adapter refuses writes (403) and lets reads run
+            // (contract B.8). This harness always registers the hook, so it
+            // reproduces that behaviour for the none cases.
+            if (mode == "none")
+            {
+                return Task.FromResult(new JsonAdapterAuthOutcome
+                {
+                    Result = context.Operation == "write" ? JsonAdapterAuthResult.Deny : JsonAdapterAuthResult.Allow,
+                });
+            }
             var entry = Fixture["auth"]!["values"]!.AsObject().TryGetPropertyValue(mode, out var node) ? node!.AsObject() : null;
             var resultText = entry is null ? "allow" : (string?)entry["result"];
 
