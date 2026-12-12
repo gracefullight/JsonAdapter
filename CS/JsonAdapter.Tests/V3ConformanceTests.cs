@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -18,9 +19,13 @@ namespace JsonAdapter.Tests;
 /// config is built from the fixture, and the auth hook (fixture
 /// <c>auth.header</c>) selects the outcome per request header. Failures report
 /// the case file name. Exact comparison by default;
-/// <c>{"$matcher":"anyOf",...}</c> is the only remaining matcher (rolled-back
-/// insert ids, contract B.2.2); <c>{"$matcher":"problem",...}</c> is still
-/// understood but no case uses it.
+/// <c>{"$matcher":"anyOf",...}</c> remains for rolled-back insert ids
+/// (contract B.2.2), and <c>{"$matcher":"generatedFileName"}</c> /
+/// <c>{"$matcher":"generatedUrl"}</c> match the server-generated upload
+/// name/path (contract B.9); <c>{"$matcher":"problem",...}</c> is still
+/// understood but no case uses it. Upload cases go to the /upload endpoint
+/// with the fixture's upload policy, stored into a per-case scratch directory
+/// removed with the factory.
 /// </summary>
 public sealed class V3ConformanceTests
 {
@@ -61,9 +66,10 @@ public sealed class V3ConformanceTests
         Reseed(dbFile);
         Reseed(otherFile);
 
+        var uploadScratch = Path.Combine(Path.GetTempPath(), "ja_conf_uploads_" + Guid.NewGuid().ToString("N"));
         using var factory = new JsonAdapterFactory(
             configureServices: services => services.AddSingleton<IJsonAdapterAuth>(_ => new HeaderAuth()),
-            extraConfig: BuildExtraConfig(dbFile, otherFile));
+            extraConfig: BuildExtraConfig(dbFile, otherFile, uploadScratch));
         using var client = factory.CreateClient();
 
         async Task RunStepAsync(JsonObject? request, JsonObject? expect, string label)
@@ -118,6 +124,7 @@ public sealed class V3ConformanceTests
         finally
         {
             try { File.Delete(otherFile); } catch (IOException) { }
+            try { Directory.Delete(uploadScratch, recursive: true); } catch (IOException) { }
         }
 
         Assert.True(failures.Count == 0, string.Join("\n", failures));
@@ -148,7 +155,7 @@ public sealed class V3ConformanceTests
         return Path.Combine(Root, "conformance", file!);
     }
 
-    private static Dictionary<string, string?> BuildExtraConfig(string dbFile, string otherFile)
+    private static Dictionary<string, string?> BuildExtraConfig(string dbFile, string otherFile, string uploadScratch)
     {
         var config = new Dictionary<string, string?>();
         var paging = Fixture["paging"]!.AsObject();
@@ -195,6 +202,40 @@ public sealed class V3ConformanceTests
             IndexList(config, $"{prefix}:Filters", q["filters"]);
         }
 
+        // Upload policy from the fixture: folders point at the per-case
+        // scratch directory; the adapter refuses an upload into a folder
+        // that does not exist, so create each here.
+        if (Fixture["uploads"] is JsonObject uploads)
+        {
+            foreach (var (folderName, folderNode) in uploads["folders"]!.AsObject())
+            {
+                var dir = Path.Combine(uploadScratch, folderName);
+                Directory.CreateDirectory(dir);
+                var folder = folderNode!.AsObject();
+                config[$"JsonAdapter:Uploads:Folders:{folderName}:Dir"] = dir;
+                config[$"JsonAdapter:Uploads:Folders:{folderName}:Url"] = (string?)folder["url"];
+            }
+            config["JsonAdapter:Uploads:DefaultType"] = (string?)uploads["default_type"];
+            foreach (var (typeName, typeNode) in uploads["types"]!.AsObject())
+            {
+                var type = typeNode!.AsObject();
+                IndexList(config, $"JsonAdapter:Uploads:Types:{typeName}:Extensions", type["extensions"]);
+                IndexList(config, $"JsonAdapter:Uploads:Types:{typeName}:MimeTypes", type["mime_types"]);
+                if (type["max_size"] is not null)
+                {
+                    config[$"JsonAdapter:Uploads:Types:{typeName}:MaxSize"] = type["max_size"]!.ToString();
+                }
+                if (type["max_width"] is not null)
+                {
+                    config[$"JsonAdapter:Uploads:Types:{typeName}:MaxWidth"] = type["max_width"]!.ToString();
+                }
+                if (type["max_height"] is not null)
+                {
+                    config[$"JsonAdapter:Uploads:Types:{typeName}:MaxHeight"] = type["max_height"]!.ToString();
+                }
+            }
+        }
+
         return config;
     }
 
@@ -216,6 +257,10 @@ public sealed class V3ConformanceTests
         var method = methodText.Equals("GET", StringComparison.OrdinalIgnoreCase) ? HttpMethod.Get
             : methodText.Equals("POST", StringComparison.OrdinalIgnoreCase) ? HttpMethod.Post
             : new HttpMethod(methodText.ToUpperInvariant());
+        if (IsUploadRequest(request))
+        {
+            return BuildUploadRequest(request, method);
+        }
         var uri = "/json_adapter";
         if (request["query"] is JsonObject query)
         {
@@ -257,6 +302,93 @@ public sealed class V3ConformanceTests
         return httpRequest;
     }
 
+    /// <summary>
+    /// An upload case is one with an <c>upload</c> block (multipart), or the
+    /// not-multipart upload (case 81: a POST naming the upload fields with a
+    /// non-multipart content type). Everything else is a query case.
+    /// </summary>
+    private static bool IsUploadRequest(JsonObject request)
+    {
+        if (request["upload"] is not null)
+        {
+            return true;
+        }
+        var methodText = (string?)request["method"] ?? "GET";
+        if (!methodText.Equals("POST", StringComparison.OrdinalIgnoreCase) || request["body"] is not JsonObject body)
+        {
+            return false;
+        }
+        var contentType = request["headers"]?.AsObject().TryGetPropertyValue("Content-Type", out var ct) == true && ct is not null
+            ? (string?)ct : null;
+        if (contentType is null || contentType.Contains("multipart/form-data", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return body.ContainsKey("folder") || body.ContainsKey("type");
+    }
+
+    /// <summary>
+    /// Builds the multipart upload request for a case: the form fields, then
+    /// the file part (bytes from bytes_base64 or a named fixture under
+    /// conformance/files) with its declared content type. A case without a
+    /// file part sends fields only. Headers ride as ordinary request headers;
+    /// the declared content type of the file part is a part header, never the
+    /// request content type.
+    /// </summary>
+    private static HttpRequestMessage BuildUploadRequest(JsonObject request, HttpMethod method)
+    {
+        var httpRequest = new HttpRequestMessage(method, "/upload");
+        if (request["headers"] is JsonObject headers)
+        {
+            foreach (var (name, value) in headers)
+            {
+                if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                httpRequest.Headers.TryAddWithoutValidation(name, (string?)value);
+            }
+        }
+        if (request["upload"] is not JsonObject upload)
+        {
+            // Not multipart (case 81): the JSON body rides verbatim, so the
+            // adapter sees a non-multipart content type.
+            var contentType = request["headers"]?.AsObject().TryGetPropertyValue("Content-Type", out var ct2) == true && ct2 is not null
+                ? (string?)ct2 : "application/json; charset=utf-8";
+            var mediaType = contentType!.Split(';')[0].Trim();
+            httpRequest.Content = new StringContent(request["body"]!.ToJsonString(), Encoding.UTF8, mediaType);
+            return httpRequest;
+        }
+        var form = new MultipartFormDataContent();
+        if (upload["fields"] is JsonObject fields)
+        {
+            foreach (var (name, value) in fields)
+            {
+                form.Add(new StringContent((string?)value ?? ""), name);
+            }
+        }
+        if (upload["file"] is JsonObject file)
+        {
+            var bytes = UploadFileBytes(file);
+            var fileContent = new ByteArrayContent(bytes);
+            var declared = (string?)file["content_type"] ?? "application/octet-stream";
+            fileContent.Headers.ContentType = MediaTypeHeaderValue.Parse(declared);
+            form.Add(fileContent, "file", (string?)file["name"] ?? "");
+        }
+        httpRequest.Content = form;
+        return httpRequest;
+    }
+
+    private static byte[] UploadFileBytes(JsonObject file)
+    {
+        if (file["fixture"] is not null)
+        {
+            var name = Path.GetFileName((string?)file["fixture"]);
+            return File.ReadAllBytes(Path.Combine(Root, "conformance", "files", name!));
+        }
+        return Convert.FromBase64String((string?)file["bytes_base64"] ?? "");
+    }
+
     private static bool Matches(JsonNode? expected, JsonNode? actual)
     {
         if (expected is JsonObject expectedObject && expectedObject.TryGetPropertyValue("$matcher", out var matcherNode))
@@ -265,6 +397,37 @@ public sealed class V3ConformanceTests
             if (matcher == "anyOf")
             {
                 return expectedObject["of"] is JsonArray options && options.Any(option => Matches(option, actual));
+            }
+            if (matcher == "generatedFileName")
+            {
+                if (actual is not JsonValue nameValue || !nameValue.TryGetValue(out string? name) || name is null)
+                {
+                    return false;
+                }
+                var extension = (string?)expectedObject["extension"] ?? "";
+                // A plain generated name only: hex, one dot, the validated
+                // extension — no separator or dot segment survives (B.9).
+                return name.Length == 32 + 1 + extension.Length
+                    && name.EndsWith("." + extension, StringComparison.Ordinal)
+                    && name[..32].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+            }
+            if (matcher == "generatedUrl")
+            {
+                if (actual is not JsonValue urlValue || !urlValue.TryGetValue(out string? url) || url is null)
+                {
+                    return false;
+                }
+                var prefix = (string?)expectedObject["prefix"] ?? "";
+                if (!url.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                var tail = url[prefix.Length..];
+                var dot = tail.LastIndexOf('.');
+                return dot > 0
+                    && tail[..dot].Length == 32
+                    && tail[..dot].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
+                    && tail[(dot + 1)..].All(c => char.IsLetterOrDigit(c));
             }
             if (matcher == "problem")
             {
@@ -338,7 +501,9 @@ public sealed class V3ConformanceTests
             {
                 return Task.FromResult(new JsonAdapterAuthOutcome
                 {
-                    Result = context.Operation == "write" ? JsonAdapterAuthResult.Deny : JsonAdapterAuthResult.Allow,
+                    // No hook configured (contract B.8): writes and uploads
+                    // are refused 403; reads run.
+                    Result = context.Operation is "write" or "upload" ? JsonAdapterAuthResult.Deny : JsonAdapterAuthResult.Allow,
                 });
             }
             var entry = Fixture["auth"]!["values"]!.AsObject().TryGetPropertyValue(mode, out var node) ? node!.AsObject() : null;

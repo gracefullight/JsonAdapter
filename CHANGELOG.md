@@ -2,7 +2,44 @@
 
 ## Unreleased
 
+### Tests
+
+* Shared v3 upload conformance cases (conformance/cases 70–88) in every
+  adapter's in-process harness (PHP, .NET, JSP) and the HTTP runner
+  (`conformance/run-http.mjs`): a valid image upload (201 with the stored
+  fields, matched only on the server-generated name and url), a valid
+  non-image upload, the auth outcomes (no hook configured 403, deny 403,
+  no identity 401), an unknown upload type, a disallowed extension and
+  content type, bytes that are not the image the extension claims, a file
+  over the size limit and an image over the dimension limit (both 413), a
+  non-multipart request and a missing file part (both 400), a file name
+  with path separators/dot segments and a double extension (stored under
+  a generated name inside the configured folder), an executable extension,
+  `X-JA-Version: 2` answering in the v2 shape, an unsupported version
+  (400), and an `Idempotency-Key` on an upload (400). The case format
+  gains a multipart `upload` block (form fields plus one file part: name,
+  content type, bytes as base64 or a named fixture under
+  `conformance/files/`); `conformance/fixture.json` gains the upload
+  policy the cases need (folders, allowed extensions/MIME types, size and
+  dimension limits) and each harness stores into a per-run scratch
+  directory it creates and removes. `conformance/run-http.mjs` derives
+  the upload endpoint from the query endpoint URL and sends real
+  multipart bodies; its reset hook now also clears the deployed upload
+  folders. `conformance/generate-asp-config.mjs` now generates the upload
+  policy from the fixture, and `conformance/README.md` documents the
+  Windows/IIS upload run (folders in the generated config, cleared by the
+  reset page). No adapter behaviour changes beyond the contract
+  clarifications below; existing v2/v3 requests and configurations keep
+  working unchanged.
+
 ### Fixed
+
+* .NET v3 uploads: an upload whose `type` names no configured rule group
+  now answers `415 unsupported_type` like PHP, JSP and Classic ASP (and a
+  disallowed extension/MIME), instead of `400 bad_request`. The contract
+  (B.9) now states this mapping and that a non-multipart request or a
+  missing file part is `400 bad_request`. Only this v3 response is
+  corrected; the v2 upload refusal is unchanged.
 
 * The remaining v3 adapter differences the shared conformance suite left
   open are settled in the contract (`docs/backend-contract.md` Part B) and

@@ -18,6 +18,12 @@
 //   <base-url>       e.g. http://localhost:8080/json_adapter.php
 //                    http://localhost:8080/json_adapter
 //                    http://localhost/json_adapter.asp
+//                    Upload cases (an "upload" block in the case file) go to
+//                    the upload endpoint derived from this URL: the file
+//                    name's "json_adapter" part becomes "upload" and any
+//                    query string is dropped, e.g. json_adapter.php ->
+//                    upload.php, json_adapter -> upload,
+//                    json_adapter.asp -> upload.asp.
 //   --reset <url>    an HTTP endpoint that reseeds the database (any method;
 //                    a GET with no body is sent). It must run the fixture's
 //                    schema file for the deployed database's dialect
@@ -27,6 +33,16 @@
 //                    (run through the shell; split on the first space after
 //                    the command name is NOT done — the whole value is the
 //                    command). Prefer the URL form when available.
+//
+// Upload cases write real files into the deployed adapter's configured
+// upload folders (fixture.json "uploads": per folder, a directory and a
+// public url prefix). The reset hook must therefore also clear those
+// folders: the per-folder directories named by the deployed config, e.g.
+// clearing /srv/storage/uploads/images and /srv/storage/uploads/doc for a
+// PHP deployment, the ASP config's folder dirs on IIS, and so on. An upload
+// case's stored file is a server-generated name returned in the response
+// (matched by the generatedFileName/generatedUrl matchers); the reset
+// clearing the folders is what keeps runs isolated.
 //
 // Exit code is non-zero when any case fails; failures report the case file
 // name. See conformance/README.md for deploying the fixture per adapter
@@ -62,6 +78,36 @@ function resetDatabase() {
   return Promise.resolve();
 }
 
+function uploadUrl() {
+  const url = new URL(baseUrlArg);
+  url.search = '';
+  url.hash = '';
+  url.pathname = url.pathname.replace(/json_adapter(\.[^/]*)?$/, 'upload$1');
+  return url;
+}
+
+function uploadFileBytes(file) {
+  if (!file) return null;
+  if (file.fixture) {
+    const name = file.fixture.split(/[\\/]/).pop();
+    return readFileSync(join(here, 'files', name));
+  }
+  return Buffer.from(file.bytes_base64 ?? '', 'base64');
+}
+
+function isUploadRequest(request) {
+  if (request.upload) return true;
+  const method = (request.method ?? 'GET').toUpperCase();
+  if (method !== 'POST' || !request.body || typeof request.body !== 'object') {
+    return false;
+  }
+  const contentType = Object.entries(request.headers ?? {}).find(
+    ([key]) => key.toLowerCase() === 'content-type',
+  )?.[1];
+  if (!contentType || /multipart\/form-data/i.test(contentType)) return false;
+  return 'folder' in request.body || 'type' in request.body;
+}
+
 function buildUrl(request) {
   const url = new URL(baseUrlArg);
   for (const [key, value] of Object.entries(request.query ?? {})) {
@@ -89,6 +135,29 @@ function matches(expected, actual) {
   ) {
     if (expected.$matcher === 'anyOf')
       return (expected.of ?? []).some((o) => matches(o, actual));
+    if (expected.$matcher === 'generatedFileName') {
+      if (typeof actual !== 'string') return false;
+      const extension = expected.extension ?? '';
+      // A plain generated name only: hex, one dot, the validated
+      // extension — no separator or dot segment survives (B.9).
+      return (
+        actual.length === 32 + 1 + extension.length &&
+        actual.endsWith(`.${extension}`) &&
+        /^[0-9a-f]{32}$/.test(actual.slice(0, 32))
+      );
+    }
+    if (expected.$matcher === 'generatedUrl') {
+      if (typeof actual !== 'string') return false;
+      const prefix = expected.prefix ?? '';
+      if (!actual.startsWith(prefix)) return false;
+      const tail = actual.slice(prefix.length);
+      const dot = tail.lastIndexOf('.');
+      return (
+        dot > 0 &&
+        /^[0-9a-f]{32}$/.test(tail.slice(0, dot)) &&
+        /^[A-Za-z0-9]+$/.test(tail.slice(dot + 1))
+      );
+    }
     if (expected.$matcher === 'problem') {
       return (
         !!actual &&
@@ -127,7 +196,36 @@ function matches(expected, actual) {
 async function runStep(_kase, request, expect, label, fileName) {
   const headers = { ...(request.headers ?? {}) };
   let body;
-  if (request.body !== undefined) {
+  let url = buildUrl(request);
+  if (isUploadRequest(request)) {
+    url = uploadUrl();
+    if (request.upload) {
+      const form = new FormData();
+      for (const [name, value] of Object.entries(request.upload.fields ?? {})) {
+        form.append(name, String(value));
+      }
+      if (request.upload.file) {
+        const file = request.upload.file;
+        const bytes = uploadFileBytes(file);
+        const blob = new Blob([bytes], {
+          type: file.content_type ?? 'application/octet-stream',
+        });
+        form.append('file', blob, file.name ?? '');
+      }
+      body = form;
+      for (const name of Object.keys(headers)) {
+        if (name.toLowerCase() === 'content-type') delete headers[name];
+      }
+    } else if (request.body !== undefined) {
+      body =
+        typeof request.body === 'string'
+          ? request.body
+          : JSON.stringify(request.body);
+      if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+        headers['Content-Type'] = 'application/json; charset=utf-8';
+      }
+    }
+  } else if (request.body !== undefined) {
     body =
       typeof request.body === 'string'
         ? request.body
@@ -136,7 +234,7 @@ async function runStep(_kase, request, expect, label, fileName) {
       headers['Content-Type'] = 'application/json; charset=utf-8';
     }
   }
-  const response = await fetch(buildUrl(request), {
+  const response = await fetch(url, {
     method: request.method ?? 'GET',
     headers,
     body,

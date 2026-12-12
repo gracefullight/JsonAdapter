@@ -1,0 +1,22 @@
+{
+  "name": "74-upload-auth-unauthenticated",
+  "description": "The auth hook reporting no identity for an upload answers 401 unauthenticated (contract B.8/B.9).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "X-Conformance-Auth": "unauthenticated" },
+    "upload": {
+      "fields": { "folder": "images", "type": "image" },
+      "file": { "name": "cat.png", "content_type": "image/png", "fixture": "tiny-1x1.png" }
+    }
+  },
+  "expect": {
+    "status": 401,
+    "body": {
+      "type": "about:blank",
+      "title": "Unauthenticated",
+      "status": 401,
+      "code": "unauthenticated"
+    }
+  }
+}

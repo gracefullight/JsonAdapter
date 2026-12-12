@@ -11,7 +11,11 @@ than noticed by a person.
 - `fixture.json` — the test world, described once in neutral data:
   connections (with their idempotency table, or none), the v3 query
   definitions (kind, sql, params, server_params, array_params, filters),
-  paging bounds (`paging`), the filter bound (`filters.max_in_values`), and
+  paging bounds (`paging`), the filter bound (`filters.max_in_values`),
+  the upload policy (`uploads`: the folders a client may name — public url
+  prefix per folder, directory supplied by each harness/deployment — the
+  `default_type`, and the per-type allowed extensions, MIME types, size
+  limit and image dimension limits), and
   what the auth hook does for which request: the header
   `fixture.auth.header` (`X-Conformance-Auth`) selects `allow`, `deny`,
   `unauthenticated`, `allow` with server values (`allow-server`,
@@ -30,12 +34,18 @@ than noticed by a person.
   A case may add `repeat`/`expect_repeat` (the same request sent again right
   after, for idempotency) and `after`/`expect_after` (a follow-up read that
   proves what the first request did or did not change — batch rollback,
-  denial, and so on). Comparison is exact by default.
+  denial, and so on). Comparison is exact by default. An upload case sends
+  a multipart request instead: `request.upload` with `fields` (the form
+  fields), and one optional `file` part (`name`, `content_type`, and the
+  bytes as `bytes_base64` or as a `fixture` name under `conformance/files/`).
+  Uploaded files land in a per-run scratch directory each harness creates
+  and removes; the HTTP runner's reset hook clears the deployed folders
+  (see below).
 - `run-http.mjs` — the HTTP runner (below).
 
 ## Matchers
 
-One remains in use, only where a value reflects a real database difference:
+Two families remain in use, only where a value is genuinely volatile:
 
 - `{"$matcher":"anyOf","of":[...]}` — the actual value must deep-equal one
   of the listed options. Used only in case 62 for the insert id after a
@@ -43,6 +53,14 @@ One remains in use, only where a value reflects a real database difference:
   adapter, and gaps after a rollback are normal — SQLite returns the id to
   the pool, H2 sequences skip past it (contract B.2.2). Clients must not
   assume insert ids are consecutive.
+- `{"$matcher":"generatedFileName","extension":"png"}` and
+  `{"$matcher":"generatedUrl","prefix":"/storage/images/"}` — the upload
+  success body's generated name and the path built from it (contract B.9).
+  The name must be a plain 32-hex-digit server-generated name ending in the
+  one validated extension (no separator or dot segment survives — this is
+  what cases 83/84 assert about path separators and double extensions), and
+  the url must be the configured folder prefix plus that generated name.
+  Everything else in the upload body (folder, size) is compared exactly.
 
 The runners still understand one more matcher, which no case uses any more:
 
@@ -96,7 +114,14 @@ database through `--reset`:
 
 The reset must run the fixture's schema file for the deployed database's
 dialect (`conformance/test/*.sql`) on both the `main` and `other`
-connections' databases if they differ. Exit code is non-zero on any failure.
+connections' databases if they differ. It must also clear the deployed
+adapter's upload folders (the per-folder directories in its config — for
+the fixture, one directory per folder under its storage root) so uploads
+from earlier cases do not linger. Exit code is non-zero on any failure.
+
+Upload cases are sent to the upload endpoint derived from `<base-url>`:
+the file name's `json_adapter` part becomes `upload` (`.php`/`.asp`
+extensions kept, `.NET`'s bare `json_adapter` becomes `/upload`).
 
 ## Deploying the fixture per adapter
 
@@ -109,16 +134,19 @@ fixture's auth header. Per adapter:
   `json_adapter.php`; set `hosts.main` to the fixture database with
   `idempotency_table` named, `hosts.other` to the second database with no
   table, `paging`/`filters` from the fixture, `v3.queries` from the
-  fixture, and the auth hook below. Serve with any PHP web server or
-  `php -S`.
+  fixture, `uploads` from the fixture (each folder's `dir` a writable
+  scratch directory, its `url` the fixture prefix), and the auth hook
+  below. Serve with any PHP web server or `php -S`.
 - **.NET**: set the `JsonAdapter` section (`Hosts`, `V3.Connections`,
-  `V3.Queries`, `Paging`, `Filters`) from the fixture in appsettings, and
-  register the auth hook below as the `IJsonAdapterAuth` implementation.
+  `V3.Queries`, `Paging`, `Filters`, `Uploads`) from the fixture in
+  appsettings (each upload folder's `Dir` a writable scratch directory),
+  and register the auth hook below as the `IJsonAdapterAuth` implementation.
 - **JSP**: write a `jsonadapter.config` (JSONC or properties) with `hosts`
   from the fixture (DSN/JNDI, `idempotency_table`, the v3 queries under
   each host — note the JSP lookup scans every host's queries, so a query's
   `connection` field decides the database), `paging`/`filters` from the
-  fixture, and `auth.hook` naming the hook below.
+  fixture, `uploads` from the fixture (each folder's `dir` a writable
+  scratch directory), and `auth.hook` naming the hook below.
 - **Classic ASP**: generate the config, never by hand:
 
   ```
@@ -136,6 +164,11 @@ fixture's auth header. Per adapter:
   `other` connection's as its second (same database by default; `other`
   carries no idempotency table in the fixture, which the generated config
   reflects). It also emits the paging dialect `offset_fetch` for SQL Server.
+  The generated config carries the fixture's upload policy (`uploads`): each
+  folder's `dir` is a starter path under `C:\ja-storage\<folder>` — point the
+  deployed copy's folder dirs at writable directories outside the web root
+  (and create them), grant the app-pool identity write access, and have the
+  reset endpoint clear them between cases.
 
 ### The conformance auth hook
 
@@ -152,12 +185,14 @@ the write case to be refused).
 
 ### A reset endpoint
 
-The runner only needs something that re-runs the schema file. The simplest
-is a tiny page next to the deployment that you delete afterwards, for
-example for Classic ASP a `reset.asp` that opens the connection and executes
-`conformance/test/conformance-schema-sqlserver.sql` — or, on any adapter,
-point `--reset` at a shell command (documented above). Do not leave a reset
-endpoint deployed on a real site.
+The runner only needs something that re-runs the schema file and clears the
+deployed adapter's upload folders. The simplest is a tiny page next to the
+deployment that you delete afterwards, for example for Classic ASP a
+`reset.asp` that opens the connection, executes
+`conformance/test/conformance-schema-sqlserver.sql`, and deletes every file
+in the configured upload folder dirs — or, on any adapter, point `--reset`
+at a shell command (documented above). Do not leave a reset endpoint
+deployed on a real site.
 
 ## Classic ASP notes
 
@@ -199,12 +234,16 @@ database; the reset page then executes
    `limit` in the *deployed copy* — the generator emits `offset_fetch`
    for SQL Server):
    `node conformance\generate-asp-config.mjs "Provider=MSDASQL;DSN=ja_main;" "Provider=MSDASQL;DSN=ja_other;" > site\ASP\config.asp`
-   Point the configured upload folder at a writable scratch directory
-   outside the web root in the deployed copy.
+   The generated config carries the fixture's upload policy: point each
+   folder's `dir` (`images`, `doc`, emitted under `C:\ja-storage\`) at a
+   writable scratch directory outside the web root in the deployed copy
+   and create both directories.
 4. Add the reset page next to the deployment (delete it afterwards): a
    `reset.asp` that opens each DSN and executes the schema file's
    statements one by one (ODBC allows one statement per Execute; strip
-   CRs and `--` comment lines when splitting), answering 200.
+   CRs and `--` comment lines when splitting), deletes every file in the
+   configured upload folder dirs so uploads from earlier cases do not
+   linger, and answers 200.
 5. Serve it: copy the shipped `AppServer\applicationhost.config` from
    the IIS Express extraction, point the site's `physicalPath` at the
    scratch `ASP` folder, bind `127.0.0.1` on a free port (e.g. 18080),
@@ -223,7 +262,10 @@ database; the reset page then executes
 
 The first run of this procedure (2025 / 2026-12-12) found and fixed the
 adapter bugs recorded in `CHANGELOG.md` under "3.2.0"; the suite
-passes 69/69 against IIS Express + SQLite ODBC since.
+passes 69/69 against IIS Express + SQLite ODBC since. The upload cases
+(70–88) run the same way against `upload.asp`: the generated config's
+upload folders point at writable scratch directories, and the reset page
+clears them between cases.
 
 ## Adding a case
 

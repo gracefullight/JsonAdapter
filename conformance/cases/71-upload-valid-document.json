@@ -1,0 +1,26 @@
+{
+  "name": "71-upload-valid-document",
+  "description": "A valid non-image (text) upload with no type field uses the configured default type and answers 201 with the stored fields (contract B.9).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": { "folder": "doc" },
+      "file": { "name": "notes.txt", "content_type": "text/plain", "bytes_base64": "aGVsbG8gd29ybGQK" }
+    }
+  },
+  "expect": {
+    "status": 201,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "file": { "$matcher": "generatedFileName", "extension": "txt" },
+      "folder": "doc",
+      "size": 12,
+      "url": { "$matcher": "generatedUrl", "prefix": "/storage/doc/" }
+    }
+  }
+}

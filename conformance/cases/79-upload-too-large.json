@@ -1,0 +1,21 @@
+{
+  "name": "79-upload-too-large",
+  "description": "A file over the type group's size limit is 413 too_large (contract B.9/B.7).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": { "folder": "doc", "type": "document" },
+      "file": { "name": "big.txt", "content_type": "text/plain", "bytes_base64": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=" }
+    }
+  },
+  "expect": {
+    "status": 413,
+    "body": {
+      "type": "about:blank",
+      "title": "Upload too large",
+      "status": 413,
+      "code": "too_large"
+    }
+  }
+}

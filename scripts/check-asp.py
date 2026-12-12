@@ -731,6 +731,33 @@ for base, _, names in os.walk(ROOT):
         if do_depth != 0 or for_depth != 0:
             BAD.append(path + ": unbalanced Do/Loop or For/Next depth at end of file (do=" + str(do_depth) + ", for=" + str(for_depth) + ")")
 
+# (9) Shared v3 upload conformance (contract B.9): the generated ASP
+# conformance config carries the fixture's upload policy (folders, types,
+# size and dimension limits) from conformance/fixture.json -- the generator
+# used to emit only one hard-coded document folder, so the IIS run could
+# not exercise the upload cases -- and the v3 upload handler refuses an
+# unknown upload type with 415 unsupported_type, the same mapping as a
+# disallowed extension or MIME type.
+generator_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "conformance", "generate-asp-config.mjs")
+generator_text = read_text(generator_path)
+for needle, why in (
+    ("fixture.uploads", "the generated config must carry the fixture's upload policy (uploads)"),
+    ("default_type", "the generated config must emit uploads.default_type"),
+):
+    if needle not in generator_text:
+        BAD.append(generator_path + ": " + why + ": " + needle)
+upload_v3_path_gen = os.path.join(ROOT, "inc", "ja_upload_v3.asp")
+upload_v3_gen = read_text(upload_v3_path_gen)
+type_match = re.search(r"Dim typeName, typesDict, typeDef.*?Set typeDef = typesDict\(typeName\)", upload_v3_gen, re.S)
+if not type_match:
+    BAD.append(upload_v3_path_gen + ": type resolution not found in JaHandleUploadV3")
+else:
+    type_body = type_match.group(0)
+    if 'JaV3Result config, result, 415, "unsupported_type"' not in type_body:
+        BAD.append(upload_v3_path_gen + ": an unknown upload type must be refused 415 unsupported_type (contract B.9)")
+    if '"bad_request"' in type_body:
+        BAD.append(upload_v3_path_gen + ": an unknown upload type must not be refused 400 bad_request (the .NET mapping this guards against)")
+
 # (7) The 415 title is fixed per problem code (contract B.7): the write
 # refusal and the upload refusals all say "Unsupported type". A third title
 # ("Unsupported media type") or the old upload title on the write path
@@ -750,4 +777,4 @@ if os.path.exists(upload_v3_path):
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; upload cases: the ASP config generator carries the fixture upload policy and an unknown upload type is 415 unsupported_type; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops")

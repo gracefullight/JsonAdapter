@@ -1,0 +1,21 @@
+{
+  "name": "84-upload-double-extension",
+  "description": "A double extension (.php.png) is stored under a server-generated name carrying only the final validated extension, never the client's chain (contract B.9).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": { "folder": "images", "type": "image" },
+      "file": { "name": "shell.php.png", "content_type": "image/png", "fixture": "tiny-1x1.png" }
+    }
+  },
+  "expect": {
+    "status": 201,
+    "body": {
+      "file": { "$matcher": "generatedFileName", "extension": "png" },
+      "folder": "images",
+      "size": 67,
+      "url": { "$matcher": "generatedUrl", "prefix": "/storage/images/" }
+    }
+  }
+}

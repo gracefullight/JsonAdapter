@@ -1,0 +1,21 @@
+{
+  "name": "83-upload-path-separators-in-name",
+  "description": "A file name carrying path separators and dot segments must not escape the target folder: the stored name is server-generated inside the configured folder (contract B.9), asserted by the generated-name matcher and the file staying a plain name.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": { "folder": "images", "type": "image" },
+      "file": { "name": "../../etc/evil.png", "content_type": "image/png", "fixture": "tiny-1x1.png" }
+    }
+  },
+  "expect": {
+    "status": 201,
+    "body": {
+      "file": { "$matcher": "generatedFileName", "extension": "png" },
+      "folder": "images",
+      "size": 67,
+      "url": { "$matcher": "generatedUrl", "prefix": "/storage/images/" }
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "82-upload-missing-file-part",
+  "description": "A multipart request with no file part is refused 400 bad_request (contract B.7 malformed request).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": { "folder": "doc", "type": "document" }
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "85-upload-executable-extension",
+  "description": "An executable extension (.php) is not in any allowed list and is refused 415 unsupported_type (contract B.9).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": { "folder": "images", "type": "image" },
+      "file": { "name": "shell.php", "content_type": "application/x-php", "bytes_base64": "PD9waHAgZWNobyAxOw==" }
+    }
+  },
+  "expect": {
+    "status": 415,
+    "body": {
+      "type": "about:blank",
+      "title": "Unsupported type",
+      "status": 415,
+      "code": "unsupported_type"
+    }
+  }
+}

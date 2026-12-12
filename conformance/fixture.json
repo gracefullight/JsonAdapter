@@ -10,6 +10,27 @@
   "filters": {
     "max_in_values": 3
   },
+  "uploads": {
+    "default_type": "document",
+    "folders": {
+      "images": { "url": "/storage/images" },
+      "doc": { "url": "/storage/doc" }
+    },
+    "types": {
+      "image": {
+        "extensions": ["png", "jpg"],
+        "mime_types": ["image/png", "image/jpeg"],
+        "max_size": 1024,
+        "max_width": 2,
+        "max_height": 2
+      },
+      "document": {
+        "extensions": ["txt", "pdf"],
+        "mime_types": ["text/plain", "application/pdf"],
+        "max_size": 100
+      }
+    }
+  },
   "connections": {
     "main": {
       "idempotency_table": "ja_idempotency_keys"
