@@ -49,11 +49,15 @@ describe('upload tracking portability (contract B.9)', () => {
   });
 
   it('caps the sweep at 100 files in client code, not SQL', () => {
-    expect(readSource('PHP/src/upload_handler.php')).toMatch(/while \(count\(\$paths\) < 100\)/);
-    expect(readSource('CS/JsonAdapter/UploadHandler.cs')).toMatch(/paths\.Count < 100/);
-    expect(readSource('JSP/src/main/java/com/jsonadapter/UploadHandler.java')).toMatch(
-      /setMaxRows\(100\)/,
+    expect(readSource('PHP/src/upload_handler.php')).toMatch(
+      /while \(count\(\$paths\) < 100\)/,
     );
+    expect(readSource('CS/JsonAdapter/UploadHandler.cs')).toMatch(
+      /paths\.Count < 100/,
+    );
+    expect(
+      readSource('JSP/src/main/java/com/jsonadapter/UploadHandler.java'),
+    ).toMatch(/setMaxRows\(100\)/);
     expect(readSource('ASP/inc/ja_upload_v3.asp')).toMatch(/pathCount >= 100/);
   });
 });
