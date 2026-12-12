@@ -71,7 +71,8 @@ public class V3ConformanceTest {
                             while (rs.next()) {
                                 failures.add("DIAG60 key=" + rs.getString(1) + " fp=" + rs.getString(2) + " body=" + rs.getString(3)
                                         + " repeatBody=" + kase.get("repeat").get("body")
-                                        + " repeatHeaders=" + kase.get("repeat").get("headers"));
+                                        + " repeatHeaders=" + kase.get("repeat").get("headers")
+                                        + " raw=" + kase.get("repeat").get("body").toString());
                             }
                         }
                     }
