@@ -63,15 +63,6 @@ public class V3ConformanceTest {
                 runStep(fixture, name, kase, kase.get("request"), kase.get("expect"), failures, "request");
                 if (kase.has("repeat")) {
                     runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat");
-                    if (name.startsWith("60-") || name.startsWith("62-")) {
-                        // Diagnostic (removed once green): row counts after the repeat.
-                        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:v3conformance;DB_CLOSE_DELAY=-1", "sa", "");
-                             Statement st = conn.createStatement();
-                             var rs = st.executeQuery("SELECT (SELECT COUNT(*) FROM users), (SELECT COUNT(*) FROM ja_idempotency_keys)")) {
-                            rs.next();
-                            failures.add("DIAG " + name + " users=" + rs.getInt(1) + " keys=" + rs.getInt(2));
-                        }
-                    }
                 }
                 if (kase.has("after")) {
                     runStep(fixture, name, kase, kase.get("after"), kase.get("expect_after"), failures, "after");
@@ -141,7 +132,19 @@ public class V3ConformanceTest {
         if ("x-content-type-options".equalsIgnoreCase(name)) {
             return resp.getHeader("X-Content-Type-Options");
         }
-        return resp.getHeader(name);
+        // The fake response stores headers case-sensitively; a real servlet
+        // container (and HTTP itself) is case-insensitive, so fall back to
+        // the canonical casing when the case file spells it lowercase.
+        String direct = resp.getHeader(name);
+        if (direct != null) {
+            return direct;
+        }
+        for (String present : resp.getHeaderNames()) {
+            if (present.equalsIgnoreCase(name)) {
+                return resp.getHeader(present);
+            }
+        }
+        return null;
     }
 
     private FakeServletSupport.FakeRequest buildRequest(JsonNode request) {
