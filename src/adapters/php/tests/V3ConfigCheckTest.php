@@ -400,6 +400,105 @@ final class V3ConfigCheckTest extends TestCase
         self::assertSame(1, $exitCode);
     }
 
+    public function testManifestQueryServesAndValidatesLikeAnInlineOne(): void
+    {
+        // Contract B.3.2: a manifest-only query loads through v3.manifest,
+        // serves, and is checked with the same rules (here: a broken
+        // manifest query is reported and answers 500, its valid neighbour
+        // in the same file still serves).
+        $manifestPath = (string) tempnam(sys_get_temp_dir(), 'ja_manifest_') . '.json';
+        file_put_contents($manifestPath, (string) json_encode([
+            'queries' => [
+                'manifestUser' => [
+                    'kind' => 'read',
+                    'connection' => 'main',
+                    'sql' => 'SELECT id, name FROM users WHERE id = :id',
+                    'params' => ['id'],
+                    'param_types' => ['id' => 'number'],
+                    'row' => ['id' => 'number', 'name' => 'string'],
+                ],
+                'manifestBroken' => [
+                    'kind' => 'read',
+                    'connection' => 'main',
+                    'sql' => 'SELECT id FROM users WHERE id = :id AND age = :undeclared',
+                    'params' => ['id'],
+                ],
+            ],
+        ]));
+        $config = $this->validConfig();
+        $config['v3']['manifest'] = $manifestPath;
+
+        [$status, $body] = ja_handle_query_v3($config, 'GET', ['name' => 'manifestUser', 'params' => '{"id":1}']);
+        self::assertSame(200, $status);
+        self::assertSame('alice', $body['data'][0]['name']);
+
+        [$status, $body] = ja_handle_query_v3($config, 'GET', ['name' => 'manifestBroken', 'params' => '{"id":1}']);
+        self::assertSame(500, $status);
+        self::assertSame('server_error', $body['code']);
+
+        $problems = $this->problemsFor($config);
+        self::assertContains('manifestBroken: placeholder :undeclared is not declared.', $problems);
+        @unlink($manifestPath);
+    }
+
+    public function testDuplicateInlineAndManifestQueryAnswers500AndIsReported(): void
+    {
+        $manifestPath = (string) tempnam(sys_get_temp_dir(), 'ja_manifest_') . '.json';
+        file_put_contents($manifestPath, (string) json_encode([
+            'queries' => [
+                'getUser' => [
+                    'kind' => 'read',
+                    'connection' => 'main',
+                    'sql' => 'SELECT id, name FROM users WHERE id = :id',
+                    'params' => ['id'],
+                ],
+            ],
+        ]));
+        $config = $this->validConfig();
+        $config['v3']['manifest'] = $manifestPath;
+
+        [$status, $body] = ja_handle_query_v3($config, 'GET', ['name' => 'getUser', 'params' => '{"id":1}']);
+        self::assertSame(500, $status);
+        self::assertSame('server_error', $body['code']);
+
+        $problems = $this->problemsFor($config);
+        self::assertContains('getUser: the query is declared both inline and in the query manifest.', $problems);
+        @unlink($manifestPath);
+    }
+
+    public function testMissingManifestIsReportedAndInlineQueriesStillServe(): void
+    {
+        $config = $this->validConfig();
+        $config['v3']['manifest'] = sys_get_temp_dir() . '/ja_no_such_manifest_' . bin2hex(random_bytes(4)) . '.json';
+
+        $problems = $this->problemsFor($config);
+        self::assertNotEmpty($problems);
+        self::assertStringContainsString('could not be read', implode("\n", $problems));
+
+        [$status, $body] = ja_handle_query_v3($config, 'GET', ['name' => 'getUser', 'params' => '{"id":1}']);
+        self::assertSame(200, $status);
+        self::assertSame('alice', $body['data'][0]['name']);
+
+        [$status, $body] = ja_handle_query_v3($config, 'GET', ['name' => 'manifestOnly', 'params' => '{}']);
+        self::assertSame(404, $status);
+        self::assertSame('unknown_query', $body['code']);
+    }
+
+    public function testUnparsableManifestIsReportedAndInlineQueriesStillServe(): void
+    {
+        $manifestPath = (string) tempnam(sys_get_temp_dir(), 'ja_manifest_') . '.json';
+        file_put_contents($manifestPath, 'not json {');
+        $config = $this->validConfig();
+        $config['v3']['manifest'] = $manifestPath;
+
+        $problems = $this->problemsFor($config);
+        self::assertStringContainsString('is not valid JSON', implode("\n", $problems));
+
+        [$status] = ja_handle_query_v3($config, 'GET', ['name' => 'getUser', 'params' => '{"id":1}']);
+        self::assertSame(200, $status);
+        @unlink($manifestPath);
+    }
+
     private function writeConfigFile(array $config): string
     {
         $path = (string) tempnam(sys_get_temp_dir(), 'ja_check_cfg_') . '.php';

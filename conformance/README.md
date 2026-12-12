@@ -8,9 +8,16 @@ than noticed by a person.
 
 ## Layout
 
+- `manifest.json` — the shared query manifest (contract B.3.2): the v3
+  query definitions (kind, connection, sql, params, server_params,
+  array_params, filters, keyset, timeout, plus the generator-only
+  `param_types`/`row` type hints on a few queries), the one file every
+  adapter loads. `fixture.json` names it under `manifest`; the three
+  in-process harnesses and `generate-asp-config.mjs` (in its
+  `manifest-only` mode) load it through each adapter's manifest setting,
+  so the suite proves all four adapters read the same file the same way.
 - `fixture.json` — the test world, described once in neutral data:
-  connections (with their idempotency table, or none), the v3 query
-  definitions (kind, sql, params, server_params, array_params, filters),
+  connections (with their idempotency table, or none),
   paging bounds (`paging`), the filter bound (`filters.max_in_values`),
   the upload policy (`uploads`: the folders a client may name — public url
   prefix per folder, directory supplied by each harness/deployment — the
@@ -156,27 +163,46 @@ fixture's auth header. Per adapter:
 - **PHP**: copy `src/adapters/php/config.example.php` to `config.php` next to
   `json_adapter.php`; set `hosts.main` to the fixture database with
   `idempotency_table` named, `hosts.other` to the second database with no
-  table, `paging`/`filters` from the fixture, `v3.queries` from the
-  fixture, `uploads` from the fixture (each folder's `dir` a writable
-  scratch directory, its `url` the fixture prefix), and the auth hook
-  below. Serve with any PHP web server or `php -S`.
+  table, `paging`/`filters` from the fixture, `v3.manifest` pointing at
+  `conformance/manifest.json` (the shared manifest, contract B.3.2 — no
+  inline `v3.queries`), `uploads` from the fixture (each folder's `dir` a
+  writable scratch directory, its `url` the fixture prefix), and the auth
+  hook below. Serve with any PHP web server or `php -S`.
 - **.NET**: set the `JsonAdapter` section (`Hosts`, `V3.Connections`,
-  `V3.Queries`, `Paging`, `Filters`, `Uploads`) from the fixture in
-  appsettings (each upload folder's `Dir` a writable scratch directory),
+  `V3.Manifest` pointing at `conformance/manifest.json`, `Paging`,
+  `Filters`, `Uploads`) from the fixture in appsettings (each upload
+  folder's `Dir` a writable scratch directory; no inline `V3.Queries`),
   and register the auth hook below as the `IJsonAdapterAuth` implementation.
 - **JSP**: write a `jsonadapter.config` (JSONC or properties) with `hosts`
-  from the fixture (DSN/JNDI, `idempotency_table`, the v3 queries under
-  each host — note the JSP lookup scans every host's queries, so a query's
-  `connection` field decides the database), `paging`/`filters` from the
-  fixture, `uploads` from the fixture (each folder's `dir` a writable
-  scratch directory), and `auth.hook` naming the hook below.
+  from the fixture (DSN/JNDI, `idempotency_table` — note the JSP lookup
+  scans every host's queries, so a manifest query's `connection` field
+  decides the database), `queryManifest` pointing at
+  `conformance/manifest.json`, `paging`/`filters` from the fixture,
+  `uploads` from the fixture (each folder's `dir` a writable scratch
+  directory), and `auth.hook` naming the hook below.
 - **Classic ASP**: generate the config, never by hand:
 
   ```
   node conformance/generate-asp-config.mjs \
     "Provider=SQLOLEDB;Data Source=.;Initial Catalog=ja_conformance;Integrated Security=SSPI;" \
+    "Provider=SQLOLEDB;Data Source=.;Initial Catalog=ja_conformance;Integrated Security=SSPI;" \
+    queries.manifest.json manifest-only \
     > src/adapters/asp/config.asp
+  cp conformance/manifest.json src/adapters/asp/queries.manifest.json
   ```
+
+  The `manifest-only` mode (arguments four and five: the manifest path and
+  the mode) emits no inline v3 queries and points `query_manifest` at the
+  shared manifest beside `config.asp` — copy `conformance/manifest.json`
+  there as shown, so the deployed ASP adapter reads the same file the
+  in-process harnesses load. Without `manifest-only` the generator emits
+  the inline declarations exactly as before. The `manifest-duplicate` mode
+  additionally declares the fixture's `inline_queries` (case 140's
+  duplicate probe) inline beside the manifest pointer, so an IIS run
+  exercises the duplicate rule through the ASP manifest-loading path: the
+  probe answers `500 server_error` and the configuration check reports it.
+  Use `manifest-duplicate` for the IIS conformance deployment so case 140
+  runs there too.
 
   Copy the adapter under src/adapters/asp/ to an IIS site, put the generated `config.asp`
   beside `json_adapter.asp` (it is the private, uncommitted deployment

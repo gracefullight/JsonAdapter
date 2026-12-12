@@ -23,6 +23,14 @@ export {
 } from './query';
 export { configure } from './settings';
 export type {
+  JsonAdapterQueryDef,
+  JsonAdapterQueryTable,
+  TypedFilter,
+  TypedJsonAdapter,
+  TypedRow,
+} from './typed';
+export { createTypedClient } from './typed';
+export type {
   Filter,
   FilterOp,
   JsonAdapterHeaders,

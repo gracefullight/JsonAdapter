@@ -21,6 +21,16 @@
   // (contract B.3.1), applied with Statement.setQueryTimeout; a query's own
   // "timeout" overrides it. Null (unset) means no limit.
   "queryTimeout": null,
+  // Shared query manifest (contract B.3.2): path to one neutral JSON file
+  // whose "queries" object holds the v3 definitions every adapter can load.
+  // Connections are named in the file — no secrets belong there; this
+  // config keeps the DSNs and credentials. Null (the default) reads no
+  // manifest. Inline v3 queries keep working alongside it; a name declared
+  // in both places is a configuration problem (the check reports it, that
+  // query answers 500), and a missing or unparsable manifest is reported
+  // by the check and makes only the manifest queries unavailable. The
+  // JSON Schema lives at docs/query-manifest.schema.json.
+  "queryManifest": null,
   "filters": {
     "maxInValues": 100
   },

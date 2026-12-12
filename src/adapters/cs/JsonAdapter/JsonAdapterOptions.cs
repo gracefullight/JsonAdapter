@@ -32,6 +32,42 @@ public sealed class JsonAdapterOptions
     /// <summary>Protocol v3 (JsonAdapter 3.0): connections and the v3 query allowlist, selected by the X-JA-Version: 3 header.</summary>
     public JsonAdapterV3Options V3 { get; set; } = new();
 
+    /// <summary>
+    /// Loads the shared query manifest (contract B.3.2) from
+    /// <c>V3.Manifest</c> into <see cref="JsonAdapterV3Options.Queries"/> when
+    /// it is present and parsable, before the configuration check and the
+    /// request path run. A missing or unparsable manifest leaves Queries
+    /// exactly as configured inline (the check reports it; manifest queries
+    /// stay unknown). A name declared both inline and in the manifest is
+    /// left inline here; the check reports it and the request path answers
+    /// 500 for it (see ManifestQueries).
+    /// </summary>
+    public void LoadManifest()
+    {
+        if (string.IsNullOrWhiteSpace(V3.Manifest))
+        {
+            return;
+        }
+        var loaded = QueryManifest.Load(V3.Manifest);
+        if (loaded is null)
+        {
+            V3.ManifestBroken = true;
+            return;
+        }
+        // Remember which names the configuration declared inline, before
+        // the merge: a name in both sets is a configuration problem
+        // (contract B.3.2), reported by the check and answered 500.
+        V3.InlineNames = new HashSet<string>(V3.Queries.Keys, StringComparer.Ordinal);
+        V3.ManifestQueries = loaded;
+        foreach (var (name, queryDef) in loaded)
+        {
+            if (!V3.Queries.ContainsKey(name))
+            {
+                V3.Queries[name] = queryDef;
+            }
+        }
+    }
+
     public JsonAdapterUploadsOptions Uploads { get; set; } = new();
 }
 
@@ -108,6 +144,58 @@ public sealed class JsonAdapterV3Options
 
     /// <summary>The v3 query allowlist, keyed by the query name the client sends.</summary>
     public Dictionary<string, JsonAdapterV3QueryOptions> Queries { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Optional path to the shared query manifest (contract B.3.2): one
+    /// neutral JSON file whose <c>queries</c> object holds the v3
+    /// definitions (Kind/Connection/Sql/Params/ArrayParams/ServerParams/
+    /// Filters/Keyset/Timeout, spelled as their JSON names). Connections are
+    /// named in the file — no secrets belong there; this configuration keeps
+    /// the connection strings and credentials. Inline <see cref="Queries"/>
+    /// keep working alongside it; a name declared in both places is a
+    /// configuration problem (the check reports it, that query answers 500).
+    /// A missing or unparsable manifest is reported by the check and makes
+    /// only the manifest queries unavailable. The JSON Schema lives at
+    /// docs/query-manifest.schema.json.
+    /// </summary>
+    public string? Manifest { get; set; }
+
+    /// <summary>
+    /// The manifest's queries as last loaded by <see cref="QueryManifest"/>,
+    /// keyed by name; null while no manifest was loaded successfully.
+    /// <see cref="Queries"/> holds the merge (inline wins the slot), so
+    /// this set is the duplicate-detection surface: the names the
+    /// configuration declared inline before the merge are exactly
+    /// <see cref="Queries"/> minus the manifest-only names, and a name in
+    /// both sets is a configuration problem (contract B.3.2). The check
+    /// derives the inline set that way; the request path refuses a name
+    /// present in both with 500.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Dictionary<string, JsonAdapterV3QueryOptions>? ManifestQueries { get; set; }
+
+    /// <summary>
+    /// True when the configured manifest could not be read or parsed at
+    /// startup (contract B.3.2). Set by the Program startup merge together
+    /// with <see cref="ManifestQueries"/> staying null; the configuration
+    /// check reports it by name and inline queries keep serving.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ManifestBroken { get; set; }
+
+    /// <summary>
+    /// The query names the configuration declared inline, captured by
+    /// <see cref="JsonAdapterOptions.LoadManifest"/> before the manifest
+    /// merge; null while no manifest was loaded. A name in both this set
+    /// and <see cref="ManifestQueries"/> is declared in both places
+    /// (contract B.3.2). Tests that build options by hand set it (or
+    /// <see cref="ManifestQueries"/>) directly.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public HashSet<string>? InlineNames { get; set; }
+
+    /// <summary>True when <paramref name="name"/> is declared both inline and in the manifest (contract B.3.2).</summary>
+    public bool IsManifestDuplicate(string name) => QueryManifest.IsDuplicate(InlineNames, ManifestQueries, name);
 
     /// <summary>
     /// The default per-statement time limit in whole seconds for every v3

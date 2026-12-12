@@ -183,30 +183,16 @@ final class V3ConformanceTest extends TestCase
             $hosts[$name] = $host;
         }
 
+        // The shared manifest (contract B.3.2): the fixture's queries live
+        // in conformance/manifest.json and load through the adapter's own
+        // `v3.manifest` support, so the suite proves every adapter reads
+        // the same file the same way. The fixture's `inline_queries` are
+        // the one declared-inline set (case 140's duplicate probe): every
+        // other query comes only from the manifest.
+        $manifestPath = dirname(__DIR__, 4) . '/' . ($this->fixture['manifest'] ?? 'conformance/manifest.json');
         $queries = [];
-        foreach ($this->fixture['queries'] as $name => $query) {
-            $def = [
-                'kind' => $query['kind'],
-                'connection' => $query['connection'],
-                'sql' => $query['sql'],
-                'params' => $query['params'] ?? [],
-            ];
-            if (!empty($query['array_params'])) {
-                $def['array_params'] = $query['array_params'];
-            }
-            if (!empty($query['server_params'])) {
-                $def['server_params'] = $query['server_params'];
-            }
-            if (!empty($query['filters'])) {
-                $def['filters'] = $query['filters'];
-            }
-            if (!empty($query['keyset'])) {
-                $def['keyset'] = $query['keyset'];
-            }
-            if (isset($query['timeout'])) {
-                $def['timeout'] = $query['timeout'];
-            }
-            $queries[$name] = $def;
+        foreach (($this->fixture['inline_queries'] ?? []) as $name => $query) {
+            $queries[$name] = $query;
         }
 
         $hook = null;
@@ -271,7 +257,7 @@ final class V3ConformanceTest extends TestCase
             ],
             'filters' => ['max_in_values' => $this->fixture['filters']['max_in_values']],
             'hosts' => $hosts,
-            'v3' => ['queries' => $queries],
+            'v3' => ['queries' => $queries, 'manifest' => $manifestPath],
             'uploads' => $uploadConfig,
         ];
     }

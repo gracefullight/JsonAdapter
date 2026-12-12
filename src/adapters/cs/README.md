@@ -127,6 +127,21 @@ The v3 wire format is specified in
 }
 ```
 
+- `V3.Manifest` (optional) — path to the shared query manifest (contract
+  B.3.2: one neutral JSON file whose `queries` object holds the same
+  definitions in the manifest's spelling — `kind`, `connection`, `sql`,
+  `params`, `array_params`, `server_params`, `filters`, `keyset`,
+  `timeout`; the format is
+  [../../../docs/query-manifest.schema.json](../../../docs/query-manifest.schema.json)).
+  The file holds no secrets — connections are named there and the
+  connection strings stay in this configuration — so a site running .NET
+  and another adapter writes the queries once. The manifest merges into
+  `V3.Queries` at startup, before the configuration check; inline queries
+  keep working alongside it, a name declared in both places is reported by
+  the check and answers `500 server_error`, and a missing or unparsable
+  manifest is reported by the check and makes only the manifest queries
+  unavailable (inline ones keep serving). Manifest queries are validated
+  by the check with the same rules as inline ones.
 - `V3.Connections` — databases keyed by connection name. The client never
   names a connection; each query declares the one it uses. There is no
   `ja_host`, no `ja_type` and no custom/raw mode in v3.

@@ -92,6 +92,23 @@ carry its own `idempotency_table` entry. `cfg("paging")`
 (`default_size`, `max_size`, `dialect`) and `cfg("filters")`
 (`max_in_values`) apply to v3 too.
 
+**Shared manifest**: add a `query_manifest` entry naming one neutral JSON
+file whose `queries` object holds the same v3 definitions (contract
+B.3.2; the format is
+[../../../docs/query-manifest.schema.json](../../../docs/query-manifest.schema.json)),
+and this adapter loads them from it (only the raw text, path and
+last-modified time are cached in Application state — plain values;
+the parsed merge is computed per request, so an edited manifest takes
+effect on the next request, no recycle needed). The file holds no secrets —
+connections are named there and the connection strings stay in this config
+— so a site running Classic ASP and another adapter writes the queries
+once. Inline `JaV3QueryDef` entries keep working alongside it; a name
+declared in both places is reported by the configuration check and answers
+`500 server_error`, and a missing or unparsable manifest is reported by the
+check and makes only the manifest queries unavailable (inline ones keep
+serving). Manifest queries are validated by the check with the same rules
+as inline ones.
+
 The v3 configuration check (contract Part B, "configuration check") runs
 once per application start on the first v3 request: `JaV3CheckConfigOnce`
 sets an Application-scoped flag (`ja_v3_config_checked`) under

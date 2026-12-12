@@ -55,6 +55,14 @@ export {
 } from './v3/query';
 export { configure } from './v3/settings';
 export type {
+  JsonAdapterQueryDef,
+  JsonAdapterQueryTable,
+  TypedFilter,
+  TypedJsonAdapter,
+  TypedRow,
+} from './v3/typed';
+export { createTypedClient } from './v3/typed';
+export type {
   Filter,
   FilterOp,
   JsonAdapterHeaders,

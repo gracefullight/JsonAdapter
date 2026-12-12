@@ -240,6 +240,62 @@ GET 조회와 정확히 같습니다. `queryAll` 항목은 서로 독립적입�
 됩니다. 훅은 operation이 `read`로 호출되므로, 훅은 HTTP 메서드가 아니라
 operation을 기준으로 키를 잡아야 합니다.
 
+### 공용 쿼리 매니페스트와 타입이 정해진 조회
+
+둘 이상의 어댑터를 쓰거나(또는 어댑터를 옮기는 사이트가) 같은 v3 쿼리를
+각 어댑터의 설정 문법으로 다시 쓸 필요는 없습니다. **쿼리 매니페스트**
+(계약 B.3.2)는 v3 정의만 담는 하나의 중립 JSON 파일입니다(`queries`:
+각 쿼리의 `kind`, `connection`, `sql`, `params`, `server_params`,
+`array_params`, `filters`, `keyset`, `timeout`).
+[docs/query-manifest.schema.json](docs/query-manifest.schema.json)의 JSON
+Schema로 검증합니다. 비밀 정보는 담지 않습니다. connection은 이름으로
+지정하고, connection string과 자격 증명, 업로드와 멱등 설정은 지금처럼
+각 어댑터의 설정에 둡니다. 어댑터마다 하나의 설정(PHP `v3.manifest`,
+.NET `V3.Manifest`, JSP `queryManifest`, Classic ASP `query_manifest`)으로
+파일을 가리키면 그 어댑터가 쿼리를 거기서 불러옵니다. 인라인 쿼리는
+매니페스트와 함께 계속 동작합니다. 양쪽에 모두 선언된 이름은 설정 검사가
+보고하고 `500 server_error`로 답합니다. 매니페스트가 없거나 파싱할 수
+없으면 검사가 보고하고 매니페스트 쿼리만 사용할 수 없게 됩니다.
+
+```sh
+# 매니페스트에서 TypeScript 타입을 생성합니다(런타임 의존성 없음)
+npx json-adapter-gen-types queries.manifest.json queries.d.ts
+# 또는: node bin/json-adapter-gen-types.mjs queries.manifest.json queries.d.ts
+```
+
+생성기는 쿼리마다 항목 하나를 씁니다. kind, 클라이언트 파라미터 이름
+(서버 파라미터 제외, 배열 파라미터는 배열로 타입 지정), 필터 수용 여부와
+그 컬럼, keyset 페이징 지원 여부를 담습니다. 매니페스트 쿼리는 선택적으로
+**타입 힌트**를 선언할 수 있습니다. `param_types`(파라미터 이름 →
+단순 스칼라 타입 이름 `string`, `number`, `boolean`)와 조회용 `row`
+(결과 컬럼 → 같은 타입)이고, 생성된 타입이 이를 사용합니다. 힌트가
+없으면 파라미터는 스칼라, 행은 레코드입니다. 어댑터는 힌트를 런타임에
+무시합니다.
+
+생성된 테이블이 있으면 타입이 정해진 진입점이 잘못된 쿼리 이름, 빠진
+파라미터, 여분의 파라미터, 배열 파라미터에 보낸 스칼라를 컴파일타임에
+거부하고, 행 모양이 선언됐을 때 조회 행에 타입을 붙입니다.
+
+```ts
+import * as db from '@gracefullight/json-adapter';
+import type { JsonAdapterQueries } from './queries.d.ts';
+
+const typed = db.createTypedClient<JsonAdapterQueries>();
+const users = await typed.query('getUser', { id: 7 }); // 행은 { id: number; name: string; ... }
+await typed.mutate('insertUser', { name: 'Ada', age: 36, status: 'active' });
+await typed.batch([{ name: 'insertUser', params: { name: 'Ada', age: 36, status: 'active' } }]);
+await typed.queryAll([{ name: 'getUser', params: { id: 7 } }]);
+const filter = typed.where('listUsers', 'age', 'gte', 18); // 선언된 컬럼만 허용
+```
+
+| 호출 | 용도 |
+| --- | --- |
+| `db.createTypedClient<Q>()` | 생성된 테이블에 대한 타입 진입점: `query`, `mutate`, `batch`, `queryAll`, `queryKeysetPages`, `where`가 선언된 이름/파라미터/컬럼만 받음 |
+| `json-adapter-gen-types <manifest> [<out.d.ts>]` | 위의 Node 명령. 출력 경로가 없으면 stdout에 씀 |
+
+생성된 타입이 없으면 모든 동작과 타입은 오늘과 똑같습니다. 타입 클라이언트는
+같은 호출들에 대한 컴파일타임 관점일 뿐이며 런타임 동작은 바꾸지 않습니다.
+
 ## 2.x에서 옮기기
 
 2.x API는 deprecated 되었지만 계속 지원됩니다. backend는 이제 기본으로 v3를 서빙하므로

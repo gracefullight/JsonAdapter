@@ -296,6 +296,13 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             throw new JaError("unknown query", $"query name {name}", 404, "unknown_query");
         }
 
+        // A name declared both inline and in the shared manifest is a
+        // configuration problem (contract B.3.2): 500, never a guess.
+        if (config.V3.IsManifestDuplicate(name))
+        {
+            throw new JaError("server error", $"query {name} is declared both inline and in the query manifest", 500, "server_error");
+        }
+
         var kind = queryDef.Kind;
         if (kind is not ("read" or "write"))
         {
@@ -1762,6 +1769,13 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         if (name.Length == 0 || !config.V3.Queries.TryGetValue(name, out var queryDef))
         {
             throw new JaError("unknown query", $"query name {name}", 404, "unknown_query");
+        }
+        // A name declared both inline and in the shared manifest is a
+        // configuration problem (contract B.3.2), step-indexed like every
+        // other batch failure tied to one step.
+        if (config.V3.IsManifestDuplicate(name))
+        {
+            throw new JaError("server error", $"query {name} is declared both inline and in the query manifest", 500, "server_error", 500, index);
         }
         var kind = queryDef.Kind;
         if (kind is not ("read" or "write"))

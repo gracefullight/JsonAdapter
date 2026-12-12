@@ -1,0 +1,20 @@
+{
+  "name": "138-manifest-read",
+  "description": "A read declared only in the shared manifest (conformance/manifest.json, loaded through each adapter's manifest setting) runs exactly like an inline one (contract B.3.2). The in-process harnesses declare no inline v3 queries, so this case proves the manifest path end to end.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "getUser", "params": { "id": 2 } }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+    }
+  }
+}

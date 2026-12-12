@@ -212,6 +212,168 @@ public sealed class V3ConfigCheckTests
         Assert.Contains(expected, problems);
     }
 
+    private static string WriteManifest(string json)
+    {
+        var path = Path.Combine(Path.GetTempPath(), "ja_manifest_" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, json);
+        return path;
+    }
+
+    [Fact]
+    public void ManifestQueryIsCheckedLikeAnInlineOne()
+    {
+        // Contract B.3.2: a manifest-only query loads through
+        // V3.Manifest + LoadManifest and is checked by the same rules; a
+        // broken manifest query is reported, its valid neighbour is not.
+        var path = WriteManifest("""
+            {
+              "queries": {
+                "manifestUser": {
+                  "kind": "read",
+                  "connection": "main",
+                  "sql": "SELECT id, name FROM users WHERE id = :id",
+                  "params": ["id"],
+                  "param_types": { "id": "number" },
+                  "row": { "id": "number", "name": "string" }
+                },
+                "manifestBroken": {
+                  "kind": "read",
+                  "connection": "main",
+                  "sql": "SELECT id FROM users WHERE id = :id AND age = :undeclared",
+                  "params": ["id"]
+                }
+              }
+            }
+            """);
+        try
+        {
+            var options = ValidOptions();
+            options.V3.Manifest = path;
+            options.LoadManifest();
+            var problems = V3ConfigCheck.Check(options);
+            Assert.Contains("manifestBroken: placeholder :undeclared is not declared.", problems);
+            Assert.DoesNotContain(problems, p => p.StartsWith("manifestUser:", StringComparison.Ordinal));
+            Assert.DoesNotContain(problems, p => p.StartsWith("getUser:", StringComparison.Ordinal));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void DuplicateInlineAndManifestQueryIsReported()
+    {
+        var path = WriteManifest("""
+            {
+              "queries": {
+                "getUser": {
+                  "kind": "read",
+                  "connection": "main",
+                  "sql": "SELECT id, name FROM users WHERE id = :id",
+                  "params": ["id"]
+                }
+              }
+            }
+            """);
+        try
+        {
+            var options = ValidOptions();
+            options.V3.Manifest = path;
+            options.LoadManifest();
+            Assert.True(options.V3.IsManifestDuplicate("getUser"));
+            Assert.Contains("getUser: the query is declared both inline and in the query manifest.",
+                V3ConfigCheck.Check(options));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void MissingManifestIsReportedAndLeavesInlineQueries()
+    {
+        var options = ValidOptions();
+        options.V3.Manifest = Path.Combine(Path.GetTempPath(), "ja_no_such_manifest_" + Guid.NewGuid().ToString("N") + ".json");
+        options.LoadManifest();
+        var problems = V3ConfigCheck.Check(options);
+        Assert.Contains(problems, p => p.Contains("could not be read or parsed", StringComparison.Ordinal));
+        // Inline queries are untouched: no extra problems beyond the report.
+        Assert.Equal(1, problems.Count);
+        Assert.True(options.V3.Queries.ContainsKey("getUser"));
+    }
+
+    [Fact]
+    public void UnparsableManifestIsReportedAndLeavesInlineQueries()
+    {
+        var path = WriteManifest("not json {");
+        try
+        {
+            var options = ValidOptions();
+            options.V3.Manifest = path;
+            options.LoadManifest();
+            Assert.Contains(V3ConfigCheck.Check(options),
+                p => p.Contains("could not be read or parsed", StringComparison.Ordinal));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task ManifestQueryServesAndDuplicateAnswers500()
+    {
+        // Contract B.3.2 end to end: a manifest-only write runs; a name
+        // declared both inline (the factory's v3GetUser) and in the
+        // manifest answers 500 server_error.
+        var path = WriteManifest("""
+            {
+              "queries": {
+                "manifestInsert": {
+                  "kind": "write",
+                  "connection": "main",
+                  "sql": "INSERT INTO users (name, age) VALUES (:name, :age)",
+                  "params": ["name", "age"]
+                },
+                "v3GetUser": {
+                  "kind": "read",
+                  "connection": "main",
+                  "sql": "SELECT id, name, age FROM users WHERE id = :id",
+                  "params": ["id"]
+                }
+              }
+            }
+            """);
+        try
+        {
+            using var harness = new AdapterHarness(
+                services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>(),
+                extraConfig: new Dictionary<string, string?>
+            {
+                ["JsonAdapter:V3:Manifest"] = path,
+            });
+
+            var (status, body) = await V3Http.PostAsync(harness.Client,
+                new System.Text.Json.Nodes.JsonObject
+                {
+                    ["name"] = "manifestInsert",
+                    ["params"] = new System.Text.Json.Nodes.JsonObject { ["name"] = "erin", ["age"] = 26 },
+                });
+            Assert.Equal(200, status);
+            Assert.Equal(1, (int?)body["affected"]);
+
+            using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
+                "/json_adapter?" + TestHttp.Query(("name", "v3GetUser"), ("params", """{"id":1}""")));
+            await V3Http.AssertProblemAsync(response, 500, "server_error");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void DoubleColonCastIsNotAPlaceholder()
     {

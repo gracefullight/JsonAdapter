@@ -24,6 +24,17 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = JSON.parse(readFileSync(join(here, 'fixture.json'), 'utf8'));
+// The shared manifest (contract B.3.2): the fixture's queries live in the
+// manifest file it names, and the generated config points the adapter at
+// it through the `query_manifest` setting — the same file the in-process
+// harnesses load through each adapter's manifest support. The deployer
+// copies the manifest next to the endpoint (the path below is the default:
+// the file beside config.asp). An optional third argument overrides the
+// manifest path written into the config.
+const manifestFixture = JSON.parse(
+  readFileSync(join(here, fixture.manifest ?? 'manifest.json'), 'utf8'),
+);
+const manifestPath = process.argv[4] ?? 'queries.manifest.json';
 
 const connectionString =
   process.argv[2] ??
@@ -98,8 +109,22 @@ for (const [name, connection] of Object.entries(fixture.connections)) {
 }
 lines.push('    cfg.Add "connections", connections');
 lines.push('');
-lines.push('    Set queries3 = Server.CreateObject("Scripting.Dictionary")');
-for (const [name, query] of Object.entries(fixture.queries)) {
+// The shared manifest (contract B.3.2): with the fifth argument
+// "manifest-only" the generated config declares NO inline v3 queries and
+// instead points the adapter at the manifest file (fourth argument, default
+// "queries.manifest.json" beside config.asp) — the conformance deployment
+// uses it, proving the adapter reads the shared file itself. With
+// "manifest-duplicate" it ALSO declares the fixture's inline_queries (case
+// 140's duplicate probe) inline, so the deployed adapter exercises the
+// duplicate rule through its own manifest-loading path: the probe answers
+// 500 and the configuration check reports it. Without either, the inline
+// declarations below are emitted exactly as before (a name in both places
+// would be a configuration problem, so the two never coexist beyond the
+// probe).
+const manifestOnly = process.argv[5] === 'manifest-only';
+const manifestDuplicate = process.argv[5] === 'manifest-duplicate';
+
+function queryDefLine(name, query) {
   let def = `JaV3QueryDef(${aspString(query.kind)}, ${aspString(query.connection)}, ${aspString(query.sql)}, ${arrayLiteral(query.params)}, ${arrayLiteral(query.filters)})`;
   if (query.array_params?.length) {
     def = `JaV3ArrayParams(${def}, ${arrayLiteral(query.array_params)})`;
@@ -119,10 +144,27 @@ for (const [name, query] of Object.entries(fixture.queries)) {
   if (query.timeout !== undefined && query.timeout !== null) {
     def = `JaV3QueryTimeout(${def}, ${Number(query.timeout)})`;
   }
-  lines.push(`    queries3.Add ${aspString(name)}, ${def}`);
+  return `    queries3.Add ${aspString(name)}, ${def}`;
 }
-lines.push('    cfg.Add "queries", queries3');
-lines.push('');
+
+if (manifestOnly || manifestDuplicate) {
+  lines.push('    Set queries3 = Server.CreateObject("Scripting.Dictionary")');
+  if (manifestDuplicate) {
+    for (const [name, query] of Object.entries(fixture.inline_queries ?? {})) {
+      lines.push(queryDefLine(name, query));
+    }
+  }
+  lines.push('    cfg.Add "queries", queries3');
+  lines.push(`    cfg.Add "query_manifest", ${aspString(manifestPath)}`);
+  lines.push('');
+} else {
+  lines.push('    Set queries3 = Server.CreateObject("Scripting.Dictionary")');
+  for (const [name, query] of Object.entries(manifestFixture.queries)) {
+    lines.push(queryDefLine(name, query));
+  }
+  lines.push('    cfg.Add "queries", queries3');
+  lines.push('');
+}
 const uploadsFixture = fixture.uploads ?? {};
 lines.push('    Set uploads = Server.CreateObject("Scripting.Dictionary")');
 lines.push('    Set folders = Server.CreateObject("Scripting.Dictionary")');

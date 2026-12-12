@@ -31,6 +31,21 @@ public final class AdapterConfig {
     // as unset at request time.
     public Integer queryTimeout;
     public int filtersMaxInValues = 100;
+    // Shared query manifest (contract B.3.2): path to one neutral JSON file
+    // whose "queries" object holds the v3 definitions (kind/connection/sql/
+    // params/array_params/server_params/filters/keyset/timeout) every
+    // adapter can load. Connections are named in the file, never
+    // secret-bearing; this config keeps the DSNs and credentials. Null (the
+    // default) reads no manifest, exactly as before. Inline v3 queries keep
+    // working alongside it; a name declared in both places is reported by
+    // the configuration check and answers 500. A missing or unparsable
+    // manifest is reported by the check and makes only the manifest queries
+    // unavailable. When set, the manifest merges into the hosts at load
+    // time (see loadManifest); manifestBroken remembers an unparsable file
+    // for the check, and manifestDuplicates the names declared in both.
+    public String queryManifest;
+    public boolean manifestBroken;
+    public final java.util.Set<String> manifestDuplicates = new java.util.LinkedHashSet<>();
     public final Map<String, HostConfig> hosts = new LinkedHashMap<>();
     public final Map<String, UploadFolder> uploadFolders = new LinkedHashMap<>();
     public final Map<String, UploadType> uploadTypes = new LinkedHashMap<>();
@@ -128,7 +143,9 @@ public final class AdapterConfig {
                 .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
                 .build());
         try {
-            return fromJson(mapper.readTree(bytes));
+            AdapterConfig cfg = fromJson(mapper.readTree(bytes));
+            cfg.loadManifest(mapper);
+            return cfg;
         } catch (JsonProcessingException e) {
             // Comments are accepted whatever the file extension is. Only content
             // that is not JSON at all falls back to the properties format.
@@ -163,6 +180,7 @@ public final class AdapterConfig {
         cfg.pagingMaxSize = Math.max(1, root.path("paging").path("maxSize").asInt(100));
         cfg.filtersMaxInValues = Math.max(1, root.path("filters").path("maxInValues").asInt(100));
         cfg.queryTimeout = intOrNull(root.get("queryTimeout"));
+        cfg.queryManifest = textOrNull(root.get("queryManifest"));
 
         JsonNode hosts = root.path("hosts");
         if (hosts.isObject()) {
@@ -250,6 +268,88 @@ public final class AdapterConfig {
         return cfg;
     }
 
+    /**
+     * Merges the shared query manifest (contract B.3.2) into this config's
+     * hosts: every manifest query becomes a v3 QueryConfig on the host its
+     * connection names (created empty when the connection has no host entry
+     * yet, so the check reports the missing connection through its ordinary
+     * rule). A name already declared inline keeps the inline definition and
+     * is remembered in manifestDuplicates (the check reports it, the engine
+     * answers 500). A missing or unparsable manifest sets manifestBroken
+     * and leaves the inline config untouched. This is the single reading of
+     * the file; the properties fallback never carries a manifest (the
+     * setting is read, but a properties file has no JSON to merge — only
+     * the JSON form loads one, which is the form the manifest itself is).
+     * The optional param_types/row type hints are generator-only and
+     * ignored here.
+     */
+    void loadManifest(ObjectMapper mapper) {
+        if (queryManifest == null || queryManifest.isBlank()) {
+            return;
+        }
+        JsonNode root;
+        try {
+            root = mapper.readTree(Files.readAllBytes(Path.of(queryManifest)));
+        } catch (IOException | RuntimeException e) {
+            manifestBroken = true;
+            return;
+        }
+        JsonNode queries = root == null ? null : root.get("queries");
+        if (queries == null || !queries.isObject()) {
+            manifestBroken = true;
+            return;
+        }
+        // The inline names, before the merge: the duplicate surface.
+        java.util.Set<String> inlineNames = new java.util.LinkedHashSet<>();
+        for (HostConfig host : hosts.values()) {
+            for (Map.Entry<String, QueryConfig> entry : host.queries.entrySet()) {
+                if (entry.getValue() != null && entry.getValue().isV3()) {
+                    inlineNames.add(entry.getKey());
+                }
+            }
+        }
+        queries.fieldNames().forEachRemaining(qName -> {
+            JsonNode q = queries.get(qName);
+            QueryConfig qc = new QueryConfig();
+            qc.kind = q == null ? null : textOrNull(q.get("kind"));
+            qc.connection = q == null ? null : textOrNull(q.get("connection"));
+            qc.sql = q == null ? "" : q.path("sql").asText("");
+            if (q != null) {
+                addStrings(qc.params, q.get("params"));
+                addStrings(qc.arrayParams, q.get("array_params"));
+                addStrings(qc.serverParams, q.get("server_params"));
+                addStrings(qc.filters, q.get("filters"));
+                JsonNode keyset = q.get("keyset");
+                if (keyset != null) {
+                    qc.hasKeyset = true;
+                    if (keyset.isArray()) {
+                        for (JsonNode entry : keyset) {
+                            KeysetColumn column = new KeysetColumn();
+                            if (entry != null && entry.isObject()) {
+                                column.column = textOrNull(entry.get("column"));
+                                column.order = textOrNull(entry.get("order"));
+                            }
+                            qc.keyset.add(column);
+                        }
+                    }
+                }
+                qc.timeout = intOrNull(q.get("timeout"));
+            }
+            if (inlineNames.contains(qName)) {
+                manifestDuplicates.add(qName);
+                return;
+            }
+            String connectionName = qc.connection == null || qc.connection.isBlank()
+                    ? defaultHost : qc.connection;
+            HostConfig host = hosts.get(connectionName);
+            if (host == null) {
+                host = new HostConfig();
+                hosts.put(connectionName, host);
+            }
+            host.queries.put(qName, qc);
+        });
+    }
+
     static AdapterConfig fromProperties(Properties props) {
         AdapterConfig cfg = new AdapterConfig();
         cfg.debug = Boolean.parseBoolean(props.getProperty("debug", "false"));
@@ -260,6 +360,7 @@ public final class AdapterConfig {
         cfg.pagingMaxSize = Integer.parseInt(props.getProperty("paging.maxSize", "100"));
         cfg.filtersMaxInValues = Integer.parseInt(props.getProperty("filters.maxInValues", "100"));
         cfg.queryTimeout = parseIntOrNull(props.getProperty("queryTimeout"));
+        cfg.queryManifest = blankToNull(props.getProperty("queryManifest"));
         String hostName = props.getProperty("host.name", cfg.defaultHost);
         HostConfig host = new HostConfig();
         host.dsn = props.getProperty("host.dsn", "");

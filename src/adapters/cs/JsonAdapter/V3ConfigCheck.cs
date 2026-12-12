@@ -158,6 +158,26 @@ public static partial class V3ConfigCheck
     {
         var problems = new List<string>();
 
+        // The shared query manifest (contract B.3.2): a missing or
+        // unparsable manifest is reported (inline queries are still checked
+        // and still serve); a name declared in both places is reported once
+        // here and skipped in the per-query loop below by keeping the
+        // inline definition there, so it is not double-reported.
+        if (config.V3.ManifestBroken)
+        {
+            problems.Add($"the configured query manifest ({config.V3.Manifest}) could not be read or parsed.");
+        }
+        if (config.V3.ManifestQueries is not null)
+        {
+            foreach (var name in config.V3.ManifestQueries.Keys)
+            {
+                if (config.V3.IsManifestDuplicate(name))
+                {
+                    problems.Add($"{name}: the query is declared both inline and in the query manifest.");
+                }
+            }
+        }
+
         // A configured idempotency table name must be a plain or
         // schema-qualified identifier (the rule IdempotencyTableFor applies
         // at request time); an unset one is fine (keyed writes then refuse

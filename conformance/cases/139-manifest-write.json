@@ -1,0 +1,21 @@
+{
+  "name": "139-manifest-write",
+  "description": "A write declared only in the shared manifest runs exactly like an inline one, with its insertId (contract B.3.2).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "Content-Type": "application/json; charset=utf-8" },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "erin", "age": 26, "status": "active" }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body": { "affected": 1, "insertId": 5 }
+  }
+}

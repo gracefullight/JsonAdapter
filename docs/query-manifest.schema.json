@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gracefullight/json-adapter/blob/main/docs/query-manifest.schema.json",
+  "title": "JsonAdapter v3 query manifest",
+  "description": "The shared, neutral v3 query definitions every JsonAdapter adapter can load (contract B.3.2 in docs/backend-contract.md). It holds query definitions only: connections are named, never secret-bearing; each adapter keeps its connection strings, credentials, upload and idempotency settings in its own configuration. The optional param_types and row hints are type hints for the TypeScript generator (json-adapter-gen-types) only; adapters ignore them at run time.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["queries"],
+  "properties": {
+    "queries": {
+      "type": "object",
+      "description": "Query name -> v3 query definition (contract B.3).",
+      "additionalProperties": { "$ref": "#/$defs/query" }
+    }
+  },
+  "$defs": {
+    "query": {
+      "type": "object",
+      "description": "One v3 query definition, in the manifest's neutral spelling.",
+      "additionalProperties": false,
+      "required": ["kind", "connection", "sql"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["read", "write"],
+          "description": "read runs on GET (or in a body read); write runs on POST."
+        },
+        "connection": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of the adapter-side connection this query runs on. The name must exist in the loading adapter's own configuration; no credential belongs in the manifest."
+        },
+        "sql": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Fixed SQL with :name placeholders only; a read that accepts filters carries the {filters} marker exactly once."
+        },
+        "params": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Allowed client parameter names; each must be sent."
+        },
+        "server_params": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Server parameter names; values come only from the adapter's auth hook, never from the client."
+        },
+        "array_params": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Subset of params sent as a JSON array of scalars (contract B.4)."
+        },
+        "filters": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Allowlisted filter columns for a read query (contract B.5)."
+        },
+        "keyset": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["column", "order"],
+            "properties": {
+              "column": { "type": "string", "minLength": 1 },
+              "order": { "type": "string", "enum": ["asc", "desc"] }
+            }
+          },
+          "description": "Optional keyset (cursor) paging declaration, read queries only (contract B.6). Columns must be NOT NULL and together identify a row uniquely."
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional per-statement time limit in whole seconds (contract B.3.1)."
+        },
+        "param_types": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/scalarType" },
+          "description": "Optional generator-only type hints (contract B.3.2/B.3.3): client parameter name -> simple scalar type name. Adapters ignore these at run time; the TypeScript generator refuses a hint naming an undeclared parameter."
+        },
+        "row": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/scalarType" },
+          "description": "Optional generator-only row shape for a read query (contract B.3.3): result column name -> simple scalar type name. Adapters ignore it at run time."
+        }
+      }
+    },
+    "scalarType": {
+      "type": "string",
+      "enum": ["string", "number", "boolean"],
+      "description": "A simple scalar TypeScript type name usable as a param_types or row hint."
+    }
+  }
+}

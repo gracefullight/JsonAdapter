@@ -278,6 +278,66 @@ and an unknown or already-claimed path answers `409 upload_unclaimed`
 with nothing written. Unclaimed files older than the configured TTL
 (24 hours by default) are cleaned up opportunistically on later uploads.
 
+### Shared query manifest and typed queries
+
+A site that runs more than one adapter — or moves between adapters —
+should not write the same v3 queries in every adapter's config idiom. The
+**query manifest** (contract B.3.2) is one neutral JSON file holding only
+the v3 definitions (`queries`: per query its `kind`, `connection`, `sql`,
+`params`, `server_params`, `array_params`, `filters`, `keyset` and
+`timeout`), validated by the JSON Schema at
+[docs/query-manifest.schema.json](docs/query-manifest.schema.json). It
+holds no secrets: connections are named, and each adapter keeps its
+connection strings, credentials, upload and idempotency settings in its own
+config as today. Point an adapter at the file with its one setting — PHP
+`v3.manifest`, .NET `V3.Manifest`, JSP `queryManifest`, Classic ASP
+`query_manifest` — and it loads its queries from there. Inline queries keep
+working alongside the manifest; a name declared in both places is reported
+by the configuration check and answers `500 server_error`, and a missing or
+unparsable manifest is reported by the check and makes only the manifest
+queries unavailable.
+
+```sh
+# generate TypeScript types from the manifest (no runtime dependency)
+npx json-adapter-gen-types queries.manifest.json queries.d.ts
+# equivalently: node bin/json-adapter-gen-types.mjs queries.manifest.json queries.d.ts
+```
+
+The generator writes one entry per query: its kind, its client parameter
+names (server parameters excluded, array parameters typed as arrays),
+whether it accepts filters and which columns, and whether it supports
+keyset paging. A manifest query may optionally declare **type hints** —
+`param_types` (parameter name → a simple scalar type name: `string`,
+`number`, `boolean`) and, for a read, `row` (result column → the same) —
+and the generated types use them; without hints, parameters are scalars
+and rows are records. Adapters ignore the hints at run time.
+
+With the generated table, the typed entry point refuses a wrong query
+name, a missing parameter, an extra parameter or a scalar for an array
+parameter at compile time, and types read rows when a row shape is
+declared:
+
+```ts
+import * as db from '@gracefullight/json-adapter';
+import type { JsonAdapterQueries } from './queries.d.ts';
+
+const typed = db.createTypedClient<JsonAdapterQueries>();
+const users = await typed.query('getUser', { id: 7 }); // rows are { id: number; name: string; ... }
+await typed.mutate('insertUser', { name: 'Ada', age: 36, status: 'active' });
+await typed.batch([{ name: 'insertUser', params: { name: 'Ada', age: 36, status: 'active' } }]);
+await typed.queryAll([{ name: 'getUser', params: { id: 7 } }]);
+const filter = typed.where('listUsers', 'age', 'gte', 18); // only declared columns
+```
+
+| Call | Purpose |
+| --- | --- |
+| `db.createTypedClient<Q>()` | the typed entry point over a generated table: `query`, `mutate`, `batch`, `queryAll`, `queryKeysetPages` and `where` accept only declared names/parameters/columns |
+| `json-adapter-gen-types <manifest> [<out.d.ts>]` | the Node command above; writes to stdout without an output path |
+
+Without a generated type everything behaves and types exactly as today —
+the typed client is a compile-time view over the same calls and changes no
+run-time behaviour.
+
 ## Migrating from 2.x
 
 The 2.x API is deprecated but still supported. The backend now serves v3 by
