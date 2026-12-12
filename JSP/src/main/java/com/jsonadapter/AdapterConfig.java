@@ -68,6 +68,11 @@ public final class AdapterConfig {
         // v3 server parameters (docs/backend-contract.md B.4): values come
         // only from the auth hook, never from the client.
         public final List<String> serverParams = new ArrayList<>();
+        // v3 keyset (cursor) paging (docs/backend-contract.md B.6): 1 to 3
+        // ordered columns with a direction each. The columns must be NOT NULL
+        // and together identify a row uniquely — end with a unique key.
+        public final List<KeysetColumn> keyset = new ArrayList<>();
+        public boolean hasKeyset;
 
         public boolean isV3() {
             return kind != null && !kind.isBlank();
@@ -80,6 +85,12 @@ public final class AdapterConfig {
         public boolean isV3Write() {
             return "write".equalsIgnoreCase(kind);
         }
+    }
+
+    /** One keyset column with its sort direction (contract B.6). */
+    public static final class KeysetColumn {
+        public String column;
+        public String order;
     }
 
     public static final class UploadFolder {
@@ -171,6 +182,20 @@ public final class AdapterConfig {
                         addStrings(qc.params, q.get("params"));
                         addStrings(qc.arrayParams, q.get("array_params"));
                         addStrings(qc.serverParams, q.get("server_params"));
+                        JsonNode keyset = q.get("keyset");
+                        if (keyset != null) {
+                            qc.hasKeyset = true;
+                            if (keyset.isArray()) {
+                                for (JsonNode entry : keyset) {
+                                    KeysetColumn column = new KeysetColumn();
+                                    if (entry != null && entry.isObject()) {
+                                        column.column = textOrNull(entry.get("column"));
+                                        column.order = textOrNull(entry.get("order"));
+                                    }
+                                    qc.keyset.add(column);
+                                }
+                            }
+                        }
                         host.queries.put(qName, qc);
                     });
                 }
@@ -251,6 +276,22 @@ public final class AdapterConfig {
             addCsv(qc.params, props.getProperty("query." + name + ".params", ""));
             addCsv(qc.arrayParams, props.getProperty("query." + name + ".array_params", ""));
             addCsv(qc.serverParams, props.getProperty("query." + name + ".server_params", ""));
+            // Properties form: query.<name>.keyset = created_at:desc,id:desc
+            String keysetSpec = props.getProperty("query." + name + ".keyset", "");
+            if (!keysetSpec.isBlank()) {
+                qc.hasKeyset = true;
+                for (String part : keysetSpec.split(",")) {
+                    String item = part.trim();
+                    if (item.isEmpty()) {
+                        continue;
+                    }
+                    String[] pair = item.split(":", 2);
+                    KeysetColumn column = new KeysetColumn();
+                    column.column = pair[0].trim();
+                    column.order = pair.length > 1 ? pair[1].trim() : null;
+                    qc.keyset.add(column);
+                }
+            }
             host.queries.put(name, qc);
         }
         cfg.hosts.put(hostName, host);

@@ -17,6 +17,7 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -103,6 +104,13 @@ public final class V3Engine {
         String pageRaw = stringField(input.get("page"), "page");
         String sizeRaw = stringField(input.get("size"), "size");
         String totalRaw = stringField(input.get("total"), "total");
+        // Keyset paging is selected by the presence of `after` (contract
+        // B.6): present-but-empty is the first page, a cursor the next one.
+        boolean hasAfter = input.containsKey("after");
+        String afterRaw = hasAfter ? stringField(input.get("after"), "after") : null;
+        if (afterRaw == null) {
+            afterRaw = "";
+        }
         Long page = pageRaw == null ? null : parsePositiveLong(pageRaw, "page");
         Long size = sizeRaw == null ? null : parsePositiveLong(sizeRaw, "size");
         boolean wantTotal = true;
@@ -120,17 +128,36 @@ public final class V3Engine {
             }
         }
         if (page == null) {
-            size = null; // size without page is ignored
             totalRaw = null; // total without page is ignored, exactly like size
+            if (!hasAfter) {
+                size = null; // size without page is ignored (after keeps its size)
+            }
         }
 
-        return executeRead(query, name, params, filters, page, size, wantTotal);
+        // Keyset paging never mixes with page paging or a total (contract
+        // B.6), and it needs a declared keyset.
+        if (hasAfter) {
+            if (page != null) {
+                throw problem(400, "bad_request", "Bad request", "after cannot be combined with page");
+            }
+            if (totalRaw != null) {
+                throw problem(400, "bad_request", "Bad request", "after cannot be combined with total");
+            }
+            if (!query.hasKeyset) {
+                throw problem(400, "bad_request", "Bad request", "query " + name + " does not declare a keyset");
+            }
+        }
+
+        return executeRead(query, name, params, filters, page, size, wantTotal, hasAfter, afterRaw);
     }
 
     /** The shared tail of a GET read and a body read (contract B.2.5/B.2.6): build the SQL and run it, paged or not. */
-    private Map<String, Object> executeRead(AdapterConfig.QueryConfig query, String name, Map<String, Object> params, FilterBuild filters, Long page, Long size, boolean wantTotal) {
+    private Map<String, Object> executeRead(AdapterConfig.QueryConfig query, String name, Map<String, Object> params, FilterBuild filters, Long page, Long size, boolean wantTotal, boolean hasAfter, String after) {
         SqlBinds sql = buildSql(query, name, params, filters);
         try (Connection conn = openConnection(connectionFor(query))) {
+            if (hasAfter) {
+                return readKeyset(conn, sql.sql, sql.bindings, query, name, after, size);
+            }
             if (page == null) {
                 return readRows(conn, sql.sql, sql.bindings);
             }
@@ -700,6 +727,175 @@ public final class V3Engine {
         }
     }
 
+    /**
+     * The keyset columns a query declares, validated the way the
+     * configuration check (V3ConfigCheck.keysetProblems) validates them:
+     * 1 to 3 entries, identifier-pattern columns, none repeated, order
+     * asc|desc. A broken declaration on a keyset read is a configuration
+     * error (500) so SQL is never built from a bad column.
+     */
+    private static List<AdapterConfig.KeysetColumn> keysetColumns(AdapterConfig.QueryConfig query) {
+        if (query.keyset.size() < 1 || query.keyset.size() > 3) {
+            throw problem(500, "server_error", "Server error", "keyset must declare 1 to 3 columns");
+        }
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (AdapterConfig.KeysetColumn entry : query.keyset) {
+            if (entry.column == null || !COLUMN_PATTERN.matcher(entry.column).matches()) {
+                throw problem(500, "server_error", "Server error", "keyset column is not a valid identifier");
+            }
+            if (!seen.add(entry.column)) {
+                throw problem(500, "server_error", "Server error", "keyset column " + entry.column + " is repeated");
+            }
+            if (!"asc".equals(entry.order) && !"desc".equals(entry.order)) {
+                throw problem(500, "server_error", "Server error", "keyset order must be asc or desc");
+            }
+        }
+        return query.keyset;
+    }
+
+    /**
+     * Decodes and validates a received keyset cursor: base64url of the small
+     * JSON object { "v": 1, "values": [...] } — the exact shape
+     * {@link #mintCursor} produces. Anything else (not base64url, another
+     * version or shape, the wrong number of values, a null or non-scalar
+     * value) is 400 bad_request (contract B.6).
+     */
+    private static List<Object> cursorValues(String cursor, int arity) {
+        JaException bad = problem(400, "bad_request", "Bad request", "after is not a valid cursor");
+        String text = cursor.trim();
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            boolean valid = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                    || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_';
+            if (!valid) {
+                throw bad;
+            }
+        }
+        if (text.length() % 4 == 1) {
+            throw bad;
+        }
+        byte[] bytes;
+        try {
+            bytes = Base64.getUrlDecoder().decode(text);
+        } catch (IllegalArgumentException e) {
+            throw bad;
+        }
+        JsonNode root;
+        try {
+            root = MAPPER.readTree(bytes);
+        } catch (IOException e) {
+            throw bad;
+        }
+        if (root == null || !root.isObject() || root.size() != 2) {
+            throw bad;
+        }
+        JsonNode version = root.get("v");
+        JsonNode values = root.get("values");
+        if (version == null || !version.isIntegralNumber() || version.intValue() != 1
+                || values == null || !values.isArray() || values.size() != arity) {
+            throw bad;
+        }
+        List<Object> out = new ArrayList<>();
+        for (JsonNode element : values) {
+            if (!element.isValueNode() || element.isNull()) {
+                throw bad;
+            }
+            out.add(HttpSupport.toPlainValue(element));
+        }
+        return out;
+    }
+
+    /**
+     * Mints the opaque cursor of one row: base64url of
+     * { "v": 1, "values": [...] } with the row's keyset values. The row MUST
+     * carry every keyset column with a non-NULL scalar — anything else is a
+     * configuration error (500), never a guessed page position (B.6).
+     */
+    private static String mintCursor(List<AdapterConfig.KeysetColumn> columns, Map<String, Object> row) {
+        List<Object> values = new ArrayList<>();
+        for (AdapterConfig.KeysetColumn entry : columns) {
+            Object value = row.get(entry.column);
+            if (!row.containsKey(entry.column) || value == null
+                    || !(value instanceof String || value instanceof Number || value instanceof Boolean)) {
+                throw problem(500, "server_error", "Server error",
+                        "keyset column " + entry.column + " is missing or NULL in a result row");
+            }
+            values.add(value);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("v", 1);
+        payload.put("values", values);
+        String json = HttpSupport.jsonString(payload);
+        return Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Runs one keyset page (contract B.6): the filtered SQL wrapped exactly
+     * as page paging wraps it, plus the portable row-value condition
+     * (c1 &gt; ?) OR (c1 = ? AND c2 &gt; ?) (with &lt; for desc columns), the
+     * keyset ORDER BY, and a size + 1 LIMIT. All cursor values are bound as
+     * positional ?. No COUNT ever runs and no OFFSET grows with depth.
+     */
+    private Map<String, Object> readKeyset(Connection conn, String sql, List<Object> bindings,
+                                           AdapterConfig.QueryConfig query, String name, String after, Long requestedSize) throws SQLException {
+        List<AdapterConfig.KeysetColumn> columns = keysetColumns(query);
+        List<Object> cursorValues = after == null || after.isEmpty() ? null : cursorValues(after, columns.size());
+        int maxSize = Math.max(1, config.pagingMaxSize);
+        int defaultSize = Math.max(1, config.pagingDefaultSize);
+        int size = requestedSize == null ? defaultSize : (int) Math.min(requestedSize, maxSize);
+
+        String condition = "";
+        List<Object> keysetBindings = new ArrayList<>();
+        if (cursorValues != null) {
+            List<String> terms = new ArrayList<>();
+            for (int i = 0; i < columns.size(); i++) {
+                List<String> equals = new ArrayList<>();
+                for (int j = 0; j < i; j++) {
+                    equals.add(columns.get(j).column + " = ?");
+                    keysetBindings.add(cursorValues.get(j));
+                }
+                String comparison = "desc".equals(columns.get(i).order) ? "<" : ">";
+                equals.add(columns.get(i).column + " " + comparison + " ?");
+                keysetBindings.add(cursorValues.get(i));
+                terms.add("(" + String.join(" AND ", equals) + ")");
+            }
+            condition = " WHERE " + String.join(" OR ", terms);
+        }
+        List<String> orderParts = new ArrayList<>();
+        for (AdapterConfig.KeysetColumn entry : columns) {
+            orderParts.add(entry.column + " " + entry.order.toUpperCase(Locale.ROOT));
+        }
+        String pageSql = "SELECT * FROM (" + sql + ") AS ja_page" + condition
+                + " ORDER BY " + String.join(", ", orderParts) + " LIMIT ?";
+        List<Object> pageBindings = new ArrayList<>(bindings);
+        pageBindings.addAll(keysetBindings);
+        pageBindings.add(size + 1);
+        List<Map<String, Object>> data;
+        try (PreparedStatement stmt = conn.prepareStatement(pageSql)) {
+            bind(stmt, pageBindings);
+            try (ResultSet rs = stmt.executeQuery()) {
+                data = rows(rs);
+            }
+        }
+        boolean hasMore = data.size() > size;
+        if (hasMore) {
+            data = new ArrayList<>(data.subList(0, size));
+        }
+        String next = null;
+        if (hasMore) {
+            next = mintCursor(columns, data.get(data.size() - 1));
+        }
+        Map<String, Object> pageInfo = new LinkedHashMap<>();
+        pageInfo.put("size", size);
+        pageInfo.put("hasMore", hasMore);
+        pageInfo.put("next", next);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("data", data);
+        out.put("page", pageInfo);
+        return out;
+    }
+
     private Map<String, Object> readPaged(Connection conn, String sql, List<Object> bindings, long page, Long requestedSize, boolean wantTotal) throws SQLException {
         int maxSize = Math.max(1, config.pagingMaxSize);
         int defaultSize = Math.max(1, config.pagingDefaultSize);
@@ -972,7 +1168,8 @@ public final class V3Engine {
         while (fields.hasNext()) {
             String key = fields.next();
             if (!"name".equals(key) && !"params".equals(key) && !"filter".equals(key)
-                    && !"page".equals(key) && !"size".equals(key) && !"total".equals(key)) {
+                    && !"page".equals(key) && !"size".equals(key) && !"total".equals(key)
+                    && !"after".equals(key)) {
                 throw problem(400, "bad_request", "Bad request", "unknown read field " + key);
             }
         }
@@ -996,9 +1193,37 @@ public final class V3Engine {
                 wantTotal = totalNode.booleanValue();
             }
         } else {
-            size = null; // size without page is ignored
+            size = null; // size without page is ignored (after keeps its size below)
         }
-        return executeRead(query, name, params, filters, page, size, wantTotal);
+
+        // Keyset paging (contract B.2.5/B.6): `after` is null (first page) or
+        // a cursor string; size beside it keeps its JSON type. It never mixes
+        // with page/total, and it needs a declared keyset.
+        boolean hasAfter = readNode.has("after");
+        String after = null;
+        if (hasAfter) {
+            JsonNode afterNode = readNode.get("after");
+            if (afterNode == null || afterNode.isNull() || afterNode.isMissingNode()) {
+                after = "";
+            } else if (afterNode.isTextual()) {
+                after = afterNode.asText();
+            } else {
+                throw problem(400, "bad_request", "Bad request", "after must be a string or null");
+            }
+            if (page == null) {
+                size = nativeLongField(readNode.get("size"), "size");
+            }
+            if (page != null) {
+                throw problem(400, "bad_request", "Bad request", "after cannot be combined with page");
+            }
+            if (readNode.has("total")) {
+                throw problem(400, "bad_request", "Bad request", "after cannot be combined with total");
+            }
+            if (!query.hasKeyset) {
+                throw problem(400, "bad_request", "Bad request", "query " + name + " does not declare a keyset");
+            }
+        }
+        return executeRead(query, name, params, filters, page, size, wantTotal, hasAfter, after);
     }
 
     /** An integer JSON number (or null when absent); a string is refused — body reads never guess types. */

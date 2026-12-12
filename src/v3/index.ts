@@ -18,6 +18,7 @@ export {
   mutate,
   query,
   queryAll,
+  queryKeysetPages,
   where,
 } from './query';
 export { configure } from './settings';

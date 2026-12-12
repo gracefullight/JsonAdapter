@@ -1,0 +1,52 @@
+{
+  "name": "118-keyset-insert-between-pages",
+  "description": "An insert between two keyset pages does not shift or repeat rows: page 1 (dave, bob), then eve (age 45) is inserted ahead of the cursor, and page 2 still starts at alice — eve sorts before the cursor and never appears (an OFFSET page 2 would repeat bob).",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "listUsersKeyset", "params": {}, "after": "", "size": 2 }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 4, "name": "dave", "age": 50, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" }
+      ],
+      "page": {
+        "size": 2,
+        "hasMore": true,
+        "next": { "$matcher": "keysetCursor", "values": [40, 2] }
+      }
+    }
+  },
+  "repeat": {
+    "method": "POST",
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 45, "status": "active" }
+    }
+  },
+  "expect_repeat": {
+    "status": 200,
+    "body": { "$matcher": "anyOf", "of": [{ "affected": 1, "insertId": 5 }] }
+  },
+  "steps": [
+    {
+      "method": "GET",
+      "query": { "name": "listUsersKeyset", "params": {}, "after": "", "size": 2 }
+    }
+  ],
+  "expect_steps": [
+    {
+      "status": 200,
+      "body": {
+        "data": [
+          { "id": 1, "name": "alice", "age": 30, "status": "active" },
+          { "id": 3, "name": "carol", "age": 20, "status": "inactive" }
+        ],
+        "page": { "size": 2, "hasMore": false, "next": null }
+      }
+    }
+  ]
+}

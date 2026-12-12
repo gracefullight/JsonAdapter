@@ -164,6 +164,100 @@ public sealed class V3PagingTests
     }
 
     [Fact]
+    public async Task KeysetWalkReturnsEveryRowOnceInOrder()
+    {
+        using var harness = new AdapterHarness();
+        var (status, body) = await V3Http.GetAsync(harness.Client,
+            ("name", "v3ListUsersKeyset"), ("after", ""), ("size", "2"));
+
+        Assert.Equal(200, status);
+        var data = (JsonArray)body["data"]!;
+        Assert.Equal("dave", (string?)((JsonObject)data[0]!)["name"]);
+        Assert.Equal("bob", (string?)((JsonObject)data[1]!)["name"]);
+        var page = (JsonObject)body["page"]!;
+        Assert.Equal(2, (int?)page["size"]);
+        Assert.True((bool?)page["hasMore"]);
+        var cursor = (string?)page["next"];
+        Assert.False(string.IsNullOrEmpty(cursor));
+
+        var (status2, body2) = await V3Http.GetAsync(harness.Client,
+            ("name", "v3ListUsersKeyset"), ("after", cursor!), ("size", "2"));
+        Assert.Equal(200, status2);
+        var data2 = (JsonArray)body2["data"]!;
+        Assert.Equal("alice", (string?)((JsonObject)data2[0]!)["name"]);
+        Assert.Equal("carol", (string?)((JsonObject)data2[1]!)["name"]);
+        var page2 = (JsonObject)body2["page"]!;
+        Assert.False((bool?)page2["hasMore"]);
+        Assert.Null(page2["next"]!.GetValue<object?>());
+    }
+
+    [Fact]
+    public async Task KeysetWithPageIsBadRequest()
+    {
+        using var harness = new AdapterHarness();
+        var (status, body) = await V3Http.GetAsync(harness.Client,
+            ("name", "v3ListUsersKeyset"), ("after", ""), ("page", "1"));
+
+        Assert.Equal(400, status);
+        Assert.Equal("bad_request", (string?)body["code"]);
+    }
+
+    [Fact]
+    public async Task KeysetWithTotalIsBadRequest()
+    {
+        using var harness = new AdapterHarness();
+        var (status, body) = await V3Http.GetAsync(harness.Client,
+            ("name", "v3ListUsersKeyset"), ("after", ""), ("total", "false"));
+
+        Assert.Equal(400, status);
+        Assert.Equal("bad_request", (string?)body["code"]);
+    }
+
+    [Fact]
+    public async Task KeysetOnQueryWithoutKeysetIsBadRequest()
+    {
+        using var harness = new AdapterHarness();
+        var (status, body) = await V3Http.GetAsync(harness.Client,
+            ("name", "v3ListUsers"), ("after", ""));
+
+        Assert.Equal(400, status);
+        Assert.Equal("bad_request", (string?)body["code"]);
+    }
+
+    [Fact]
+    public async Task MalformedCursorIsBadRequest()
+    {
+        using var harness = new AdapterHarness();
+        foreach (var cursor in new[]
+        {
+            "not a cursor!!",
+            "eyJ2IjoxLCJ2YWx1ZXMiOls0MF19",
+            "eyJ2IjoxLCJ2YWx1ZXMiOls0MCx7fV19",
+            "eyJ2IjoyLCJ2YWx1ZXMiOls0MCwyXX0",
+            "eyJ2IjoxLCJ2YWx1ZXMiOls0MCxudWxsXX0",
+        })
+        {
+            var (status, body) = await V3Http.GetAsync(harness.Client,
+                ("name", "v3ListUsersKeyset"), ("after", cursor));
+            Assert.Equal(400, status);
+            Assert.Equal("bad_request", (string?)body["code"]);
+        }
+    }
+
+    [Fact]
+    public async Task KeysetReadRunsNoCount()
+    {
+        RecordingProvider.Reset();
+        using var harness = new PagingRecordingHarness();
+        var (status, body) = await V3Http.GetAsync(harness.Client,
+            ("name", "v3ListUsersKeyset"), ("after", ""), ("size", "2"));
+
+        Assert.Equal(200, status);
+        Assert.True((bool?)((JsonObject)body["page"]!)["hasMore"]);
+        Assert.DoesNotContain(RecordingProvider.Statements, sql => sql.Contains("COUNT(*)"));
+    }
+
+    [Fact]
     public async Task TotalTrueAndAbsentKeepTheDefaultEnvelopeUnchanged()
     {
         using var harness = new AdapterHarness();

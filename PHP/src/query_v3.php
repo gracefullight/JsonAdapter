@@ -111,10 +111,30 @@ function ja_v3_read(array $config, array $query): array
     }
 
     return ja_v3_run_read($config, $name, static function () use ($config, $query): array {
+        // Keyset paging is selected by the presence of `after` (contract
+        // B.6): present-but-empty is the first page, a cursor the next one.
+        // size validates exactly as in page paging; `page`/`total` beside it
+        // are refused by the shared read core.
+        $keyset = null;
+        if (array_key_exists('after', $query)) {
+            $after = $query['after'];
+            if (!is_string($after)) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', 'after must be a string');
+            }
+            $size = null;
+            if (array_key_exists('size', $query)) {
+                $size = ja_v3_integer($query['size'], 'size');
+                if ($size < 1) {
+                    throw new JaV3Problem('Bad request', 400, 'bad_request', 'size must be at least 1');
+                }
+            }
+            $keyset = [$after === '' ? null : $after, $size, array_key_exists('total', $query)];
+        }
         return [
             ja_v3_parse_params($query['params'] ?? null),
             ja_v3_parse_filters($query['filter'] ?? null),
             ja_v3_paging($config, $query),
+            $keyset,
         ];
     }, 'GET');
 }
@@ -127,7 +147,7 @@ function ja_v3_read(array $config, array $query): array
  * then are they validated and bound. $method is the HTTP method the read
  * arrived over, reported to the auth hook.
  *
- * @param callable(): array{0: array<string, mixed>, 1: list<mixed>, 2: array{0: int, 1: int, 2: bool}|null} $parse
+ * @param callable(): array{0: array<string, mixed>, 1: list<mixed>, 2: array{0: int, 1: int, 2: bool}|null, 3?: array{0: ?string, 1: ?int, 2: bool}|null} $parse
  */
 function ja_v3_run_read(array $config, string $name, callable $parse, string $method = 'GET'): array
 {
@@ -139,13 +159,31 @@ function ja_v3_run_read(array $config, string $name, callable $parse, string $me
 
     $serverParams = ja_v3_authorize($config, 'read', $name, $method);
 
-    [$params, $filters, $paging] = $parse();
+    [$params, $filters, $paging, $keyset] = $parse() + [null, null, null, null];
+
+    // Keyset paging (contract B.6) is selected by the presence of `after`;
+    // it never mixes with page paging or a total. The exclusivity refusals
+    // run before parameter validation, like every other read refusal.
+    if ($keyset !== null) {
+        if ($paging !== null) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'after cannot be combined with page');
+        }
+        if ($keyset[2]) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'after cannot be combined with total');
+        }
+        if (!array_key_exists('keyset', $queryDef)) {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', "query $name does not declare a keyset");
+        }
+    }
 
     [$sql, $bindings] = ja_v3_bind_params($config, $queryDef, $params, $serverParams);
     [$sql, $filterBindings] = ja_v3_build_filters($config, $queryDef, $sql, $filters);
     $bindings = array_merge($bindings, $filterBindings);
 
     $pdo = ja_open_database($host);
+    if ($keyset !== null) {
+        return ja_v3_run_keyset($config, $pdo, $sql, $bindings, $queryDef, $keyset[0], $keyset[1]);
+    }
     if ($paging === null) {
         $statement = $pdo->prepare($sql);
         ja_v3_execute($statement, $bindings);
@@ -176,7 +214,7 @@ function ja_v3_body_read(array $config, mixed $read): array
 
     return ja_v3_run_read($config, $name, static function () use ($config, $read): array {
         foreach ($read as $key => $_) {
-            if (!in_array($key, ['name', 'params', 'filter', 'page', 'size', 'total'], true)) {
+            if (!in_array($key, ['name', 'params', 'filter', 'page', 'size', 'total', 'after'], true)) {
                 throw new JaV3Problem('Bad request', 400, 'bad_request', "unknown read field: $key");
             }
         }
@@ -233,7 +271,29 @@ function ja_v3_body_read(array $config, mixed $read): array
             $query['total'] = $wantTotal ? 'true' : 'false';
             $paging = ja_v3_paging($config, $query);
         }
-        return [$params, $filters, $paging];
+        // Keyset paging (contract B.2.5/B.6): `after` is null (first page) or
+        // a cursor string; anything else is refused, never guessed. size
+        // keeps its JSON type here exactly as without page; the shared core
+        // refuses page/total beside it.
+        $keyset = null;
+        if (array_key_exists('after', $read)) {
+            $after = $read['after'];
+            if ($after !== null && !is_string($after)) {
+                throw new JaV3Problem('Bad request', 400, 'bad_request', 'after must be a string or null');
+            }
+            $keysetSize = null;
+            if (array_key_exists('size', $read)) {
+                $keysetSize = $read['size'];
+                if (!is_int($keysetSize)) {
+                    throw new JaV3Problem('Bad request', 400, 'bad_request', 'size must be an integer');
+                }
+                if ($keysetSize < 1) {
+                    throw new JaV3Problem('Bad request', 400, 'bad_request', 'size must be at least 1');
+                }
+            }
+            $keyset = [$after, $keysetSize, array_key_exists('total', $read)];
+        }
+        return [$params, $filters, $paging, $keyset];
     }, 'POST');
 }
 
@@ -1446,6 +1506,168 @@ function ja_v3_integer(mixed $value, string $what): int
         return (int) $value;
     }
     throw new JaV3Problem('Bad request', 400, 'bad_request', "$what must be an integer");
+}
+
+/**
+ * The keyset columns a query declares, validated the way the configuration
+ * check (check_v3.php) validates them: an ordered list of 1 to 3 entries,
+ * each a {column, order} pair with an identifier-pattern column, no column
+ * repeated and order asc|desc. A broken declaration on a keyset read is a
+ * configuration error (500) — the check reports it earlier; this is the
+ * request path's own refusal so SQL is never built from a bad column.
+ *
+ * @return list<array{column: string, order: string}>
+ */
+function ja_v3_keyset_columns(array $queryDef): array
+{
+    $declared = $queryDef['keyset'] ?? null;
+    if (!is_array($declared) || !array_is_list($declared) || count($declared) < 1 || count($declared) > 3) {
+        throw new JaV3Problem('Server error', 500, 'server_error', 'keyset must declare 1 to 3 columns');
+    }
+    $columns = [];
+    $seen = [];
+    foreach ($declared as $entry) {
+        if (!is_array($entry) || array_is_list($entry)) {
+            throw new JaV3Problem('Server error', 500, 'server_error', 'keyset entry must be an object');
+        }
+        $column = $entry['column'] ?? null;
+        $order = $entry['order'] ?? null;
+        if (!is_string($column) || preg_match(JA_V3_COLUMN_PATTERN, $column) !== 1) {
+            throw new JaV3Problem('Server error', 500, 'server_error', 'keyset column is not a valid identifier');
+        }
+        if (isset($seen[$column])) {
+            throw new JaV3Problem('Server error', 500, 'server_error', "keyset column $column is repeated");
+        }
+        $seen[$column] = true;
+        if ($order !== 'asc' && $order !== 'desc') {
+            throw new JaV3Problem('Server error', 500, 'server_error', 'keyset order must be asc or desc');
+        }
+        $columns[] = ['column' => $column, 'order' => $order];
+    }
+    return $columns;
+}
+
+/**
+ * Decodes and validates a received keyset cursor: base64url of the small JSON
+ * object `{ "v": 1, "values": [...] }` — the exact shape the adapter itself
+ * mints. Anything else (not base64url, another version or shape, the wrong
+ * number of values, a null or non-scalar value) is 400 bad_request. The
+ * cursor carries no secret and needs no signature (contract B.6).
+ *
+ * @param list<array{column: string, order: string}> $columns
+ * @return list<scalar>
+ */
+function ja_v3_cursor_values(string $cursor, array $columns): array
+{
+    $bad = static fn (): JaV3Problem => new JaV3Problem('Bad request', 400, 'bad_request', 'after is not a valid cursor');
+    if (preg_match('/^[A-Za-z0-9_-]+$/', $cursor) !== 1 || strlen($cursor) % 4 === 1) {
+        throw $bad();
+    }
+    $standard = strtr($cursor, '-_', '+/');
+    $standard .= str_repeat('=', (4 - strlen($standard) % 4) % 4);
+    $json = base64_decode($standard, true);
+    if ($json === false) {
+        throw $bad();
+    }
+    $decoded = json_decode($json, true);
+    if (!is_array($decoded) || array_is_list($decoded) || count($decoded) !== 2
+        || ($decoded['v'] ?? null) !== 1
+        || !is_array($decoded['values'] ?? null) || !array_is_list($decoded['values'])) {
+        throw $bad();
+    }
+    $values = $decoded['values'];
+    if (count($values) !== count($columns)) {
+        throw $bad();
+    }
+    foreach ($values as $value) {
+        if (!is_scalar($value)) {
+            throw $bad();
+        }
+    }
+    return $values;
+}
+
+/**
+ * Mints the opaque cursor of one row: base64url of `{ "v": 1, "values": [...] }`
+ * with the row's keyset values. The row MUST carry every keyset column with a
+ * non-NULL scalar — anything else is a configuration error (500), never a
+ * guessed page position (contract B.6).
+ *
+ * @param list<array{column: string, order: string}> $columns
+ * @param array<string, mixed> $row
+ */
+function ja_v3_mint_cursor(array $columns, array $row): string
+{
+    $values = [];
+    foreach ($columns as $entry) {
+        if (!array_key_exists($entry['column'], $row)) {
+            throw new JaV3Problem('Server error', 500, 'server_error', "keyset column {$entry['column']} is missing from the result row");
+        }
+        $value = $row[$entry['column']];
+        if ($value === null || !is_scalar($value)) {
+            throw new JaV3Problem('Server error', 500, 'server_error', "keyset column {$entry['column']} is NULL in a result row");
+        }
+        $values[] = $value;
+    }
+    $json = json_encode(['v' => 1, 'values' => $values], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    return rtrim(strtr(base64_encode($json === false ? '' : $json), '+/', '-_'), '=');
+}
+
+/**
+ * Runs one keyset page (contract B.6): the filtered SQL wrapped exactly as
+ * page paging wraps it, plus the portable row-value condition
+ * `(c1 > ?) OR (c1 = ? AND c2 > ?)` (with `<` for desc columns), the keyset
+ * ORDER BY, and a `size + 1` LIMIT. All cursor values are bound. No COUNT
+ * ever runs and no OFFSET grows with depth.
+ */
+function ja_v3_run_keyset(array $config, PDO $pdo, string $sql, array $bindings, array $queryDef, ?string $after, ?int $sizeValue): array
+{
+    $columns = ja_v3_keyset_columns($queryDef);
+    $cursorValues = $after === null ? null : ja_v3_cursor_values($after, $columns);
+
+    $paging = is_array($config['paging'] ?? null) ? $config['paging'] : [];
+    $size = $sizeValue ?? max(1, (int) ($paging['default_size'] ?? 20));
+    $size = min($size, max(1, (int) ($paging['max_size'] ?? 100)));
+
+    $condition = '';
+    $keysetBindings = [];
+    if ($cursorValues !== null) {
+        $terms = [];
+        foreach ($columns as $i => $entry) {
+            $equals = [];
+            for ($j = 0; $j < $i; $j++) {
+                $equals[] = $columns[$j]['column'] . ' = :ja_k' . $j . '_' . $i;
+                $keysetBindings['ja_k' . $j . '_' . $i] = $cursorValues[$j];
+            }
+            $operator = $entry['order'] === 'desc' ? '<' : '>';
+            $equals[] = $entry['column'] . ' ' . $operator . ' :ja_k' . $i . '_' . $i;
+            $keysetBindings['ja_k' . $i . '_' . $i] = $cursorValues[$i];
+            $terms[] = '(' . implode(' AND ', $equals) . ')';
+        }
+        $condition = ' WHERE ' . implode(' OR ', $terms);
+    }
+    $orderBy = implode(', ', array_map(
+        static fn (array $entry): string => $entry['column'] . ' ' . strtoupper($entry['order']),
+        $columns,
+    ));
+    $allBindings = $bindings + $keysetBindings + ['ja_limit' => $size + 1];
+    $statement = $pdo->prepare(
+        'SELECT * FROM (' . $sql . ') AS ja_page' . $condition . ' ORDER BY ' . $orderBy . ' LIMIT :ja_limit'
+    );
+    ja_v3_execute($statement, $allBindings);
+    $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+    $hasMore = count($rows) > $size;
+    if ($hasMore) {
+        $rows = array_slice($rows, 0, $size);
+    }
+    $next = null;
+    if ($hasMore) {
+        $next = ja_v3_mint_cursor($columns, $rows[count($rows) - 1]);
+    }
+    return [200, [
+        'data' => $rows,
+        'page' => ['size' => $size, 'hasMore' => $hasMore, 'next' => $next],
+    ]];
 }
 
 /**

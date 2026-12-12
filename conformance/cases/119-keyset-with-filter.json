@@ -1,0 +1,52 @@
+{
+  "name": "119-keyset-with-filter",
+  "description": "Keyset paging together with a filter: active users only, age desc — dave, bob, alice; the walk's second page is the last.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsersKeyset",
+      "params": {},
+      "filter": [{ "column": "status", "op": "eq", "value": "active" }],
+      "after": "",
+      "size": 2
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 4, "name": "dave", "age": 50, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" }
+      ],
+      "page": {
+        "size": 2,
+        "hasMore": true,
+        "next": { "$matcher": "keysetCursor", "values": [40, 2] }
+      }
+    }
+  },
+  "steps": [
+    {
+      "method": "GET",
+      "query": {
+        "name": "listUsersKeyset",
+        "params": {},
+        "filter": [{ "column": "status", "op": "eq", "value": "active" }],
+        "after": "",
+        "size": 2
+      }
+    }
+  ],
+  "expect_steps": [
+    {
+      "status": 200,
+      "body": {
+        "data": [
+          { "id": 1, "name": "alice", "age": 30, "status": "active" }
+        ],
+        "page": { "size": 2, "hasMore": false, "next": null }
+      }
+    }
+  ]
+}

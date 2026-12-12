@@ -87,6 +87,11 @@ public sealed class V3ConfigCheckTests
     [InlineData("reservedA", "getUser: parameter ja_a1_0 collides with a name the engine generates.")]
     [InlineData("badTable", "connection main: the configured idempotency table name is not a valid identifier.")]
     [InlineData("badDialect", "the configured paging dialect \"nonsense\" is not valid; use \"limit\" or \"offset_fetch\".")]
+    [InlineData("keysetWrite", "insertUser: a write query must not declare a keyset.")]
+    [InlineData("keysetCount", "listUsers: the keyset must declare 1 to 3 columns.")]
+    [InlineData("keysetBadColumn", "listUsers: a keyset column is not a valid identifier.")]
+    [InlineData("keysetRepeated", "listUsers: keyset column age is repeated.")]
+    [InlineData("keysetBadOrder", "listUsers: keyset column age must declare order asc or desc.")]
     public void OneProblemPerRule(string rule, string expected)
     {
         var problems = Problems(options =>
@@ -156,6 +161,31 @@ public sealed class V3ConfigCheckTests
                     break;
                 case "badDialect":
                     options.Paging.Dialect = "nonsense";
+                    break;
+                case "keysetWrite":
+                    insertUser.Keyset = [new JsonAdapterKeysetColumnOptions { Column = "id", Order = "asc" }];
+                    break;
+                case "keysetCount":
+                    listUsers.Keyset =
+                    [
+                        new() { Column = "id", Order = "asc" },
+                        new() { Column = "name", Order = "asc" },
+                        new() { Column = "age", Order = "asc" },
+                        new() { Column = "id", Order = "asc" },
+                    ];
+                    break;
+                case "keysetBadColumn":
+                    listUsers.Keyset = [new() { Column = "id; DROP TABLE users", Order = "asc" }];
+                    break;
+                case "keysetRepeated":
+                    listUsers.Keyset =
+                    [
+                        new() { Column = "age", Order = "asc" },
+                        new() { Column = "age", Order = "desc" },
+                    ];
+                    break;
+                case "keysetBadOrder":
+                    listUsers.Keyset = [new() { Column = "age", Order = "up" }];
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(rule), rule, null);

@@ -146,6 +146,19 @@ raised, so `total` can still drift under concurrent writes there — prefer
 it fetches `size + 1` rows, returns at most `size`, and answers `page.hasMore`
 with no `total`. Any other `total` value with `page` present is
 `400 bad_request`; `total` without `page` is ignored exactly like `size`.
+A read query may instead declare a keyset with `JaV3Keyset(def,
+Array(JaV3KeysetColumn("created_at", "desc"), JaV3KeysetColumn("id", "desc")))`
+— 1 to 3 ordered columns with a direction each — and the client selects
+cursor paging by sending `after` (empty for the first page, then the
+previous `page.next` cursor; `size` defaults and clamps as above, and no
+COUNT ever runs). The adapter wraps the filtered SQL and adds the portable
+row-value condition (`(c1 > ?) OR (c1 = ? AND c2 > ?)`, `<` for desc), the
+ORDER BY and a `size + 1` limit in the configured paging dialect, all
+cursor values bound — no OFFSET grows with depth. `after` beside `page` or
+`total`, or on a query without a keyset, is `400 bad_request`, as is a
+malformed cursor. The keyset columns MUST be `NOT NULL` and together
+identify a row uniquely (end with a unique key); a keyset column missing
+from, or `NULL` in, a result row is `500 server_error`.
 A write query whose SQL contains a `{filters}` marker is
 refused with `500 server_error` (a configuration error), and an image over the
 configured dimensions is refused with `413 too_large`.
@@ -194,7 +207,7 @@ like the idempotency rows. Without the tracking entries nothing changes.
 
 ### v3 responses
 
-- Read: `{ "data": [ ... ] }`, plus `"page": { "page", "size", "total" }` when paged, or `"page": { "page", "size", "hasMore" }` with `total=false` (no COUNT runs).
+- Read: `{ "data": [ ... ] }`, plus `"page": { "page", "size", "total" }` when paged, `"page": { "page", "size", "hasMore" }` with `total=false` (no COUNT runs), or `"page": { "size", "hasMore", "next" }` on a keyset read (`after` sent; `next` is the opaque cursor of the last returned row, or null on the last page).
 - Write: `{ "affected": n }`, plus `"insertId"` only for an `INSERT`/`REPLACE`
   whose id the database reported (never a stale connection-scoped id).
 - Batch write: `{ "results": [ { "affected": n, "insertId"? }, ... ] }`, one
@@ -305,6 +318,7 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 - [ ] Paging counts filtered rows.
 - [ ] v3 paged read with `total=false` returns `page.hasMore` (true on a full page with more rows, false on the last page), no `total` field, and runs no COUNT.
 - [ ] v3 paged read with `total=bogus` is refused `400 bad_request`; `total` without `page` is ignored like `size`.
+- [ ] v3 keyset read (`after=` first page, then `page.next`) walks every row exactly once in keyset order; an insert between pages does not shift or repeat rows; `after` with `page`/`total`, on a keyless query, or with a malformed cursor is `400 bad_request`; `size` clamps as in page paging. (Covered by conformance cases 115–130 via the HTTP runner.)
 - [ ] v3 default paged read runs COUNT + page inside one transaction (both statements answer consistently).
 - [ ] `in` filter refuses lists over the configured cap.
 - [ ] `in`/`i` filter runs within the cap.

@@ -1,0 +1,18 @@
+{
+  "name": "123-keyset-after-with-total",
+  "description": "after together with total is 400 bad_request: a keyset read never runs a COUNT, so no total can be promised.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "listUsersKeyset", "params": {}, "after": "", "size": 2, "total": "false" }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

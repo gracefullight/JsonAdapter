@@ -17,7 +17,9 @@ require_once __DIR__ . '/query_v3.php';
  *
  * The declaration helpers below (ja_v3_declared_params and friends) are the
  * single reading of the params / server_params / array_params lists, shared
- * with ja_v3_bind_params() so the two cannot drift.
+ * with ja_v3_bind_params() so the two cannot drift. The keyset reading
+ * (ja_v3_keyset_problems) likewise mirrors ja_v3_keyset_columns() in
+ * query_v3.php, the request path's own validation.
  */
 
 /**
@@ -66,6 +68,52 @@ function ja_v3_sql_placeholders(string $sql): array
 {
     preg_match_all('/(?<!:):([A-Za-z_][A-Za-z0-9_]*)/', $sql, $matches);
     return array_values(array_unique($matches[1]));
+}
+
+/**
+ * The configuration problems of one query's `keyset` declaration (contract
+ * B.3/B.6): a read-only declaration of 1 to 3 {column, order} entries, each
+ * column matching the filter identifier pattern, no column repeated, order
+ * asc|desc. The columns must be NOT NULL and together identify a row
+ * uniquely (end with a unique key) — a schema requirement the check cannot
+ * see, documented wherever a keyset is declared.
+ *
+ * @return list<string> plain sentences, without the query-name prefix
+ */
+function ja_v3_keyset_problems(array $queryDef, ?string $kind): array
+{
+    if (!array_key_exists('keyset', $queryDef)) {
+        return [];
+    }
+    if ($kind === 'write') {
+        return ['a write query must not declare a keyset.'];
+    }
+    $declared = $queryDef['keyset'];
+    if (!is_array($declared) || !array_is_list($declared) || count($declared) < 1 || count($declared) > 3) {
+        return ['the keyset must declare 1 to 3 columns.'];
+    }
+    $problems = [];
+    $seen = [];
+    foreach ($declared as $entry) {
+        if (!is_array($entry) || array_is_list($entry)) {
+            $problems[] = 'each keyset entry must be an object with a column and an order.';
+            continue;
+        }
+        $column = $entry['column'] ?? null;
+        if (!is_string($column) || preg_match(JA_V3_COLUMN_PATTERN, $column) !== 1) {
+            $problems[] = 'a keyset column is not a valid identifier.';
+            continue;
+        }
+        if (isset($seen[$column])) {
+            $problems[] = "keyset column $column is repeated.";
+        }
+        $seen[$column] = true;
+        $order = $entry['order'] ?? null;
+        if ($order !== 'asc' && $order !== 'desc') {
+            $problems[] = "keyset column $column must declare order asc or desc.";
+        }
+    }
+    return $problems;
 }
 
 /**
@@ -202,6 +250,9 @@ function ja_v3_check_config(array $config): array
             if (preg_match(JA_V3_COLUMN_PATTERN, $column) !== 1) {
                 $problems[] = "$name: filter column $column is not a valid identifier.";
             }
+        }
+        foreach (ja_v3_keyset_problems($queryDef, is_string($kind) ? $kind : null) as $problem) {
+            $problems[] = "$name: $problem";
         }
 
         if ($hasSql) {

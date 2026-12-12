@@ -422,6 +422,11 @@ query type, or a raw/custom query.
   - `total` (string, optional): `"true"` (the default) or `"false"`; whether a
     paged read also computes the total row count. Meaningful only when `page`
     is present (B.6).
+  - `after` (string, optional): selects keyset (cursor) paging when present
+    (B.6). Empty asks for the first page; a cursor from an earlier response's
+    `page.next` asks for the page after it. `after` together with `page`, or
+    with `total`, is `400 bad_request`. Meaningful only on a read query that
+    declares a keyset (B.3); on any other query it is `400 bad_request`.
 
 The configured query MUST declare `kind: read` (or equivalent). A read query
 called with `POST` is refused with `405 wrong_method`.
@@ -788,6 +793,10 @@ web-server access logs. The POST goes to the same query endpoint with
 }
 ```
 
+A keyset read in the body instead carries `"after": null` (first page) or
+`"after": "<cursor>"` (the page after that cursor) — never `page`/`total`
+beside it (B.6).
+
 - Every field but `name` is optional, with the same meaning and validation as
   the GET fields of B.2.1, except that values keep their real JSON types:
   `params` is a JSON object (not a URL-encoded JSON string), `filter` a JSON
@@ -881,6 +890,7 @@ A v3 query definition MUST declare:
 | `array_params` | optional: the subset of `params` that are array parameters (B.4) — spelled `ArrayParams` in .NET configuration and declared with `JaV3ArrayParams(def, names)` wrapping a `JaV3QueryDef` in Classic ASP; PHP and JSP use `array_params` |
 | `server_params` | optional: the server parameter names for this query — values come only from the auth hook (B.8), never from the client |
 | `filters` | for read queries that accept filters: the allowlisted column names |
+| `keyset` | optional, read queries only: the keyset (cursor) paging declaration — an ordered list of 1 to 3 `{ "column", "order" }` entries (`order` is `asc` or `desc`), in the adapter's config idiom (PHP/JSP `keyset`, .NET `Keyset`, Classic ASP `JaV3Keyset(def, Array(...))` wrapping a `JaV3QueryDef`) |
 
 The connection a query names MAY declare an idempotency table for keyed writes
 (B.2.4) — the name of a table the site created in that connection's database,
@@ -897,6 +907,21 @@ Rules:
 - There is no `host` field in the v3 request and no client-selected connection.
 - There is no `custom`/raw query mode in v3. Every executable query is a named
   server-side definition.
+- A query MAY declare a `keyset` for cursor paging (B.6): an ordered list of
+  1 to 3 entries, each a `column` and an `order` (`asc` or `desc`). It is a
+  read-only declaration — a write query carrying one is a configuration error
+  (`500 server_error` at request time, reported by the configuration check).
+  Column names follow the same identifier pattern filters use
+  (`^[A-Za-z_][A-Za-z0-9_.]*$`). Two requirements belong to the schema, not to
+  validation, and MUST be documented wherever a keyset is declared: every
+  keyset column MUST be `NOT NULL`, and together the columns MUST identify a
+  row uniquely — end the list with a unique key (for example `created_at`
+  then the primary key `id`). A keyset value that is missing from a result
+  row, or `NULL` in it, answers `500 server_error` (a configuration error):
+  the adapter never guesses a page position. When a keyset request arrives
+  for a query whose declaration is broken (wrong shape, a bad or duplicate
+  column, a bad direction), the adapter answers `500 server_error` and logs
+  it; validation itself is the configuration check's job (below).
 
 ### B.4. Named parameters
 
@@ -1140,6 +1165,84 @@ Rules (one rule, no silent guessing):
   Recommendation: on SQL Server (and "other" databases) prefer `total=false`
   when an exact total is not needed.
 
+#### Read with keyset (cursor) paging
+
+Keyset paging is selected by the presence of `after` (B.2.1/B.2.5) on a query
+that declares a `keyset` (B.3). It replaces OFFSET paging: the adapter adds a
+row-value condition on the declared columns to the outer query, so the walk
+stays fast at any depth and rows inserted between pages cannot shift or
+repeat what the caller already saw.
+
+```http
+GET /common/adapter/json_adapter.php?name=listUsers&params=%7B%7D&after=&size=2 HTTP/1.1
+X-JA-Version: 3
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+
+{
+  "data": [
+    { "id": 7, "name": "Ada" },
+    { "id": 9, "name": "Grace" }
+  ],
+  "page": {
+    "size": 2,
+    "hasMore": true,
+    "next": "eyJ2IjoxLCJ2IjpbXSwiaWQiOjlZXQ"
+  }
+}
+```
+
+Selection and validation:
+
+- On GET, `after=` (present, empty) asks for the first page and
+  `after=<cursor>` for the page after that cursor. In a body read or a
+  batch-read entry, `"after": null` or `"after": "<cursor>"` — a non-string,
+  non-null `after` is `400 bad_request`. Without `after` there is no keyset
+  paging, exactly as without `page` there is no page paging.
+- `size` works as in page paging — same default, same clamp, same refusals
+  (`size < 1` or non-integer is `400 bad_request`); the response reports the
+  size actually applied.
+- `after` together with `page` is `400 bad_request`; `after` together with
+  `total` is `400 bad_request` (no COUNT is ever run for a keyset read, so a
+  total cannot be promised). On GET, `total` present with any value beside
+  `after` is refused; in a body, `total` present beside `after` is refused.
+- `after` on a query without a keyset declaration is `400 bad_request`.
+- The cursor is validated before it is used: it MUST decode as base64url to a
+  JSON object `{ "v": 1, "values": [ ... ] }` (the version marker `v` is `1`)
+  holding exactly as many scalar values (string, number, boolean — never
+  null, array or object) as the query declares keyset columns. Anything else
+  — not base64url, not that JSON shape, the wrong version, the wrong number
+  of values, a non-scalar — is `400 bad_request`.
+
+Execution: the adapter wraps the configured SQL after filters and parameters,
+exactly as page paging does, and adds the keyset condition and ordering on
+the outer query. For columns `c1`, `c2` with cursor values `v1`, `v2` the
+portable condition is `(c1 > ?) OR (c1 = ? AND c2 > ?)` (with `<` for a
+`desc` column, and each earlier column's direction at its own level), plus
+`ORDER BY c1, c2` with their directions, plus a row limit of `size + 1` in
+the adapter's paging dialect (`LIMIT` or `OFFSET 0 ROWS FETCH NEXT`). Every
+cursor value is bound, never concatenated; the configured columns are placed
+into SQL only after the identifier-pattern check. No OFFSET grows with depth
+and no page number (and no 10000 clamp) exists in this mode. The wrap is
+`SELECT * FROM (<configured SQL>) AS ja_page [WHERE <condition>] ORDER BY
+... <limit>` — the first page (`after` empty/null) carries no condition.
+
+Response: `{ "data": [...], "page": { "size": n, "hasMore": true|false,
+"next": "<cursor>"|null } }` — at most `size` rows; `next` is the cursor of
+the last returned row when `hasMore` is true, otherwise `null` (there is no
+`page` number, no `total`). The cursor is base64url of a small JSON object
+`{ "v": 1, "values": [...] }` holding the last row's keyset values. It is
+opaque to the client: pass it back verbatim as the next `after`. It carries
+no secret and needs no signature — by design: a client can only move its own
+position inside the rows the query, its filters and its server-supplied
+parameters already allow, so tampering with a cursor can only skip or repeat
+rows for that caller, never reach rows the query would not return.
+
 #### Write
 
 ```json
@@ -1200,7 +1303,7 @@ Error mapping:
 
 | Status | `code` | When |
 | --- | --- | --- |
-| 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values (non-integer `page`/`size`, `page` below 1, `size` below 1, a `total` value other than `true`/`false`), a body combining two of `read`/`reads`/`batch`/`name` (or carrying none), `uploads` beside `read`/`reads`, an unknown field inside a `read` entry, a body-read field of the wrong JSON type, a malformed `reads` envelope (not an array, 0 or more than 20 entries, an entry that is not an object — B.2.6), or a present `X-JA-Version` value other than `3` or `2` |
+| 400 | `bad_request` | malformed JSON/query, missing or unknown params, bad filter shape/operator/value, invalid paging values (non-integer `page`/`size`, `page` below 1, `size` below 1, a `total` value other than `true`/`false`), `after` beside `page` or beside `total`, `after` on a query without a keyset declaration, a malformed keyset cursor (not base64url, wrong version or shape, the wrong number of values, a non-scalar value), a body combining two of `read`/`reads`/`batch`/`name` (or carrying none), `uploads` beside `read`/`reads`, an unknown field inside a `read` entry, a body-read field of the wrong JSON type, a malformed `reads` envelope (not an array, 0 or more than 20 entries, an entry that is not an object — B.2.6), or a present `X-JA-Version` value other than `3` or `2` |
 | 401 | `unauthenticated` | no authenticated identity when the auth hook requires one |
 | 403 | `forbidden` | auth hook refused the request (including a hook that throws), no hook is configured for a write/upload, or a declared server parameter has no hook-supplied value (B.4) |
 | 404 | `unknown_query` | query name is not in the server allowlist |
@@ -1211,7 +1314,7 @@ Error mapping:
 | 409 | `upload_unclaimed` | a write/batch `uploads` path is unknown to the tracking table or already claimed; nothing was written — the whole transaction rolled back (B.9) |
 | 413 | `too_large` | upload exceeds configured size limit |
 | 415 | `unsupported_type` | non-JSON `Content-Type` for a v3 write body, or upload content type/extension not allowed / content sniffing rejects the file |
-| 500 | `server_error` | unexpected/internal failure |
+| 500 | `server_error` | unexpected/internal failure, including a broken keyset declaration on a keyset read and a keyset column missing from (or NULL in) a result row |
 
 Example (unknown query):
 
@@ -1762,6 +1865,12 @@ every adapter:
 - A configured upload tracking table name is a valid identifier, its
   connection exists, and its `ttl_hours` (when set) is a positive number
   (B.9.1).
+- A declared `keyset` (on a read query) is a list of 1 to 3 entries; each
+  entry's `column` matches the identifier pattern the filter columns use
+  (`^[A-Za-z_][A-Za-z0-9_.]*$`), no column repeats, and each `order` is
+  `asc` or `desc`. A write query must not declare one.
+  (`500 server_error` at request time when a keyset read actually uses a
+  broken declaration.)
 
 Where the check runs is adapter-defined, but per-request behaviour never
 changes: a valid query keeps working while another is broken, and a broken
@@ -1788,6 +1897,7 @@ no new settings, environment variables or switches.
 11. Batch writes (B.2.3): accept `{ "batch": [...] }` with 1–50 steps and no top-level `name`/`params`; every step must be a `kind: write` query on one shared connection; run the auth hook per step and validate every step's parameters (server/array parameters and `$insertId` references included) before the transaction starts; then run all steps in order in one transaction, bind each `$insertId` reference to the earlier step's insert id, roll back on any database error, failed `expect.affected`, or missing referenced insert id, and commit or roll back on every path — never leaving a transaction open. Failed expectations answer `409 batch_failed`; every batch failure tied to one step carries its zero-based `step` index.
 12. Configuration check: provide one validation routine checking every v3 query definition ahead of requests (kind/sql/connection, placeholder and declaration agreement ignoring `::` casts, params/server_params/array_params overlap rules, `{filters}` marker rules for reads and writes, filter column identifiers, engine-generated `ja_*` name collisions, idempotency table name and paging dialect) and returning the complete list of problems (query name plus a plain sentence each); run it at application start (logged, never fatal), as an exit-code script, or once per application start as the adapter's idiom requires — per-request behaviour never changes.
 13. Idempotency keys (B.2.4): a v3 write/batch `POST` may carry `Idempotency-Key` (1–128 visible ASCII, else `400 bad_request`); reads ignore it and uploads refuse it with `400`. The connection's configured idempotency table (identifier pattern, else `500 server_error` when a keyed request arrives; absent, `400 bad_request` and nothing runs) stores the key with a fingerprint covering the query/step names, client parameters (with batch `$insertId` references and `expect` values), any `uploads`, and the bound server-supplied values. Run the auth hook first on every request, replays included. In one transaction on the write's connection: insert the key row, run the write/batch, store the success body, commit — any failure rolls back and leaves no key. A repeat with the same fingerprint answers the stored body with `Idempotency-Replayed: true` and runs nothing; a different fingerprint answers `409 idempotency_mismatch` and never the stored body. When the key insert fails, roll back and look the key up to decide replay / mismatch / `409 idempotency_in_progress` instead of trusting driver duplicate-key codes; no row found means answer the original error. The adapter never creates or cleans the table.
-14. Body reads and batch reads (B.2.5/B.2.6): accept `{ "read": { ... } }` and `{ "reads": [ entry, ... ] }` (1–20 entries) on the query endpoint's `POST`, with real JSON types for `params`/`filter`/`page`/`size`/`total` and the same validation, authorization, responses and errors as the GET read. A body carries exactly one of `read`, `reads`, `batch`, `name` — any combination (or none, or `uploads` beside `read`/`reads`) is `400 bad_request`; `Idempotency-Key` is ignored. A write query named in `read`/`reads` is `405 wrong_method` (a read query as a single write stays `405` too). The auth hook runs per read with operation `read`, `is_write` false and `method` `POST` — document that hooks must key on the operation, not the method. Batch-read entries are independent (no transaction across entries): each is authorized, validated and run on its own in order, and the response is `200 { "results": [ { "status": n, "body": ... }, ... ] }` with that entry's problem body on failure; only a malformed envelope (not an array, 0 or more than 20 entries, a non-object entry) is a whole-request `400`.
+14. Body reads and batch reads (B.2.5/B.2.6): accept `{ "read": { ... } }` and `{ "reads": [ entry, ... ] }` (1–20 entries) on the query endpoint's `POST`, with real JSON types for `params`/`filter`/`page`/`size`/`total`/`after` and the same validation, authorization, responses and errors as the GET read. A body carries exactly one of `read`, `reads`, `batch`, `name` — any combination (or none, or `uploads` beside `read`/`reads`) is `400 bad_request`; `Idempotency-Key` is ignored. A write query named in `read`/`reads` is `405 wrong_method` (a read query as a single write stays `405` too). The auth hook runs per read with operation `read`, `is_write` false and `method` `POST` — document that hooks must key on the operation, not the method. Batch-read entries are independent (no transaction across entries): each is authorized, validated and run on its own in order, and the response is `200 { "results": [ { "status": n, "body": ... }, ... ] }` with that entry's problem body on failure; only a malformed envelope (not an array, 0 or more than 20 entries, a non-object entry) is a whole-request `400`.
 15. Upload tracking and claiming (B.9): opt-in via the upload configuration naming the tracking table and its connection (identifier pattern, else `500 server_error` when a tracking operation runs; the configuration check reports it, a missing connection, and a non-positive `ttl_hours`). A tracked v3 upload inserts its row before answering `201` (delete the file and answer `500` when the insert fails) and its success body gains `path` (`<folder>/<file>`); untracked uploads and v2 uploads are unchanged. A write/batch body `uploads` (1–50 non-empty strings, duplicates collapse, else `400 bad_request`) claims inside the write's transaction — a single write with `uploads` runs in a transaction like a keyed write — verifying by affected count: unknown or already-claimed paths roll everything back with `409 upload_unclaimed` (title `Upload not claimable`, no `step` for batches); tracking absent or on another connection is `400 bad_request`. Keyed writes claim in the key transaction and cover `uploads` in the fingerprint, so replays never claim twice.
 16. Unclaimed cleanup (B.9.3): on a v3 upload, at most once per fixed 1-hour interval (Application state in Classic ASP, a static in .NET/JSP, a stamp file beside the uploads in PHP), delete at most 100 unclaimed rows older than `ttl_hours` (default 24) and their files, oldest first. Resolve each row's path inside the configured folders before unlinking (directly inside the folder directory; a row pointing elsewhere is logged and skipped, never followed); a missing file still loses its row. A sweep failure is logged and never fails the upload; no always-on component exists.
+17. Keyset (cursor) paging (B.6): a read query may declare `keyset` — 1 to 3 ordered `{column, order}` entries (identifier-pattern columns, `asc`/`desc`; the columns MUST be `NOT NULL` and together unique — end with a unique key). The presence of `after` selects it (`after=`/`null` first page, `after=<cursor>`/`"<cursor>"` later pages; body/batch entries carry it as a JSON string or null); `size` defaults/clamps as in page paging. `after` beside `page` or beside `total` is `400`; `after` on a query without a keyset is `400`; a malformed cursor (not base64url of `{v:1, values:[...]}`, wrong version/arity, a non-scalar or null value) is `400`. Wrap the filtered SQL and add the portable condition `(c1 > ?) OR (c1 = ? AND c2 > ?)` per column direction (`<` for desc), `ORDER BY` the columns with their directions, and a `size + 1` limit in the paging dialect — all cursor values bound, never concatenated, no growing OFFSET, no page clamp, no COUNT. Answer `{data, page:{size, hasMore, next}}` with `next` the opaque cursor (base64url of `{v:1, values:[...]}`) of the last returned row when `hasMore`, else `null`; the cursor is unsigned by design (it can only move the caller's position inside rows its query/filters/server params already allow). A keyset column missing from or NULL in a result row, or a broken keyset declaration used by a keyset read, is `500 server_error`. The configuration check validates the declaration (shape, count, identifier, no duplicate column, direction, read-only).

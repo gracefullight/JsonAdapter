@@ -1,0 +1,45 @@
+{
+  "name": "120-keyset-body-read",
+  "description": "Keyset paging in a body read: \"after\": null is the first page; the step replays the minted cursor as the body read's after and answers the last page.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "read": { "name": "listUsersKeyset", "params": {}, "after": null, "size": 2 }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 4, "name": "dave", "age": 50, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" }
+      ],
+      "page": {
+        "size": 2,
+        "hasMore": true,
+        "next": { "$matcher": "keysetCursor", "values": [40, 2] }
+      }
+    }
+  },
+  "steps": [
+    {
+      "method": "POST",
+      "body": {
+        "read": { "name": "listUsersKeyset", "params": {}, "after": null, "size": 2 }
+      }
+    }
+  ],
+  "expect_steps": [
+    {
+      "status": 200,
+      "body": {
+        "data": [
+          { "id": 1, "name": "alice", "age": 30, "status": "active" },
+          { "id": 3, "name": "carol", "age": 20, "status": "inactive" }
+        ],
+        "page": { "size": 2, "hasMore": false, "next": null }
+      }
+    }
+  ]
+}

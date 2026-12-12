@@ -168,6 +168,57 @@ public class V3ConfigCheckTest {
         assertTrue(V3ConfigCheck.check(config).contains("listUsers: filter column name; DROP TABLE users is not a valid identifier."));
     }
 
+    private static AdapterConfig.KeysetColumn keysetColumn(String column, String order) {
+        AdapterConfig.KeysetColumn entry = new AdapterConfig.KeysetColumn();
+        entry.column = column;
+        entry.order = order;
+        return entry;
+    }
+
+    @Test
+    void keysetOnWriteIsReported() {
+        AdapterConfig.QueryConfig q = query("insertUser");
+        q.hasKeyset = true;
+        q.keyset.add(keysetColumn("id", "asc"));
+        assertTrue(V3ConfigCheck.check(config).contains("insertUser: a write query must not declare a keyset."));
+    }
+
+    @Test
+    void keysetColumnCountIsReported() {
+        AdapterConfig.QueryConfig q = query("listUsers");
+        q.hasKeyset = true;
+        q.keyset.add(keysetColumn("id", "asc"));
+        q.keyset.add(keysetColumn("name", "asc"));
+        q.keyset.add(keysetColumn("age", "asc"));
+        q.keyset.add(keysetColumn("id", "asc"));
+        assertTrue(V3ConfigCheck.check(config).contains("listUsers: the keyset must declare 1 to 3 columns."));
+    }
+
+    @Test
+    void invalidKeysetColumnIsReported() {
+        AdapterConfig.QueryConfig q = query("listUsers");
+        q.hasKeyset = true;
+        q.keyset.add(keysetColumn("id; DROP TABLE users", "asc"));
+        assertTrue(V3ConfigCheck.check(config).contains("listUsers: a keyset column is not a valid identifier."));
+    }
+
+    @Test
+    void repeatedKeysetColumnIsReported() {
+        AdapterConfig.QueryConfig q = query("listUsers");
+        q.hasKeyset = true;
+        q.keyset.add(keysetColumn("age", "asc"));
+        q.keyset.add(keysetColumn("age", "desc"));
+        assertTrue(V3ConfigCheck.check(config).contains("listUsers: keyset column age is repeated."));
+    }
+
+    @Test
+    void invalidKeysetOrderIsReported() {
+        AdapterConfig.QueryConfig q = query("listUsers");
+        q.hasKeyset = true;
+        q.keyset.add(keysetColumn("age", "up"));
+        assertTrue(V3ConfigCheck.check(config).contains("listUsers: keyset column age must declare order asc or desc."));
+    }
+
     @Test
     void reservedJaFNameIsReported() {
         AdapterConfig.QueryConfig q = query("getUser");

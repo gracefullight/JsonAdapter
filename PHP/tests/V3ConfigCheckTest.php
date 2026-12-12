@@ -126,6 +126,49 @@ final class V3ConfigCheckTest extends TestCase
                 },
                 'getUser: declared parameter age is not used in the sql.',
             ],
+            'keyset on a write query' => [
+                static function (array $config): array {
+                    $config['v3']['queries']['insertUser']['keyset'] = [['column' => 'id', 'order' => 'asc']];
+                    return $config;
+                },
+                'insertUser: a write query must not declare a keyset.',
+            ],
+            'keyset with too many columns' => [
+                static function (array $config): array {
+                    $config['v3']['queries']['listUsers']['keyset'] = [
+                        ['column' => 'id', 'order' => 'asc'],
+                        ['column' => 'name', 'order' => 'asc'],
+                        ['column' => 'age', 'order' => 'asc'],
+                        ['column' => 'id', 'order' => 'asc'],
+                    ];
+                    return $config;
+                },
+                'listUsers: the keyset must declare 1 to 3 columns.',
+            ],
+            'keyset column is not an identifier' => [
+                static function (array $config): array {
+                    $config['v3']['queries']['listUsers']['keyset'] = [['column' => 'id; DROP TABLE users', 'order' => 'asc']];
+                    return $config;
+                },
+                'listUsers: a keyset column is not a valid identifier.',
+            ],
+            'keyset column repeated' => [
+                static function (array $config): array {
+                    $config['v3']['queries']['listUsers']['keyset'] = [
+                        ['column' => 'age', 'order' => 'asc'],
+                        ['column' => 'age', 'order' => 'desc'],
+                    ];
+                    return $config;
+                },
+                'listUsers: keyset column age is repeated.',
+            ],
+            'keyset order is invalid' => [
+                static function (array $config): array {
+                    $config['v3']['queries']['listUsers']['keyset'] = [['column' => 'age', 'order' => 'up']];
+                    return $config;
+                },
+                'listUsers: keyset column age must declare order asc or desc.',
+            ],
             'server parameter also a client parameter' => [
                 static function (array $config): array {
                     $config['v3']['queries']['getUser']['server_params'] = ['id'];

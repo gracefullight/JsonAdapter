@@ -171,6 +171,16 @@ Function JaConfig()
         "SELECT id, name, age, status FROM users WHERE status = :status AND {filters}", _
         Array("status"), Array("name", "age", "created_at"))
 
+    ' Read query with keyset (cursor) paging (contract B.6): the client sends
+    ' after= for the first page and after=<page.next> for later pages; the
+    ' columns must be NOT NULL and together unique (here created_at, then
+    ' the primary key id).
+    queries3.Add "listUsersKeysetV3", JaV3Keyset(JaV3QueryDef( _
+        "read", "main", _
+        "SELECT id, name, age, created_at FROM users WHERE {filters}", _
+        Array(), Array("id", "name", "age", "status", "created_at")), _
+        Array(JaV3KeysetColumn("created_at", "desc"), JaV3KeysetColumn("id", "desc")))
+
     ' Write query: POST {"name":"updateUserV3","params":{"name":"Grace","id":7}}
     queries3.Add "updateUserV3", JaV3QueryDef( _
         "write", "main", _
@@ -319,6 +329,33 @@ Function JaV3ServerParams(queryDef, serverParams)
         queryDef.Add "server_params", serverParams
     End If
     Set JaV3ServerParams = queryDef
+End Function
+
+' One keyset column (contract B.6): a { column, order } Dictionary where
+' order is "asc" or "desc", for JaV3Keyset below.
+Function JaV3KeysetColumn(column, orderValue)
+    Dim c
+    Set c = Server.CreateObject("Scripting.Dictionary")
+    c.Add "column", CStr(column)
+    c.Add "order", CStr(orderValue)
+    Set JaV3KeysetColumn = c
+End Function
+
+' Declares the keyset (cursor) paging columns of a v3 read (contract B.6):
+' an ordered list of 1 to 3 JaV3KeysetColumn entries. The client selects
+' keyset paging with `after` (empty for the first page, then the page.next
+' cursor). The columns MUST be NOT NULL and together identify a row
+' uniquely — end with a unique key (for example the primary key). Chains
+' onto a JaV3QueryDef result and returns it, so existing five-argument
+' JaV3QueryDef calls keep working unchanged:
+'   queries.Add "listUsersKeyset", JaV3Keyset(JaV3QueryDef(...), _
+'       Array(JaV3KeysetColumn("created_at", "desc"), JaV3KeysetColumn("id", "desc")))
+Function JaV3Keyset(queryDef, keysetColumns)
+    If JaIsDict(queryDef) Then
+        If queryDef.Exists("keyset") Then queryDef.Remove "keyset"
+        queryDef.Add "keyset", keysetColumns
+    End If
+    Set JaV3Keyset = queryDef
 End Function
 
 ' Example auth hook. Copy into config.asp and set auth("enabled") = True when

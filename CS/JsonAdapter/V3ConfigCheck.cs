@@ -99,6 +99,53 @@ public static partial class V3ConfigCheck
         Regex.IsMatch(name, @"^ja_f\d+(?:[ab]|_\d+)?$");
 
     /// <summary>
+    /// The configuration problems of one query's Keyset declaration (contract
+    /// B.3/B.6): a read-only declaration of 1 to 3 columns, each matching the
+    /// filter column identifier, none repeated, order asc|desc. The columns
+    /// must be NOT NULL and together identify a row uniquely (end with a
+    /// unique key) — a schema requirement documented wherever a keyset is
+    /// declared. QueryEngineV3.KeysetColumns applies the same rules at
+    /// request time, so the two cannot drift.
+    /// </summary>
+    internal static List<string> KeysetProblems(JsonAdapterV3QueryOptions queryDef)
+    {
+        var problems = new List<string>();
+        if (queryDef.Keyset is null)
+        {
+            return problems;
+        }
+        if (queryDef.Kind == "write")
+        {
+            problems.Add("a write query must not declare a keyset.");
+            return problems;
+        }
+        if (queryDef.Keyset.Count < 1 || queryDef.Keyset.Count > 3)
+        {
+            problems.Add("the keyset must declare 1 to 3 columns.");
+            return problems;
+        }
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in queryDef.Keyset)
+        {
+            var column = entry.Column ?? "";
+            if (!ColumnValid(column))
+            {
+                problems.Add("a keyset column is not a valid identifier.");
+                continue;
+            }
+            if (!seen.Add(column))
+            {
+                problems.Add($"keyset column {column} is repeated.");
+            }
+            if (entry.Order is not ("asc" or "desc"))
+            {
+                problems.Add($"keyset column {column} must declare order asc or desc.");
+            }
+        }
+        return problems;
+    }
+
+    /// <summary>
     /// The complete list of v3 configuration problems: one plain sentence
     /// each, prefixed with the query name (<c>name: sentence</c>); connection
     /// problems name the connection instead (<c>connection name: …</c>); the
@@ -225,6 +272,10 @@ public static partial class V3ConfigCheck
                 {
                     problems.Add($"{name}: filter column {column} is not a valid identifier.");
                 }
+            }
+            foreach (var problem in KeysetProblems(queryDef))
+            {
+                problems.Add($"{name}: {problem}");
             }
 
             if (hasSql)

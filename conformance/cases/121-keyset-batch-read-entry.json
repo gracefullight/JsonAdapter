@@ -1,0 +1,73 @@
+{
+  "name": "121-keyset-batch-read-entry",
+  "description": "Keyset paging in a batch-read entry: the entry carries after/size like a body read; the step replays the minted cursor into the entry (the other entry stays plain).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "reads": [
+        { "name": "getUser", "params": { "id": 1 } },
+        { "name": "listUsersKeyset", "params": {}, "after": null, "size": 2 }
+      ]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "results": [
+        {
+          "status": 200,
+          "body": { "data": [{ "id": 1, "name": "alice", "age": 30, "status": "active" }] }
+        },
+        {
+          "status": 200,
+          "body": {
+            "data": [
+              { "id": 4, "name": "dave", "age": 50, "status": "active" },
+              { "id": 2, "name": "bob", "age": 40, "status": "active" }
+            ],
+            "page": {
+              "size": 2,
+              "hasMore": true,
+              "next": { "$matcher": "keysetCursor", "values": [40, 2] }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "method": "POST",
+      "body": {
+        "reads": [
+          { "name": "getUser", "params": { "id": 1 } },
+          { "name": "listUsersKeyset", "params": {}, "after": null, "size": 2 }
+        ]
+      }
+    }
+  ],
+  "expect_steps": [
+    {
+      "status": 200,
+      "body": {
+        "results": [
+          {
+            "status": 200,
+            "body": { "data": [{ "id": 1, "name": "alice", "age": 30, "status": "active" }] }
+          },
+          {
+            "status": 200,
+            "body": {
+              "data": [
+                { "id": 1, "name": "alice", "age": 30, "status": "active" },
+                { "id": 3, "name": "carol", "age": 20, "status": "inactive" }
+              ],
+              "page": { "size": 2, "hasMore": false, "next": null }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

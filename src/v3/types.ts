@@ -33,6 +33,12 @@ export interface Page {
   total?: number;
   /** whether another page exists; present only when the read ran with `total: false` */
   hasMore?: boolean;
+  /**
+   * The opaque keyset cursor of the last returned row: send it back as
+   * `after` for the next keyset page; `null` when no further page exists
+   * (contract B.6). Present only on keyset reads (`after` sent).
+   */
+  next?: string | null;
 }
 
 /** A paged read result. */
@@ -127,6 +133,15 @@ export interface QueryOptions extends RequestOptions {
    * Meaningful only with page.
    */
   total?: boolean;
+  /**
+   * Keyset (cursor) paging cursor (contract B.6): `null` (or an empty
+   * string) asks for the first page, a cursor from an earlier response's
+   * `page.next` for the page after it. The query must declare a keyset;
+   * `after` beside `page` or `total` is refused with 400. `size` applies
+   * exactly as in page paging. Works with `body: true` and with `queryAll`
+   * entries.
+   */
+  after?: string | null;
 }
 
 /** Options for a write. */

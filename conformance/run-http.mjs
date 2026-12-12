@@ -44,6 +44,12 @@
 // (matched by the generatedFileName/generatedUrl matchers); the reset
 // clearing the folders is what keeps runs isolated.
 //
+// Keyset-walk cases (contract B.6) carry `steps`/`expect_steps`: each step
+// replays the previous response's page.next as its `after` (GET query or
+// body-read/batch-read entry), so the harness mints no cursor itself — it
+// only carries the adapter's own. The `keysetCursor` matcher decodes a
+// minted cursor and checks its values.
+//
 // Exit code is non-zero when any case fails; failures report the case file
 // name. See conformance/README.md for deploying the fixture per adapter
 // (including Classic ASP on IIS) and for the reset contract.
@@ -233,6 +239,28 @@ function matches(expected, actual) {
         /^[A-Za-z0-9]+$/.test(tail.slice(dot + 1))
       );
     }
+    if (expected.$matcher === 'keysetCursor') {
+      // The minted cursor must decode to exactly the expected values:
+      // base64url of {v: 1, values: [...]} (contract B.6).
+      if (typeof actual !== 'string' || !/^[A-Za-z0-9_-]+$/.test(actual))
+        return false;
+      let decoded;
+      try {
+        decoded = JSON.parse(
+          Buffer.from(actual, 'base64url').toString('utf8'),
+        );
+      } catch {
+        return false;
+      }
+      return (
+        !!decoded &&
+        typeof decoded === 'object' &&
+        !Array.isArray(decoded) &&
+        Object.keys(decoded).length === 2 &&
+        decoded.v === 1 &&
+        matches(expected.values ?? [], decoded.values)
+      );
+    }
     if (expected.$matcher === 'problem') {
       return (
         !!actual &&
@@ -266,6 +294,34 @@ function matches(expected, actual) {
   if (typeof expected === 'number' && typeof actual === 'string')
     return expected === Number(actual);
   return expected === actual;
+}
+
+function findKeysetCursor(body) {
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    const next = body.page?.next;
+    if (typeof next === 'string') return next;
+    // A batch-read entry's minted cursor rides one level down.
+    if (Array.isArray(body.results)) {
+      for (const entry of body.results) {
+        const found = findKeysetCursor(entry?.body);
+        if (found) return found;
+      }
+    }
+  }
+  return null;
+}
+
+function keysetStepRequest(step, cursor) {
+  const request = structuredClone(step);
+  if (cursor === null) return request;
+  if (request.body?.read && typeof request.body.read === 'object') {
+    request.body.read.after = cursor;
+  } else if (Array.isArray(request.body?.reads) && request.body.reads.length > 0) {
+    request.body.reads[0].after = cursor;
+  } else {
+    request.query = { ...(request.query ?? {}), after: cursor };
+  }
+  return request;
 }
 
 async function runStep(_kase, request, expect, label, fileName) {
@@ -357,7 +413,10 @@ async function runStep(_kase, request, expect, label, fileName) {
       );
     }
   }
-  return failures.map((f) => `${fileName} (${label}): ${f}`);
+  return {
+    failures: failures.map((f) => `${fileName} (${label}): ${f}`),
+    cursor: findKeysetCursor(actual),
+  };
 }
 
 const casesDir = join(here, 'cases');
@@ -373,16 +432,43 @@ for (const file of files) {
   // resetting between steps would erase what those steps exist to prove.
   await resetDatabase();
   resetGeneratedPaths();
-  failures = failures.concat(
-    await runStep(kase, kase.request, kase.expect, 'request', file),
+  const first = await runStep(
+    kase,
+    kase.request,
+    kase.expect,
+    'request',
+    file,
   );
-  if (kase.repeat)
-    failures = failures.concat(
-      await runStep(kase, kase.repeat, kase.expect_repeat, 'repeat', file),
+  failures = failures.concat(first.failures);
+  let cursor = first.cursor;
+  if (kase.steps) {
+    for (const [index, step] of kase.steps.entries()) {
+      const stepped = await runStep(
+        kase,
+        keysetStepRequest(step, cursor),
+        kase.expect_steps?.[index],
+        `step ${index}`,
+        file,
+      );
+      failures = failures.concat(stepped.failures);
+      if (stepped.cursor) cursor = stepped.cursor;
+    }
+  }
+  if (kase.repeat) {
+    const repeated = await runStep(
+      kase,
+      kase.repeat,
+      kase.expect_repeat,
+      'repeat',
+      file,
     );
+    failures = failures.concat(repeated.failures);
+    if (repeated.cursor) cursor = repeated.cursor;
+  }
   if (kase.after)
     failures = failures.concat(
-      await runStep(kase, kase.after, kase.expect_after, 'after', file),
+      (await runStep(kase, kase.after, kase.expect_after, 'after', file))
+        .failures,
     );
 }
 

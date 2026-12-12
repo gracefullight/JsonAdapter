@@ -1,0 +1,41 @@
+{
+  "name": "116-keyset-walk-desc",
+  "description": "Walking every keyset page returns every row exactly once in keyset order (age desc, id desc); the last page has hasMore false and next null. Each step replays the previous response's page.next as its after.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "listUsersKeyset", "params": {}, "after": "", "size": 2 }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 4, "name": "dave", "age": 50, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" }
+      ],
+      "page": {
+        "size": 2,
+        "hasMore": true,
+        "next": { "$matcher": "keysetCursor", "values": [40, 2] }
+      }
+    }
+  },
+  "steps": [
+    {
+      "method": "GET",
+      "query": { "name": "listUsersKeyset", "params": {}, "after": "", "size": 2 }
+    }
+  ],
+  "expect_steps": [
+    {
+      "status": 200,
+      "body": {
+        "data": [
+          { "id": 1, "name": "alice", "age": 30, "status": "active" },
+          { "id": 3, "name": "carol", "age": 20, "status": "inactive" }
+        ],
+        "page": { "size": 2, "hasMore": false, "next": null }
+      }
+    }
+  ]
+}

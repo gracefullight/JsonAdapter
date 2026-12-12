@@ -107,6 +107,15 @@ for (const [name, query] of Object.entries(fixture.queries)) {
   if (query.server_params?.length) {
     def = `JaV3ServerParams(${def}, ${arrayLiteral(query.server_params)})`;
   }
+  if (query.keyset?.length) {
+    const columns = query.keyset
+      .map(
+        (entry) =>
+          `JaV3KeysetColumn(${aspString(entry.column)}, ${aspString(entry.order)})`,
+      )
+      .join(', ');
+    def = `JaV3Keyset(${def}, Array(${columns}))`;
+  }
   lines.push(`    queries3.Add ${aspString(name)}, ${def}`);
 }
 lines.push('    cfg.Add "queries", queries3');
@@ -228,6 +237,25 @@ lines.push(
       '        queryDef.Add "server_params", serverParams',
       '    End If',
       '    Set JaV3ServerParams = queryDef',
+      'End Function',
+      '',
+      "' One keyset column (contract B.6): a { column, order } Dictionary.",
+      'Function JaV3KeysetColumn(column, orderValue)',
+      '    Dim c',
+      '    Set c = Server.CreateObject("Scripting.Dictionary")',
+      '    c.Add "column", CStr(column)',
+      '    c.Add "order", CStr(orderValue)',
+      '    Set JaV3KeysetColumn = c',
+      'End Function',
+      '',
+      "' Keyset (cursor) paging declaration (contract B.6); columns must be",
+      "' NOT NULL and together unique (end with a unique key).",
+      'Function JaV3Keyset(queryDef, keysetColumns)',
+      '    If JaIsDict(queryDef) Then',
+      '        If queryDef.Exists("keyset") Then queryDef.Remove "keyset"',
+      '        queryDef.Add "keyset", keysetColumns',
+      '    End If',
+      '    Set JaV3Keyset = queryDef',
       'End Function',
     ].join('\n'),
 );

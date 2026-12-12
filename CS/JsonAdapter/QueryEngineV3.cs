@@ -159,6 +159,8 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         string? pageText = null;
         string? sizeText = null;
         string? totalText = null;
+        string? afterText = null;
+        var hasAfter = false;
 
         if (method == "GET")
         {
@@ -189,6 +191,13 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             if (query.ContainsKey("total"))
             {
                 totalText = query["total"].ToString();
+            }
+            if (query.ContainsKey("after"))
+            {
+                // Keyset paging is selected by the presence of `after`
+                // (contract B.6): empty is the first page.
+                hasAfter = true;
+                afterText = query["after"].ToString();
             }
         }
         else
@@ -250,7 +259,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             }
         }
 
-        return await ExecuteSingleAsync(http, method, name, requestParams, rawFilters, pageText, sizeText, totalText, idempotencyKey, cancellationToken, uploadsClaim: uploadsClaim);
+        return await ExecuteSingleAsync(http, method, name, requestParams, rawFilters, pageText, sizeText, totalText, idempotencyKey, cancellationToken, null, false, hasAfter, afterText, uploadsClaim);
     }
 
     /// <summary>
@@ -266,8 +275,10 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         Dictionary<string, object?> requestParams, List<object?>? rawFilters,
         string? pageText, string? sizeText, string? totalText,
         string? idempotencyKey, CancellationToken cancellationToken,
-        Func<(Dictionary<string, object?> Params, List<object?>? Filters, bool Paged, long? Page, long? Size, bool? WantTotal)>? deferredParse = null,
+        Func<(Dictionary<string, object?> Params, List<object?>? Filters, bool Paged, long? Page, long? Size, bool? WantTotal, bool HasAfter, string? After, bool HasTotal)>? deferredParse = null,
         bool isBodyRead = false,
+        bool hasAfter = false,
+        string? afterText = null,
         List<string>? uploadsClaim = null)
     {
 
@@ -304,6 +315,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         long? sizeValue = null;
         bool? wantTotalValue = null;
         var bodyPaged = false;
+        var bodyHasTotal = false;
         if (deferredParse is not null)
         {
             var parsed = deferredParse();
@@ -313,6 +325,30 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             pageValue = parsed.Page;
             sizeValue = parsed.Size;
             wantTotalValue = parsed.WantTotal;
+            hasAfter = parsed.HasAfter;
+            afterText = parsed.After;
+            bodyHasTotal = parsed.HasTotal;
+        }
+
+        // Keyset paging (contract B.6) is selected by the presence of
+        // `after`; it never mixes with page paging or a total, and it needs
+        // a declared keyset. The refusals run before parameter validation,
+        // like every other read refusal (after the hook decided).
+        var keysetActive = kind == "read" && hasAfter;
+        if (keysetActive)
+        {
+            if (pageText is not null || bodyPaged)
+            {
+                throw new JaError("bad request", "after cannot be combined with page", 400, "bad_request");
+            }
+            if (totalText is not null || bodyHasTotal)
+            {
+                throw new JaError("bad request", "after cannot be combined with total", 400, "bad_request");
+            }
+            if (queryDef.Keyset is null)
+            {
+                throw new JaError("bad request", $"query {name} does not declare a keyset", 400, "bad_request");
+            }
         }
 
         if (!config.V3.Connections.TryGetValue(queryDef.Connection, out var connectionOptions))
@@ -433,6 +469,22 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 cancellationToken);
             return body;
         }
+        if (keysetActive)
+        {
+            // A GET size arrives as text (parsed like page paging's); a body
+            // size keeps its JSON number (already range-checked by the body
+            // parser). The default and the clamp apply in the keyset executor.
+            long? keysetSize = sizeValue;
+            if (keysetSize is null && sizeText is not null)
+            {
+                keysetSize = ParseInteger(sizeText, "size");
+                if (keysetSize < 1)
+                {
+                    throw new JaError("bad request", "size is below 1", 400, "bad_request");
+                }
+            }
+            return await ExecuteKeysetAsync(connection, connectionOptions.Provider, sql, fragment, bindings, arrayValues, queryDef, afterText, keysetSize, cancellationToken);
+        }
         if (pageText is not null)
         {
             return await ExecutePagedAsync(connection, connectionOptions.Provider, sql, fragment, bindings, arrayValues, pageText, sizeText, totalText, cancellationToken);
@@ -465,11 +517,11 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
 
         // Shape/type validation is deferred until after the auth hook runs
         // (inside ExecuteSingleAsync), exactly like a GET read's validation.
-        (Dictionary<string, object?> Params, List<object?>? Filters, bool Paged, long? Page, long? Size, bool? WantTotal) Parse()
+        (Dictionary<string, object?> Params, List<object?>? Filters, bool Paged, long? Page, long? Size, bool? WantTotal, bool HasAfter, string? After, bool HasTotal) Parse()
         {
             foreach (var key in read.Keys)
             {
-                if (key is not ("name" or "params" or "filter" or "page" or "size" or "total"))
+                if (key is not ("name" or "params" or "filter" or "page" or "size" or "total" or "after"))
                 {
                     throw new JaError("bad request", $"unknown read field {key}", 400, "bad_request");
                 }
@@ -512,7 +564,29 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                         ?? throw new JaError("bad request", "total must be a JSON boolean", 400, "bad_request");
                 }
             }
-            return (requestParams, rawFilters, paged, page, size, wantTotal);
+            // Keyset paging (contract B.2.5/B.6): `after` is null (first
+            // page) or a cursor string; size beside it keeps its JSON type.
+            var hasAfter = read.ContainsKey("after");
+            string? after = null;
+            var hasTotal = read.ContainsKey("total");
+            if (hasAfter)
+            {
+                var afterValue = read["after"];
+                if (afterValue is not null)
+                {
+                    after = afterValue as string
+                        ?? throw new JaError("bad request", "after must be a string or null", 400, "bad_request");
+                }
+                if (!paged && read.TryGetValue("size", out var keysetSizeValue))
+                {
+                    size = NativeInteger(keysetSizeValue, "size");
+                    if (size < 1)
+                    {
+                        throw new JaError("bad request", "size is below 1", 400, "bad_request");
+                    }
+                }
+            }
+            return (requestParams, rawFilters, paged, page, size, wantTotal, hasAfter, after, hasTotal);
         }
 
         return await ExecuteSingleAsync(http, "POST", name, [], null,
@@ -695,6 +769,210 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var rows = await JaDatabase.ReadRowsAsync(reader);
         return new JaV3Response(200, new Dictionary<string, object?> { ["data"] = rows }, IsProblem: false);
+    }
+
+    /// <summary>
+    /// The keyset columns a query declares, validated the way the
+    /// configuration check (V3ConfigCheck.KeysetProblems) validates them:
+    /// 1 to 3 entries, identifier-pattern columns, none repeated, order
+    /// asc|desc. A broken declaration on a keyset read is a configuration
+    /// error (500) so SQL is never built from a bad column.
+    /// </summary>
+    private static List<(string Column, string Order)> KeysetColumns(JsonAdapterV3QueryOptions queryDef)
+    {
+        var declared = queryDef.Keyset;
+        if (declared is null || declared.Count < 1 || declared.Count > 3)
+        {
+            throw new JaError("server error", "keyset must declare 1 to 3 columns", 500, "server_error");
+        }
+        var columns = new List<(string, string)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in declared)
+        {
+            var column = entry.Column ?? "";
+            if (!ColumnValid(column))
+            {
+                throw new JaError("server error", "keyset column is not a valid identifier", 500, "server_error");
+            }
+            if (!seen.Add(column))
+            {
+                throw new JaError("server error", $"keyset column {column} is repeated", 500, "server_error");
+            }
+            if (entry.Order is not ("asc" or "desc"))
+            {
+                throw new JaError("server error", "keyset order must be asc or desc", 500, "server_error");
+            }
+            columns.Add((column, entry.Order));
+        }
+        return columns;
+    }
+
+    /// <summary>
+    /// Decodes and validates a received keyset cursor: base64url of the small
+    /// JSON object { "v": 1, "values": [...] } — the exact shape
+    /// <see cref="MintCursor"/> produces. Anything else (not base64url,
+    /// another version or shape, the wrong number of values, a null or
+    /// non-scalar value) is 400 bad_request (contract B.6).
+    /// </summary>
+    private static List<object?> CursorValues(string cursor, int arity)
+    {
+        JaError Bad() => new("bad request", "after is not a valid cursor", 400, "bad_request");
+        var text = cursor.Trim();
+        foreach (var ch in text)
+        {
+            var valid = ch is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '-' or '_';
+            if (!valid)
+            {
+                throw Bad();
+            }
+        }
+        if (text.Length % 4 == 1)
+        {
+            throw Bad();
+        }
+        var standard = text.Replace('-', '+').Replace('_', '/');
+        standard += new string('=', (4 - standard.Length % 4) % 4);
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(standard);
+        }
+        catch (FormatException)
+        {
+            throw Bad();
+        }
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(bytes);
+        }
+        catch (JsonException)
+        {
+            throw Bad();
+        }
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("v", out var version) || version.ValueKind != JsonValueKind.Number
+                || !version.TryGetInt32(out var versionNumber) || versionNumber != 1
+                || !root.TryGetProperty("values", out var valuesElement) || valuesElement.ValueKind != JsonValueKind.Array
+                || root.EnumerateObject().Count() != 2
+                || valuesElement.GetArrayLength() != arity)
+            {
+                throw Bad();
+            }
+            var values = new List<object?>();
+            foreach (var element in valuesElement.EnumerateArray())
+            {
+                object? value = element.ValueKind switch
+                {
+                    JsonValueKind.String => element.GetString(),
+                    JsonValueKind.Number => element.TryGetInt64(out var integer) ? (object)integer : element.GetDouble(),
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    _ => throw Bad(),
+                };
+                values.Add(value);
+            }
+            return values;
+        }
+    }
+
+    /// <summary>
+    /// Mints the opaque cursor of one row: base64url of
+    /// { "v": 1, "values": [...] } with the row's keyset values. The row MUST
+    /// carry every keyset column with a non-NULL scalar — anything else is a
+    /// configuration error (500), never a guessed page position (B.6).
+    /// </summary>
+    private static string MintCursor(List<(string Column, string Order)> columns, Dictionary<string, object?> row)
+    {
+        var values = new List<object?>();
+        foreach (var (column, _) in columns)
+        {
+            if (!row.TryGetValue(column, out var value) || value is null or DBNull
+                || value is not (string or long or int or double or float or decimal or bool or short or byte or uint or ulong))
+            {
+                throw new JaError("server error", $"keyset column {column} is missing or NULL in a result row", 500, "server_error");
+            }
+            values.Add(value);
+        }
+        var payload = new Dictionary<string, object?> { ["v"] = 1, ["values"] = values };
+        var base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload)));
+        return base64.Replace('+', '-').Replace('/', '_').TrimEnd('=');
+    }
+
+    /// <summary>
+    /// Runs one keyset page (contract B.6): the filtered SQL wrapped exactly
+    /// as page paging wraps it, plus the portable row-value condition
+    /// (c1 &gt; ?) OR (c1 = ? AND c2 &gt; ?) (with &lt; for desc columns), the
+    /// keyset ORDER BY, and a size + 1 row limit in the configured paging
+    /// dialect. All cursor values are bound. No COUNT ever runs and no
+    /// OFFSET grows with depth.
+    /// </summary>
+    private async Task<JaV3Response> ExecuteKeysetAsync(DbConnection connection, string provider, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, JsonAdapterV3QueryOptions queryDef, string? afterText, long? sizeValue, CancellationToken cancellationToken)
+    {
+        var columns = KeysetColumns(queryDef);
+        var cursorValues = string.IsNullOrEmpty(afterText) ? null : CursorValues(afterText, columns.Count);
+        // Values are always ints here (.NET integers come back as long/int).
+        var size = sizeValue is null
+            ? Math.Max(1, config.Paging.DefaultSize)
+            : Math.Min(sizeValue.Value, Math.Max(1, config.Paging.MaxSize));
+
+        var withFilters = sql.Replace("{filters}", fragment);
+        var dialect = (config.Paging.Dialect ?? "").Trim().ToLowerInvariant();
+        var pageBindings = new Dictionary<string, object?>(bindings);
+        var condition = "";
+        if (cursorValues is not null)
+        {
+            var terms = new List<string>();
+            for (var i = 0; i < columns.Count; i++)
+            {
+                var equals = new List<string>();
+                for (var j = 0; j < i; j++)
+                {
+                    equals.Add($"{columns[j].Column} = @ja_k{j}_{i}");
+                    pageBindings[$"ja_k{j}_{i}"] = cursorValues[j];
+                }
+                var comparison = columns[i].Order == "desc" ? "<" : ">";
+                equals.Add($"{columns[i].Column} {comparison} @ja_k{i}_{i}");
+                pageBindings[$"ja_k{i}_{i}"] = cursorValues[i];
+                terms.Add("(" + string.Join(" AND ", equals) + ")");
+            }
+            condition = " WHERE " + string.Join(" OR ", terms);
+        }
+        var orderBy = string.Join(", ", columns.Select(column => $"{column.Column} {column.Order.ToUpperInvariant()}"));
+        pageBindings["ja_limit"] = size + 1;
+        // The wrapper's own bindings are written with the @ prefix above (the
+        // one Prepare binds generated names with), so Prepare's :name
+        // rewrite of the configured SQL leaves them untouched.
+        var limitSql = dialect == "offset_fetch"
+            ? $"ORDER BY {orderBy} OFFSET 0 ROWS FETCH NEXT @ja_limit ROWS ONLY"
+            : $"ORDER BY {orderBy} LIMIT @ja_limit";
+        var pageSql = $"SELECT * FROM ({withFilters}) AS ja_page{condition} {limitSql}";
+        await using var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues);
+        await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
+        var fetched = await JaDatabase.ReadRowsAsync(reader);
+        var hasMore = fetched.Count > size;
+        if (hasMore)
+        {
+            fetched.RemoveAt(fetched.Count - 1);
+        }
+        string? next = null;
+        if (hasMore)
+        {
+            next = MintCursor(columns, fetched[fetched.Count - 1]);
+        }
+        return new JaV3Response(200, new Dictionary<string, object?>
+        {
+            ["data"] = fetched,
+            ["page"] = new Dictionary<string, object?>
+            {
+                ["size"] = size,
+                ["hasMore"] = hasMore,
+                ["next"] = next,
+            },
+        }, IsProblem: false);
     }
 
     /// <summary>

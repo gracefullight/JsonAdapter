@@ -1,0 +1,18 @@
+{
+  "name": "127-keyset-malformed-cursor-nonscalar",
+  "description": "A cursor holding an object value is 400 bad_request (non-scalar); cursor values must be scalars only.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "listUsersKeyset", "params": {}, "after": "eyJ2IjoxLCJ2YWx1ZXMiOls0MCx7fV19", "size": 2 }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}
