@@ -16,8 +16,9 @@ The GitHub Pages demo for JsonAdapter. The site is plain static files:
 - `assets/site.css` — all styling; system fonts and both colour schemes,
   no external requests.
 
-Build it (needs `dist/` from `npm run build` first, since the site
-bundles the real client):
+Build it (needs `dist/index.js` from `npm run build` first — the IIFE
+bundle the library build emits; the site copies it into the output
+under the published name `assets/json-adapter.js`):
 
 ```bash
 npm run build

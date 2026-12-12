@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -15,9 +16,11 @@ const root = join(here, '..');
 const outDir = join(root, 'site-dist');
 const basePath = process.env.SITE_BASE_PATH || '/json-adapter/';
 
-const dist = join(root, 'dist', 'json-adapter.js');
-if (!existsSync(dist)) {
-  throw new Error('Missing dist/json-adapter.js — run `npm run build` first.');
+// The library build emits the IIFE bundle as dist/index.js (tsup names
+// output by entry). Ship it in the site under the published name.
+const clientBundle = join(root, 'dist', 'index.js');
+if (!existsSync(clientBundle)) {
+  throw new Error('Missing dist/index.js — run `npm run build` first.');
 }
 
 // content.ts -> content.json for the renderer (both locales, one file).
@@ -39,6 +42,7 @@ mkdirSync(join(outDir, 'assets'), { recursive: true });
 
 const css = readFileSync(join(here, 'assets', 'site.css'), 'utf8');
 writeFileSync(join(outDir, 'assets', 'site.css'), css);
+copyFileSync(clientBundle, join(outDir, 'assets', 'json-adapter.js'));
 
 const result = await build({
   entryPoints: [join(here, 'browser.ts')],

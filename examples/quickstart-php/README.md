@@ -19,7 +19,8 @@ Then open <http://localhost:8000/examples/quickstart-php/>.
 Two one-time prerequisites:
 
 - Build the client once, from the repository root: `npm run build`. The
-  page loads `dist/json-adapter.js` (the IIFE build, global `db`).
+  page loads `dist/index.js` (the IIFE build the library build emits,
+  global `db`).
 (No other setup: `endpoint.php` loads the adapter from
 `src/adapters/php` in this checkout — referenced in place, not copied —
 and hands it this folder's `config.php`.)
