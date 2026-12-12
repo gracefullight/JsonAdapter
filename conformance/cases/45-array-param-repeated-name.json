@@ -1,0 +1,18 @@
+{
+  "name": "45-array-param-repeated-name",
+  "description": "The same array parameter name used twice in one statement expands independently at every occurrence.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "getUsersByIdsTwice", "params": { "ids": [1, 3] } }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 1, "name": "alice", "age": 30, "status": "active" },
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" }
+      ]
+    }
+  }
+}

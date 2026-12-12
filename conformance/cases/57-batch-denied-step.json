@@ -1,0 +1,38 @@
+{
+  "name": "57-batch-denied-step",
+  "description": "The auth hook denies one step (X-Conformance-Deny-Step: renameUser): the whole batch is refused with that step's 403 and nothing runs.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "X-Conformance-Deny-Step": "renameUser" },
+    "body": {
+      "batch": [
+        {
+          "name": "insertUser",
+          "params": { "name": "eve", "age": 22, "status": "active" }
+        },
+        { "name": "renameUser", "params": { "name": "robert", "id": 2 } }
+      ]
+    }
+  },
+  "after": {
+    "method": "GET",
+    "query": { "name": "getUser", "params": { "id": 2 } }
+  },
+  "expect": {
+    "status": 403,
+    "body": {
+      "type": "about:blank",
+      "title": "Forbidden",
+      "status": 403,
+      "code": "forbidden",
+      "step": 1
+    }
+  },
+  "expect_after": {
+    "status": 200,
+    "body": {
+      "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+    }
+  }
+}

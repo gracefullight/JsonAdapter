@@ -1,0 +1,42 @@
+{
+  "name": "51-batch-rollback-on-error",
+  "description": "A database error in step 1 (NOT NULL name) rolls the whole batch back with 500 server_error and the failing step index.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "batch": [
+        {
+          "name": "insertUser",
+          "params": { "name": "eve", "age": 22, "status": "active" }
+        },
+        {
+          "name": "insertUser",
+          "params": { "name": null, "age": 23, "status": "active" }
+        }
+      ]
+    }
+  },
+  "after": { "method": "GET", "query": { "name": "listUsers", "params": {} } },
+  "expect": {
+    "status": 500,
+    "body": {
+      "type": "about:blank",
+      "title": "Server error",
+      "status": 500,
+      "code": "server_error",
+      "step": 1
+    }
+  },
+  "expect_after": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 1, "name": "alice", "age": 30, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" },
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" },
+        { "id": 4, "name": "dave", "age": 50, "status": "active" }
+      ]
+    }
+  }
+}

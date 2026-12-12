@@ -1,0 +1,27 @@
+{
+  "name": "56-batch-read-step",
+  "description": "A read query in a batch is 400 bad_request with the step index and nothing runs.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "batch": [
+        {
+          "name": "insertUser",
+          "params": { "name": "eve", "age": 22, "status": "active" }
+        },
+        { "name": "getUser", "params": { "id": 1 } }
+      ]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request",
+      "step": 1
+    }
+  }
+}

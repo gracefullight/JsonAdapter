@@ -1,0 +1,22 @@
+{
+  "name": "64-idempotency-malformed-key",
+  "description": "A key that is not 1 to 128 visible ASCII characters is 400 bad_request and nothing runs.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "Idempotency-Key": "has space" },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "23-filter-like",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsers",
+      "params": {},
+      "filter": [{ "column": "name", "op": "like", "value": "%a%" }]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 1, "name": "alice", "age": 30, "status": "active" },
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" },
+        { "id": 4, "name": "dave", "age": 50, "status": "active" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "37-write-insertid",
+  "description": "An INSERT write reports affected and the numeric insertId the driver reports (5 on the seed).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "expect": { "status": 200, "body": { "affected": 1, "insertId": 5 } }
+}

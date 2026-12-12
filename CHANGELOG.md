@@ -4,6 +4,39 @@
 
 ### Added
 
+* A shared, language-neutral conformance suite for protocol v3
+  (`conformance/`): one fixture describing the test world once
+  (`conformance/fixture.json` — connections, the v3 query definitions,
+  paging bounds, the idempotency table, and what the auth hook does for
+  which request header — plus per-dialect schema files under
+  `conformance/test/`) and one JSON file per case under
+  `conformance/cases/` (exact expected status, headers and body; two small
+  matchers only where a value is volatile). A thin harness per adapter runs
+  every case in process inside the existing php, dotnet and java CI jobs
+  (PHP `PHP/tests/V3ConformanceTest.php`, .NET
+  `CS/JsonAdapter.Tests/V3ConformanceTests.cs`, JSP
+  `JSP/src/test/java/com/jsonadapter/V3ConformanceTest.java`), reseeding
+  from the fixture before each case and reporting failures by case file
+  name, so the four implementations can no longer drift unnoticed.
+  `conformance/run-http.mjs` (plain Node, no new dependencies) runs the
+  same cases against a deployed adapter given a base URL and a database
+  reset hook; `conformance/README.md` documents deploying the fixture per
+  adapter, and `conformance/generate-asp-config.mjs` generates the Classic
+  ASP `config.asp` for the fixture from `fixture.json` — the path to
+  running the suite against Classic ASP on a Windows/IIS machine, since
+  Classic ASP has no CI runtime. Cases cover version selection, reads,
+  parameter refusals, every filter operator and its refusals, paging
+  (default total, `total=false`, bad values, clamps), writes, server
+  parameters, array parameters, batch writes (commit, rollback, failed
+  expectations, `$insertId` references and their refusals, mixed
+  connections, denied steps, step bounds), idempotency keys (first use,
+  replay, mismatch, failed writes leaving no key, no table configured,
+  malformed keys, denied callers), auth outcomes with no hook configured,
+  and the problem bodies for every status the contract lists with debug
+  off. No behaviour change: existing per-adapter tests are kept, no new
+  settings, environment variables or switches, and no workflow changes.
+
+
 * A v3 configuration check in every adapter (PHP, .NET, JSP and Classic
   ASP): one validation routine per adapter checks every v3 query definition
   ahead of requests — kind, sql and connection; every `:name` placeholder

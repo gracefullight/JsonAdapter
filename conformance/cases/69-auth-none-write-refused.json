@@ -1,0 +1,22 @@
+{
+  "name": "69-auth-none-write-refused",
+  "description": "With no hook configured, a write is refused with 403 forbidden.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "X-Conformance-Auth": "none" },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "expect": {
+    "status": 403,
+    "body": {
+      "type": "about:blank",
+      "title": "Forbidden",
+      "status": 403,
+      "code": "forbidden"
+    }
+  }
+}

@@ -1,0 +1,429 @@
+{
+  "name": "58-batch-too-many-steps",
+  "description": "51 steps is 400 bad_request with no step field (the bound is fixed at 1 to 50 by the contract).",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "batch": [
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "x",
+            "age": 1,
+            "status": "active"
+          }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "07-unknown-query",
+  "description": "A name that is not in the server allowlist is 404 unknown_query.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "missingQuery", "params": {} }
+  },
+  "expect": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/problem+json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "type": "about:blank",
+      "title": "Unknown query",
+      "status": 404,
+      "code": "unknown_query"
+    }
+  }
+}

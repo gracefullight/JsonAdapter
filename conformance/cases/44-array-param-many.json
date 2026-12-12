@@ -1,0 +1,18 @@
+{
+  "name": "44-array-param-many",
+  "description": "An array parameter with N values expands into N bound placeholders, never concatenated.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "getUsersByIds", "params": { "ids": [1, 3] } }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 1, "name": "alice", "age": 30, "status": "active" },
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" }
+      ]
+    }
+  }
+}

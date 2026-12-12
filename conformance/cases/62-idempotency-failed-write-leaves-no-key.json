@@ -1,0 +1,40 @@
+{
+  "name": "62-idempotency-failed-write-leaves-no-key",
+  "description": "A failed keyed write rolls its key row back: the same key may be retried and then runs normally.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "Idempotency-Key": "conf-order-62" },
+    "body": {
+      "batch": [
+        {
+          "name": "insertUser",
+          "params": { "name": "eve", "age": 22, "status": "active" }
+        },
+        {
+          "name": "insertUser",
+          "params": { "name": null, "age": 23, "status": "active" }
+        }
+      ]
+    }
+  },
+  "repeat": {
+    "method": "POST",
+    "headers": { "Idempotency-Key": "conf-order-62" },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "expect": {
+    "status": 500,
+    "body": {
+      "type": "about:blank",
+      "title": "Server error",
+      "status": 500,
+      "code": "server_error",
+      "step": 1
+    }
+  },
+  "expect_repeat": { "status": 200, "body": { "affected": 1, "insertId": 5 } }
+}

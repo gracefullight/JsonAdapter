@@ -1,0 +1,23 @@
+{
+  "name": "09-wrong-method-read-by-post",
+  "description": "A read query called with POST is 405 wrong_method.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": { "name": "getUser", "params": { "id": 1 } }
+  },
+  "expect": {
+    "status": 405,
+    "headers": {
+      "content-type": "application/problem+json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "type": "about:blank",
+      "title": "Wrong method",
+      "status": 405,
+      "code": "wrong_method"
+    }
+  }
+}

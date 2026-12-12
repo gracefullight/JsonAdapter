@@ -1,0 +1,19 @@
+{
+  "name": "66-auth-deny",
+  "description": "A hook deny is 403 forbidden.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-Conformance-Auth": "deny" },
+    "query": { "name": "getUser", "params": { "id": 1 } }
+  },
+  "expect": {
+    "status": 403,
+    "body": {
+      "type": "about:blank",
+      "title": "Forbidden",
+      "status": 403,
+      "code": "forbidden"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "34-paging-size-clamp",
+  "description": "size above the configured maximum (3) is clamped; the envelope reports the clamped size actually applied.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "listUsers", "params": {}, "page": 1, "size": 99 }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 1, "name": "alice", "age": 30, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" },
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" }
+      ],
+      "page": { "page": 1, "size": 3, "total": 4 }
+    }
+  }
+}

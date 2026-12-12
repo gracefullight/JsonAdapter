@@ -1,0 +1,173 @@
+# Shared protocol v3 conformance suite
+
+One language-neutral fixture and one JSON file per case describe the whole
+protocol v3 contract (docs/backend-contract.md Part B). Every adapter — PHP,
+.NET, JSP today, Classic ASP on a Windows machine tomorrow — runs the same
+cases, so behaviour drift between adapters is caught by the suite rather
+than noticed by a person.
+
+## Layout
+
+- `fixture.json` — the test world, described once in neutral data:
+  connections (with their idempotency table, or none), the v3 query
+  definitions (kind, sql, params, server_params, array_params, filters),
+  paging bounds (`paging`), the filter bound (`filters.max_in_values`), and
+  what the auth hook does for which request: the header
+  `fixture.auth.header` (`X-Conformance-Auth`) selects `allow`, `deny`,
+  `unauthenticated`, `allow` with server values (`allow-server`,
+  `allow-server-bob-3`), `allow-bare` (the old-style boolean hook that
+  supplies nothing), or `none` (no hook configured at all). The separate
+  `X-Conformance-Deny-Step` header denies one named batch step. The four
+  seed users are listed under `schema.seed`.
+- `test/conformance-schema.sql` — schema + seed in SQL the databases under
+  test accept (SQLite, H2, MySQL, PostgreSQL). Where the DDL must differ,
+  `test/conformance-schema-sqlserver.sql` is the SQL Server variant. The
+  query SQL in `fixture.json` itself is portable.
+- `cases/*.json` — one request and one expected response each: method,
+  query string, headers, JSON body; expected status, the response headers
+  that matter, and the JSON body. `state` names the database state the case
+  needs (`seed` — a fresh reseed before each case — is the only state today).
+  A case may add `repeat`/`expect_repeat` (the same request sent again right
+  after, for idempotency) and `after`/`expect_after` (a follow-up read that
+  proves what the first request did or did not change — batch rollback,
+  denial, and so on). Comparison is exact by default.
+- `run-http.mjs` — the HTTP runner (below).
+
+## Matchers
+
+Exactly two, only where a value is volatile:
+
+- `{"$matcher":"anyOf","of":[...]}` — the actual value must deep-equal one
+  of the listed options. Used for the 415 title, which the contract's
+  example spells "Unsupported type" while the .NET title table (shared with
+  the upload title) says "Unsupported upload type".
+- `{"$matcher":"problem","status":415,"code":"unsupported_type","title":{...}}`
+  — a problem body checked field by field: `type` is `about:blank`, the
+  status and code match, the title matches (itself possibly an `anyOf`), and
+  `detail` is absent (debug is off). Used wherever a title legitimately
+  varies by adapter.
+
+Everything else is compared exactly, including which keys exist: a problem
+body with a stray `detail`, or a write result with a stale `insertId`,
+fails.
+
+## Running in CI (in process)
+
+Each adapter has one harness test that loads the fixture, builds that
+adapter's own config from it, reseeds the database before every case, and
+runs every case against the adapter in process — inside the existing php,
+dotnet and java CI jobs, with no workflow changes:
+
+- PHP: `PHP/tests/V3ConformanceTest.php` (SQLite, `ja_handle_query_v3` /
+  `ja_handle_query` dispatched exactly as `json_adapter.php` does,
+  including version selection).
+- .NET: `CS/JsonAdapter.Tests/V3ConformanceTests.cs` (SQLite through the
+  test host, config built from the fixture).
+- JSP: `JSP/src/test/java/com/jsonadapter/V3ConformanceTest.java` (H2).
+
+Failures report the case file name. The per-adapter hand-written tests stay;
+this suite complements them by pinning the adapters to each other.
+
+## Running against a deployed adapter (HTTP)
+
+`run-http.mjs` is plain Node, no new dependencies:
+
+```
+node conformance/run-http.mjs <base-url> [--reset <reset-url-or-command>]
+```
+
+`<base-url>` is the deployed query endpoint, for example
+`http://localhost:8080/json_adapter.php`, `http://localhost:8080/json_adapter`
+or `http://localhost/json_adapter.asp`. Before every case (and every
+repeat/after step) the runner resets the database through `--reset`:
+
+- an HTTP URL: it sends a GET with no body; the endpoint must reseed and
+  answer 2xx; or
+- anything else: a shell command that reseeds, run through the shell, e.g.
+  `--reset "sqlite3 /srv/app.db < conformance/test/conformance-schema.sql"`.
+
+The reset must run the fixture's schema file for the deployed database's
+dialect (`conformance/test/*.sql`) on both the `main` and `other`
+connections' databases if they differ. Exit code is non-zero on any failure.
+
+## Deploying the fixture per adapter
+
+What the deployed adapter needs is always the same: both connections from
+`fixture.json` as real databases (each seeded with the schema above), the
+fixture's paging/filter bounds, debug off, and an auth hook that reads the
+fixture's auth header. Per adapter:
+
+- **PHP**: copy `PHP/config.example.php` to `config.php` next to
+  `json_adapter.php`; set `hosts.main` to the fixture database with
+  `idempotency_table` named, `hosts.other` to the second database with no
+  table, `paging`/`filters` from the fixture, `v3.queries` from the
+  fixture, and the auth hook below. Serve with any PHP web server or
+  `php -S`.
+- **.NET**: set the `JsonAdapter` section (`Hosts`, `V3.Connections`,
+  `V3.Queries`, `Paging`, `Filters`) from the fixture in appsettings, and
+  register the auth hook below as the `IJsonAdapterAuth` implementation.
+- **JSP**: write a `jsonadapter.config` (JSONC or properties) with `hosts`
+  from the fixture (DSN/JNDI, `idempotency_table`, the v3 queries under
+  each host — note the JSP lookup scans every host's queries, so a query's
+  `connection` field decides the database), `paging`/`filters` from the
+  fixture, and `auth.hook` naming the hook below.
+- **Classic ASP**: generate the config, never by hand:
+
+  ```
+  node conformance/generate-asp-config.mjs \
+    "Provider=SQLOLEDB;Data Source=.;Initial Catalog=ja_conformance;Integrated Security=SSPI;" \
+    > ASP/config.asp
+  ```
+
+  Copy the adapter under ASP/ to an IIS site, put the generated `config.asp`
+  beside `json_adapter.asp` (it is the private, uncommitted deployment
+  file), create the `ja_conformance` database and run
+  `conformance/test/conformance-schema-sqlserver.sql` on it, allow the IIS
+  app-pool identity write access, and add a reset endpoint (below). The
+  generator takes the main connection string as its first argument and the
+  `other` connection's as its second (same database by default; `other`
+  carries no idempotency table in the fixture, which the generated config
+  reflects). It also emits the paging dialect `offset_fetch` for SQL Server.
+
+### The conformance auth hook
+
+Every adapter's hook does the same thing with the fixture headers
+(`X-Conformance-Auth`, `X-Conformance-Deny-Step`): `deny` → deny,
+`unauthenticated` → unauthenticated, `allow-server` → allow supplying
+`userId: 2`, `allow-server-bob-3` → allow supplying `userId: 3`,
+`allow-bare` → allow supplying nothing (the old-style boolean form), and
+absent/`allow` → allow. `none` is not a hook behaviour: it means no hook is
+configured, which only the in-process harnesses exercise (a deployed adapter
+either has its hook or refuses writes; the HTTP runner's `none` cases are
+for deployments willing to run without one for the read case and expecting
+the write case to be refused).
+
+### A reset endpoint
+
+The runner only needs something that re-runs the schema file. The simplest
+is a tiny page next to the deployment that you delete afterwards, for
+example for Classic ASP a `reset.asp` that opens the connection and executes
+`conformance/test/conformance-schema-sqlserver.sql` — or, on any adapter,
+point `--reset` at a shell command (documented above). Do not leave a reset
+endpoint deployed on a real site.
+
+## Classic ASP notes
+
+Classic ASP cannot run in CI; its static checks (`scripts/check-asp.py` and
+the CI asp job) still cover the adapter sources. The generated `config.asp`
+follows `ASP/config.example.asp` exactly (same helper functions, copied into
+the output) plus the conformance `JaAuthAllow`. To run the suite on a
+Windows machine: deploy as above, start the site, then
+
+```
+node conformance/run-http.mjs http://localhost/json_adapter.asp --reset http://localhost/reset.asp
+```
+
+## Adding a case
+
+Add `conformance/cases/NN-topic.json` (next number), name the state it
+needs, and write the request and the exact expected response. If the
+contract is silent on what an adapter should do, do not guess: leave the
+case out and record the disagreement in the pull request instead.
+Violations the contract already decides are adapter bugs — fix the adapter
+in the same change.

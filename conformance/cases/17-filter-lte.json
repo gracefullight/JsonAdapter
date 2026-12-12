@@ -1,0 +1,21 @@
+{
+  "name": "17-filter-lte",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsers",
+      "params": {},
+      "filter": [{ "column": "age", "op": "lte", "value": 30 }]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 1, "name": "alice", "age": 30, "status": "active" },
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" }
+      ]
+    }
+  }
+}

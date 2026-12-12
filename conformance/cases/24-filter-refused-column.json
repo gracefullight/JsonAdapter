@@ -1,0 +1,22 @@
+{
+  "name": "24-filter-refused-column",
+  "description": "A filter column outside the query's allowlist is 400 bad_request.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": {
+      "name": "listUsers",
+      "params": {},
+      "filter": [{ "column": "password", "op": "eq", "value": "x" }]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

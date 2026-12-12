@@ -1,0 +1,27 @@
+{
+  "name": "03-version-2",
+  "description": "X-JA-Version: 2 selects the legacy v2 rules; the v2 shape is answered (code 1, data rows), not a v3 envelope.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-JA-Version": "2" },
+    "query": {
+      "ja_host": "main",
+      "ja_type": "getDBFunc",
+      "ja_name": "getUser",
+      "ja_param": [1]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "code": 1,
+      "data": [{ "id": 1, "name": "alice", "age": 30, "status": "active" }]
+    }
+  }
+}

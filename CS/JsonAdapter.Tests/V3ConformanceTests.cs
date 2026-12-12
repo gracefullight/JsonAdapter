@@ -1,0 +1,383 @@
+using System.Data.Common;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using JsonAdapter;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace JsonAdapter.Tests;
+
+/// <summary>
+/// Shared protocol v3 conformance suite (conformance/ at the repository root):
+/// one language-neutral fixture (conformance/fixture.json) and one JSON file
+/// per case (conformance/cases/*.json), run here against the .NET adapter in
+/// process, in the existing dotnet CI job. The database is reseeded from the
+/// fixture's schema before every case (and every repeat step), the adapter
+/// config is built from the fixture, and the auth hook (fixture
+/// <c>auth.header</c>) selects the outcome per request header. Failures report
+/// the case file name. Exact comparison by default;
+/// <c>{"$matcher":"anyOf",...}</c> and <c>{"$matcher":"problem",...}</c> are
+/// the only volatile-value matchers.
+/// </summary>
+public sealed class V3ConformanceTests
+{
+    private static readonly string Root = FindRoot();
+    private static readonly JsonObject Fixture = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "conformance", "fixture.json")))!.AsObject();
+
+    private static string FindRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "conformance", "cases")))
+        {
+            dir = dir.Parent;
+        }
+        return dir?.FullName ?? throw new InvalidOperationException("conformance/cases not found above the test output");
+    }
+
+    public static IEnumerable<object[]> CaseFiles()
+    {
+        var files = Directory.GetFiles(Path.Combine(Root, "conformance", "cases"), "*.json").OrderBy(f => f, StringComparer.Ordinal);
+        return files.Select(f => new object[] { Path.GetFileName(f) });
+    }
+
+    [Theory]
+    [MemberData(nameof(CaseFiles))]
+    public async Task ConformanceCase(string fileName)
+    {
+        var caseJson = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "conformance", "cases", fileName)))!.AsObject();
+        var failures = new List<string>();
+
+        async Task RunStepAsync(JsonObject? request, JsonObject? expect, string label)
+        {
+            if (request is null || expect is null)
+            {
+                return;
+            }
+            using var harness = await CreateHarnessAsync(request);
+            using var httpRequest = BuildRequest(request);
+            using var response = await harness.Client.SendAsync(httpRequest);
+            var body = JsonNode.Parse(await response.Content.ReadAsStringAsync());
+            if ((int)response.StatusCode != (int?)expect["status"])
+            {
+                failures.Add($"{fileName} ({label}): status {(int)response.StatusCode}, expected {(int?)expect["status"]}; body {body}");
+                return;
+            }
+            if (expect["headers"] is JsonObject expectedHeaders)
+            {
+                foreach (var (name, value) in expectedHeaders)
+                {
+                    string? actual = name.Equals("content-type", StringComparison.OrdinalIgnoreCase)
+                        ? response.Content.Headers.ContentType?.ToString()
+                        : name.Equals("cache-control", StringComparison.OrdinalIgnoreCase)
+                            ? (response.Headers.CacheControl?.NoStore == true ? "no-store" : null)
+                            : name.Equals("x-content-type-options", StringComparison.OrdinalIgnoreCase)
+                                ? (response.Headers.TryGetValues("X-Content-Type-Options", out var v) ? v.FirstOrDefault() : null)
+                                : response.Headers.TryGetValues(name, out var hv) ? string.Join(", ", hv) : null;
+                    if (!string.Equals(actual, (string?)value, StringComparison.Ordinal))
+                    {
+                        failures.Add($"{fileName} ({label}): header {name} '{actual}', expected '{value}'");
+                    }
+                }
+            }
+            if (!Matches(expect["body"], body))
+            {
+                failures.Add($"{fileName} ({label}): body {body}, expected {expect["body"]}");
+            }
+        }
+
+        await RunStepAsync(caseJson["request"]?.AsObject(), caseJson["expect"]?.AsObject(), "request");
+        if (caseJson["repeat"] is JsonObject repeat)
+        {
+            await RunStepAsync(repeat, caseJson["expect_repeat"]?.AsObject(), "repeat");
+        }
+        if (caseJson["after"] is JsonObject after)
+        {
+            await RunStepAsync(after, caseJson["expect_after"]?.AsObject(), "after");
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    private sealed class ConformanceHarness : IDisposable
+    {
+        public required JsonAdapterFactory Factory { get; init; }
+        public required HttpClient Client { get; init; }
+        public void Dispose() { Client.Dispose(); Factory.Dispose(); }
+    }
+
+    private static async Task<ConformanceHarness> CreateHarnessAsync(JsonObject request)
+    {
+        var headers = request["headers"]?.AsObject();
+        string? authMode = null;
+        if (headers is not null && headers.TryGetPropertyValue("X-Conformance-Auth", out var modeNode))
+        {
+            authMode = (string?)modeNode;
+        }
+        authMode ??= (string?)Fixture["auth"]!["default"];
+
+        // The factory creates its DbFile in its constructor and applies
+        // extraConfig over its built-in config, so build the extras with the
+        // factory's real paths by constructing the factory once with a
+        // placeholder config, then rebuilding it with the real strings. The
+        // adapter itself is never touched: only test-side config.
+        var probe = new JsonAdapterFactory(configureServices: _ => { });
+        var dbFile = probe.DbFile;
+        var otherFile = dbFile + ".other";
+        probe.Dispose();
+
+        var factory = new JsonAdapterFactory(
+            configureServices: authMode == "none" ? _ => { } : services => services.AddSingleton<IJsonAdapterAuth>(_ => new HeaderAuth()),
+            extraConfig: BuildExtraConfig(dbFile, otherFile));
+        Reseed(dbFile);
+        Reseed(otherFile);
+        _ = await Task.CompletedTask;
+        return new ConformanceHarness { Factory = factory, Client = factory.CreateClient() };
+    }
+
+    private static void Reseed(string path)
+    {
+        using var connection = new SqliteConnection("Data Source=" + path + ";Pooling=False");
+        connection.Open();
+        var schema = File.ReadAllText(SchemaPath());
+        foreach (var statement in schema.Split(';'))
+        {
+            var text = statement.Trim();
+            if (text.Length == 0)
+            {
+                continue;
+            }
+            using var command = connection.CreateCommand();
+            command.CommandText = text;
+            command.ExecuteNonQuery();
+        }
+    }
+
+    private static string SchemaPath()
+    {
+        var dialects = Fixture["schema"]!["dialects"]!.AsObject();
+        var file = (string?)dialects["sqlite"] ?? (string?)Fixture["schema"]!["file"];
+        return Path.Combine(Root, "conformance", file!);
+    }
+
+    private static Dictionary<string, string?> BuildExtraConfig(string dbFile, string otherFile)
+    {
+        var config = new Dictionary<string, string?>();
+        var paging = Fixture["paging"]!.AsObject();
+        var filters = Fixture["filters"]!.AsObject();
+        config["JsonAdapter:Debug"] = "false";
+        config["JsonAdapter:DefaultHost"] = "main";
+        config["JsonAdapter:Paging:DefaultSize"] = paging["default_size"]!.ToString();
+        config["JsonAdapter:Paging:MaxSize"] = paging["max_size"]!.ToString();
+        config["JsonAdapter:Filters:MaxInValues"] = filters["max_in_values"]!.ToString();
+
+        // v2 host queries (mirrors of the v3 reads) for the version case.
+        config["JsonAdapter:Hosts:main:Queries:getUser:Sql"] = "SELECT id, name, age, status FROM users WHERE id = ?";
+        config["JsonAdapter:Hosts:main:Queries:getUser:Filters:0"] = "id";
+        config["JsonAdapter:Hosts:main:Queries:getUser:Filters:1"] = "name";
+        config["JsonAdapter:Hosts:main:Queries:getUser:Filters:2"] = "age";
+        config["JsonAdapter:Hosts:main:Queries:getUser:Filters:3"] = "status";
+
+        var connections = Fixture["connections"]!.AsObject();
+        foreach (var (connName, connNode) in connections)
+        {
+            var path = connName == "other" ? otherFile : dbFile;
+            config[$"JsonAdapter:V3:Connections:{connName}:Provider"] = "Microsoft.Data.Sqlite";
+            config[$"JsonAdapter:V3:Connections:{connName}:ConnectionString"] = "Data Source=" + path + ";Pooling=False";
+            var table = (string?)connNode!["idempotency_table"];
+            if (table is not null)
+            {
+                config[$"JsonAdapter:V3:Connections:{connName}:IdempotencyTable"] = table;
+            }
+            config[$"JsonAdapter:Hosts:{connName}:Provider"] = "Microsoft.Data.Sqlite";
+            config[$"JsonAdapter:Hosts:{connName}:ConnectionString"] = "Data Source=" + path + ";Pooling=False";
+        }
+
+        var queries = Fixture["queries"]!.AsObject();
+        foreach (var (name, node) in queries)
+        {
+            var q = node!.AsObject();
+            var prefix = $"JsonAdapter:V3:Queries:{name}";
+            config[$"{prefix}:Kind"] = (string?)q["kind"];
+            config[$"{prefix}:Connection"] = (string?)q["connection"];
+            config[$"{prefix}:Sql"] = (string?)q["sql"];
+            IndexList(config, $"{prefix}:Params", q["params"]);
+            IndexList(config, $"{prefix}:ArrayParams", q["array_params"]);
+            IndexList(config, $"{prefix}:ServerParams", q["server_params"]);
+            IndexList(config, $"{prefix}:Filters", q["filters"]);
+        }
+
+        return config;
+    }
+
+    private static void IndexList(Dictionary<string, string?> config, string prefix, JsonNode? node)
+    {
+        if (node is not JsonArray array)
+        {
+            return;
+        }
+        for (var i = 0; i < array.Count; i++)
+        {
+            config[$"{prefix}:{i}"] = (string?)array[i];
+        }
+    }
+
+    private static HttpRequestMessage BuildRequest(JsonObject request)
+    {
+        var methodText = (string?)request["method"] ?? "GET";
+        var method = methodText.Equals("GET", StringComparison.OrdinalIgnoreCase) ? HttpMethod.Get
+            : methodText.Equals("POST", StringComparison.OrdinalIgnoreCase) ? HttpMethod.Post
+            : new HttpMethod(methodText.ToUpperInvariant());
+        var uri = "/json_adapter";
+        if (request["query"] is JsonObject query)
+        {
+            var parts = new List<string>();
+            foreach (var (key, value) in query)
+            {
+                string text = key is "params" or "filter"
+                    ? (value?.ToJsonString() ?? "")
+                    : value is JsonValue v && v.TryGetValue(out bool b) ? (b ? "true" : "false") : value?.ToString() ?? "";
+                parts.Add(Uri.EscapeDataString(key) + "=" + Uri.EscapeDataString(text));
+            }
+            if (parts.Count > 0)
+            {
+                uri += "?" + string.Join("&", parts);
+            }
+        }
+        var httpRequest = new HttpRequestMessage(method, uri);
+        if (request["headers"] is JsonObject headers)
+        {
+            foreach (var (name, value) in headers)
+            {
+                if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                httpRequest.Headers.TryAddWithoutValidation(name, (string?)value);
+            }
+        }
+        if (request["body"] is not null)
+        {
+            var contentType = request["headers"]?.AsObject().TryGetPropertyValue("Content-Type", out var ct) == true
+                ? (string?)ct : "application/json; charset=utf-8";
+            httpRequest.Content = new StringContent(request["body"]!.ToJsonString(), Encoding.UTF8, contentType);
+        }
+        return httpRequest;
+    }
+
+    private static bool Matches(JsonNode? expected, JsonNode? actual)
+    {
+        if (expected is JsonObject expectedObject && expectedObject.TryGetPropertyValue("$matcher", out var matcherNode))
+        {
+            var matcher = (string?)matcherNode;
+            if (matcher == "anyOf")
+            {
+                return expectedObject["of"] is JsonArray options && options.Any(option => Matches(option, actual));
+            }
+            if (matcher == "problem")
+            {
+                return actual is JsonObject problem
+                    && (string?)problem["type"] == "about:blank"
+                    && (int?)problem["status"] == (int?)expectedObject["status"]
+                    && (string?)problem["code"] == (string?)expectedObject["code"]
+                    && (expectedObject["title"] is null || Matches(expectedObject["title"], problem["title"]))
+                    && !problem.ContainsKey("detail");
+            }
+            return false;
+        }
+        if (expected is JsonObject expectedObj)
+        {
+            if (actual is not JsonObject actualObj || actualObj.Count != expectedObj.Count)
+            {
+                return false;
+            }
+            return expectedObj.All(pair => actualObj.TryGetPropertyValue(pair.Key, out var value) && Matches(pair.Value, value));
+        }
+        if (expected is JsonArray expectedArr)
+        {
+            return actual is JsonArray actualArr && actualArr.Count == expectedArr.Count
+                && expectedArr.Zip(actualArr).All(pair => Matches(pair.First, pair.Second));
+        }
+        if (expected is null)
+        {
+            return actual is null || actual is JsonValue { TryGetValueKind(out var kind) } && kind == JsonValueKind.Null;
+        }
+        if (actual is null)
+        {
+            return false;
+        }
+        if (expected.GetValueKind() == JsonValueKind.Number && actual.GetValueKind() == JsonValueKind.Number)
+        {
+            return expected.GetValue<double>() == actual.GetValue<double>();
+        }
+        if (expected.GetValueKind() == JsonValueKind.String && actual.GetValueKind() == JsonValueKind.Number)
+        {
+            return double.TryParse(expected.GetValue<string>(), out var number) && number == actual.GetValue<double>();
+        }
+        if (expected.GetValueKind() == JsonValueKind.Number && actual.GetValueKind() == JsonValueKind.String)
+        {
+            return double.TryParse(actual.GetValue<string>(), out var number) && number == expected.GetValue<double>();
+        }
+        return JsonNode.DeepEquals(expected.DeepClone(), actual.DeepClone());
+    }
+
+    /// <summary>
+    /// Test-side auth hook driven by the fixture's auth header
+    /// (X-Conformance-Auth): allow / allow-server (supplies the fixture's
+    /// server values) / allow-bare (old-style boolean, supplies nothing) /
+    /// deny / unauthenticated, plus the per-step deny header
+    /// (X-Conformance-Deny-Step) for batch cases. No production code is
+    /// touched; the hook is test observation only.
+    /// </summary>
+    private sealed class HeaderAuth : IJsonAdapterAuth
+    {
+        public Task<bool> AuthorizeAsync(JsonAdapterAuthContext context, CancellationToken cancellationToken = default)
+            => Task.FromResult(true);
+
+        public Task<JsonAdapterAuthOutcome> AuthorizeV3OutcomeAsync(JsonAdapterAuthContext context, CancellationToken cancellationToken = default)
+        {
+            var headers = context.Http.Request.Headers;
+            var mode = headers.TryGetValue("X-Conformance-Auth", out var values) ? values.ToString() : "allow";
+            var entry = Fixture["auth"]!["values"]!.AsObject().TryGetPropertyValue(mode, out var node) ? node!.AsObject() : null;
+            var resultText = entry is null ? "allow" : (string?)entry["result"];
+
+            if (headers.TryGetValue("X-Conformance-Deny-Step", out var denied) && context.Name == denied.ToString())
+            {
+                return Task.FromResult(new JsonAdapterAuthOutcome { Result = JsonAdapterAuthResult.Deny });
+            }
+
+            return resultText switch
+            {
+                "deny" => Task.FromResult(new JsonAdapterAuthOutcome { Result = JsonAdapterAuthResult.Deny }),
+                "unauthenticated" => Task.FromResult(new JsonAdapterAuthOutcome { Result = JsonAdapterAuthResult.Unauthenticated }),
+                "allow-bare" => Task.FromResult(new JsonAdapterAuthOutcome { Result = JsonAdapterAuthResult.Allow }),
+                _ => Task.FromResult(new JsonAdapterAuthOutcome
+                {
+                    Result = JsonAdapterAuthResult.Allow,
+                    ServerParams = ServerParamsFrom(entry),
+                }),
+            };
+        }
+
+        private static Dictionary<string, object?> ServerParamsFrom(JsonObject? entry)
+        {
+            var result = new Dictionary<string, object?>();
+            if (entry?["params"] is JsonObject parameters)
+            {
+                foreach (var (key, value) in parameters)
+                {
+                    result[key] = value?.GetValueKind() switch
+                    {
+                        JsonValueKind.Number => value.GetValue<long>(),
+                        JsonValueKind.String => value.GetValue<string>(),
+                        JsonValueKind.True => true,
+                        JsonValueKind.False => false,
+                        _ => null,
+                    };
+                }
+            }
+            return result;
+        }
+    }
+}

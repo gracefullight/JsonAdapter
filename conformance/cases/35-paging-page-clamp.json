@@ -1,0 +1,13 @@
+{
+  "name": "35-paging-page-clamp",
+  "description": "page above 10000 is clamped to 10000; the envelope reports the clamped page actually applied.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "listUsers", "params": {}, "page": 10001, "size": 2 }
+  },
+  "expect": {
+    "status": 200,
+    "body": { "data": [], "page": { "page": 10000, "size": 2, "total": 4 } }
+  }
+}

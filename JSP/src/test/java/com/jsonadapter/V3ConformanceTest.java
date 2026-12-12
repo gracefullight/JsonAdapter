@@ -1,0 +1,396 @@
+package com.jsonadapter;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Shared protocol v3 conformance suite (conformance/ at the repository root):
+ * one language-neutral fixture (conformance/fixture.json) and one JSON file
+ * per case (conformance/cases/*.json), run here against the JSP adapter in
+ * process, in the existing java CI job. The database is reseeded from the
+ * fixture's schema before every case (and every repeat/after step), the
+ * adapter config is built from the fixture, and the auth hook (fixture
+ * auth.header) selects the outcome per request header. Failures report the
+ * case file name. Exact comparison by default; {"$matcher":"anyOf",...} and
+ * {"$matcher":"problem",...} are the only volatile-value matchers.
+ */
+public class V3ConformanceTest {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Path ROOT = findRoot();
+
+    private static Path findRoot() {
+        Path dir = Path.of("").toAbsolutePath();
+        while (dir != null && !Files.isDirectory(dir.resolve("conformance/cases"))) {
+            dir = dir.getParent();
+        }
+        if (dir == null) {
+            throw new IllegalStateException("conformance/cases not found above the working directory");
+        }
+        return dir;
+    }
+
+    private static JsonNode fixture() throws IOException {
+        return MAPPER.readTree(Files.readString(ROOT.resolve("conformance/fixture.json")));
+    }
+
+    @Test
+    void conformanceCases() throws Exception {
+        JsonNode fixture = fixture();
+        Path casesDir = ROOT.resolve("conformance/cases");
+        List<String> failures = new ArrayList<>();
+        try (var stream = Files.list(casesDir)) {
+            for (Path file : stream.filter(p -> p.getFileName().toString().endsWith(".json")).sorted().toList()) {
+                JsonNode kase = MAPPER.readTree(Files.readString(file));
+                String name = file.getFileName().toString();
+                runStep(fixture, name, kase, kase.get("request"), kase.get("expect"), failures, "request");
+                if (kase.has("repeat")) {
+                    runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat");
+                }
+                if (kase.has("after")) {
+                    runStep(fixture, name, kase, kase.get("after"), kase.get("expect_after"), failures, "after");
+                }
+            }
+        }
+        assertTrue(failures.isEmpty(), String.join("\n", failures));
+    }
+
+    private void runStep(JsonNode fixture, String fileName, JsonNode kase, JsonNode request, JsonNode expect,
+                         List<String> failures, String label) throws Exception {
+        if (request == null || expect == null) {
+            return;
+        }
+        reseed(fixture);
+        AdapterConfig config = buildConfig(fixture);
+        String authMode = authModeOf(request, fixture);
+        JsonAdapterServlet servlet = new JsonAdapterServlet();
+        servlet.initForTestAuthorizer(config, authMode == null ? null : new HeaderAuth(fixture));
+
+        FakeServletSupport.FakeRequest req = buildRequest(request);
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        servlet.service(req, resp);
+
+        assertStep(fileName, label, expect, resp, failures);
+    }
+
+    private void assertStep(String fileName, String label, JsonNode expect, FakeServletSupport.FakeResponse resp,
+                            List<String> failures) throws IOException {
+        String prefix = fileName + " (" + label + ")";
+        if (resp.getStatus() != expect.get("status").asInt()) {
+            failures.add(prefix + ": status " + resp.getStatus() + ", expected " + expect.get("status").asInt() + "; body " + resp.body());
+            return;
+        }
+        if (expect.has("headers")) {
+            Iterator<Map.Entry<String, JsonNode>> fields = expect.get("headers").fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> header = fields.next();
+                String name = header.getKey();
+                String expected = header.getValue().asText();
+                String actual = headerActual(resp, name);
+                if (!expected.equals(actual)) {
+                    failures.add(prefix + ": header " + name + " '" + actual + "', expected '" + expected + "'");
+                }
+            }
+        }
+        JsonNode actualBody;
+        try {
+            actualBody = MAPPER.readTree(resp.body());
+        } catch (IOException e) {
+            failures.add(prefix + ": body is not JSON: " + resp.body());
+            return;
+        }
+        if (!matches(expect.get("body"), actualBody)) {
+            failures.add(prefix + ": body " + actualBody + ", expected " + expect.get("body"));
+        }
+    }
+
+    private String headerActual(FakeServletSupport.FakeResponse resp, String name) {
+        if ("content-type".equalsIgnoreCase(name)) {
+            return resp.getContentType();
+        }
+        if ("cache-control".equalsIgnoreCase(name)) {
+            return "no-store".equals(resp.getHeader("Cache-Control")) ? "no-store" : resp.getHeader("Cache-Control");
+        }
+        if ("x-content-type-options".equalsIgnoreCase(name)) {
+            return resp.getHeader("X-Content-Type-Options");
+        }
+        return resp.getHeader(name);
+    }
+
+    private FakeServletSupport.FakeRequest buildRequest(JsonNode request) {
+        String method = request.path("method").asText("GET");
+        String queryString = null;
+        if (request.has("query") && request.get("query").isObject()) {
+            StringBuilder sb = new StringBuilder();
+            Iterator<Map.Entry<String, JsonNode>> fields = request.get("query").fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                String key = field.getKey();
+                JsonNode value = field.getValue();
+                String text;
+                if ("params".equals(key) || "filter".equals(key)) {
+                    text = value.toString();
+                } else if (value.isBoolean()) {
+                    text = value.asBoolean() ? "true" : "false";
+                } else {
+                    text = value.asText();
+                }
+                if (sb.length() > 0) sb.append('&');
+                sb.append(URLEncoder.encode(key, StandardCharsets.UTF_8))
+                        .append('=')
+                        .append(URLEncoder.encode(text, StandardCharsets.UTF_8));
+            }
+            queryString = sb.toString();
+        }
+        String body = request.has("body") ? request.get("body").toString() : null;
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(method, queryString, body);
+        req.header("X-JA-Version", request.path("headers").path("X-JA-Version").asText("3"));
+        if (request.has("headers")) {
+            Iterator<Map.Entry<String, JsonNode>> fields = request.get("headers").fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                if (!"Content-Type".equalsIgnoreCase(field.getKey())) {
+                    req.header(field.getKey(), field.getValue().asText());
+                }
+            }
+        }
+        if (request.has("headers") && request.get("headers").has("Content-Type")) {
+            req.contentType(request.get("headers").get("Content-Type").asText());
+        } else if (body != null) {
+            req.contentType("application/json; charset=UTF-8");
+        }
+        return req;
+    }
+
+    private String authModeOf(JsonNode request, JsonNode fixture) {
+        String header = fixture.path("auth").path("header").asText("X-Conformance-Auth");
+        if (request.has("headers") && request.get("headers").has(header)) {
+            String value = request.get("headers").get(header).asText();
+            return "none".equals(value) ? null : value;
+        }
+        return fixture.path("auth").path("default").asText("allow");
+    }
+
+    private void reseed(JsonNode fixture) throws Exception {
+        String dialectFile = fixture.path("schema").path("dialects").path("h2").asText(
+                fixture.path("schema").path("file").asText("test/conformance-schema.sql"));
+        String sql = Files.readString(ROOT.resolve("conformance").resolve(dialectFile));
+        String url = "jdbc:h2:mem:v3conformance;DB_CLOSE_DELAY=-1";
+        try (Connection conn = DriverManager.getConnection(url, "sa", "");
+             Statement st = conn.createStatement()) {
+            for (String statement : sql.split(";")) {
+                String text = statement.trim();
+                if (!text.isEmpty()) {
+                    st.execute(text);
+                }
+            }
+        }
+    }
+
+    private AdapterConfig buildConfig(JsonNode fixture) {
+        AdapterConfig cfg = new AdapterConfig();
+        cfg.debug = fixture.path("debug").asBoolean(false);
+        cfg.defaultHost = "main";
+        cfg.pagingDefaultSize = fixture.path("paging").path("default_size").asInt(2);
+        cfg.pagingMaxSize = fixture.path("paging").path("max_size").asInt(3);
+        cfg.filtersMaxInValues = fixture.path("filters").path("max_in_values").asInt(3);
+
+        String url = "jdbc:h2:mem:v3conformance;DB_CLOSE_DELAY=-1";
+        Iterator<Map.Entry<String, JsonNode>> connections = fixture.path("connections").fields();
+        while (connections.hasNext()) {
+            Map.Entry<String, JsonNode> connection = connections.next();
+            AdapterConfig.HostConfig host = new AdapterConfig.HostConfig();
+            host.dsn = url;
+            host.user = "sa";
+            host.password = "";
+            JsonNode table = connection.getValue().path("idempotency_table");
+            host.idempotencyTable = table.isNull() || !table.isTextual() ? null : table.asText();
+            // v2 host queries mirror the v3 reads so the version case
+            // (03-version-2) answers through the legacy path.
+            AdapterConfig.QueryConfig v2User = new AdapterConfig.QueryConfig();
+            v2User.sql = "SELECT id, name, age, status FROM users WHERE id = ?";
+            v2User.filters.addAll(List.of("id", "name", "age", "status"));
+            host.queries.put("getUser", v2User);
+            cfg.hosts.put(connection.getKey(), host);
+        }
+
+        Iterator<Map.Entry<String, JsonNode>> queries = fixture.path("queries").fields();
+        while (queries.hasNext()) {
+            Map.Entry<String, JsonNode> entry = queries.next();
+            JsonNode q = entry.getValue();
+            String name = entry.getKey();
+            // The v3 definition lives on its connection's host (the JSP
+            // lookup scans every host's queries), so attach it there.
+            String connection = q.path("connection").asText("main");
+            AdapterConfig.QueryConfig qc = new AdapterConfig.QueryConfig();
+            qc.kind = q.path("kind").asText();
+            qc.connection = connection;
+            qc.sql = q.path("sql").asText();
+            addStrings(qc.params, q.get("params"));
+            addStrings(qc.arrayParams, q.get("array_params"));
+            addStrings(qc.serverParams, q.get("server_params"));
+            addStrings(qc.filters, q.get("filters"));
+            cfg.hosts.get(connection).queries.put(name, qc);
+        }
+        return cfg;
+    }
+
+    private void addStrings(List<String> target, JsonNode node) {
+        if (node != null && node.isArray()) {
+            for (JsonNode item : node) {
+                target.add(item.asText());
+            }
+        }
+    }
+
+    private boolean matches(JsonNode expected, JsonNode actual) {
+        if (expected == null) {
+            return actual == null;
+        }
+        if (expected.isObject() && expected.has("$matcher")) {
+            String matcher = expected.get("$matcher").asText();
+            if ("anyOf".equals(matcher)) {
+                for (JsonNode option : expected.get("of")) {
+                    if (matches(option, actual)) return true;
+                }
+                return false;
+            }
+            if ("problem".equals(matcher)) {
+                return actual != null && actual.isObject()
+                        && actual.path("type").asText("").equals("about:blank")
+                        && actual.path("status").asInt() == expected.get("status").asInt()
+                        && actual.path("code").asText("").equals(expected.get("code").asText())
+                        && (!expected.has("title") || matches(expected.get("title"), actual.get("title")))
+                        && !actual.has("detail");
+            }
+            return false;
+        }
+        if (expected.isObject()) {
+            if (actual == null || !actual.isObject() || actual.size() != expected.size()) {
+                return false;
+            }
+            Iterator<Map.Entry<String, JsonNode>> fields = expected.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                if (!actual.has(field.getKey()) || !matches(field.getValue(), actual.get(field.getKey()))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (expected.isArray()) {
+            if (actual == null || !actual.isArray() || actual.size() != expected.size()) {
+                return false;
+            }
+            for (int i = 0; i < expected.size(); i++) {
+                if (!matches(expected.get(i), actual.get(i))) return false;
+            }
+            return true;
+        }
+        if (expected.isNumber() && actual != null && actual.isNumber()) {
+            return expected.doubleValue() == actual.doubleValue();
+        }
+        if (expected.isTextual() && actual != null && actual.isNumber()) {
+            try {
+                return Double.parseDouble(expected.asText()) == actual.doubleValue();
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        if (expected.isNumber() && actual != null && actual.isTextual()) {
+            try {
+                return Double.parseDouble(actual.asText()) == expected.doubleValue();
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        if (actual == null) {
+            return false;
+        }
+        if (expected.isBoolean() || expected.isTextual() || expected.isNull()) {
+            return expected.equals(actual);
+        }
+        return expected.equals(actual);
+    }
+
+    /**
+     * Test-side auth hook driven by the fixture's auth header
+     * (X-Conformance-Auth): allow / allow-server (supplies the fixture's
+     * server values) / allow-bare (old-style boolean-equivalent, supplies
+     * nothing) / deny / unauthenticated, plus the per-step deny header
+     * (X-Conformance-Deny-Step) for batch cases. No production code is
+     * touched; the hook is test observation only.
+     */
+    private static final class HeaderAuth implements JsonAdapterAuthorizer, JsonAdapterServerParams {
+        private final JsonNode values;
+
+        HeaderAuth(JsonNode fixture) {
+            this.values = fixture.path("auth").path("values");
+        }
+
+        @Override
+        public AuthResult authorize(Map<String, Object> context, jakarta.servlet.http.HttpServletRequest request) {
+            String mode = request.getHeader("X-Conformance-Auth");
+            if (mode == null || mode.isBlank()) {
+                mode = "allow";
+            }
+            String deniedStep = request.getHeader("X-Conformance-Deny-Step");
+            if (deniedStep != null && deniedStep.equals(String.valueOf(context.get("name")))) {
+                return AuthResult.DENY;
+            }
+            JsonNode entry = values.path(mode);
+            String result = entry.path("result").asText("allow");
+            return switch (result) {
+                case "deny" -> AuthResult.DENY;
+                case "unauthenticated" -> AuthResult.UNAUTHENTICATED;
+                default -> AuthResult.ALLOW;
+            };
+        }
+
+        @Override
+        public Map<String, Object> serverParams(Map<String, Object> context, jakarta.servlet.http.HttpServletRequest request) {
+            String mode = request.getHeader("X-Conformance-Auth");
+            if (mode == null || mode.isBlank()) {
+                mode = "allow";
+            }
+            JsonNode entry = values.path(mode);
+            if (!"allow".equals(entry.path("result").asText("allow"))) {
+                return Map.of();
+            }
+            Map<String, Object> out = new LinkedHashMap<>();
+            Iterator<Map.Entry<String, JsonNode>> fields = entry.path("params").fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                JsonNode value = field.getValue();
+                Object plain;
+                if (value.isNumber()) {
+                    plain = value.longValue();
+                } else if (value.isBoolean()) {
+                    plain = value.asBoolean();
+                } else if (value.isTextual()) {
+                    plain = value.asText();
+                } else {
+                    plain = null;
+                }
+                out.put(field.getKey(), plain);
+            }
+            return out;
+        }
+    }
+}

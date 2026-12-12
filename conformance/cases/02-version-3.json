@@ -1,0 +1,21 @@
+{
+  "name": "02-version-3",
+  "description": "X-JA-Version: 3 selects v3.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-JA-Version": "3" },
+    "query": { "name": "getUser", "params": { "id": 2 } }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+    }
+  }
+}

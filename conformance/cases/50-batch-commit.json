@@ -1,0 +1,43 @@
+{
+  "name": "50-batch-commit",
+  "description": "Two INSERT steps commit in one transaction and report per-step insertIds.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "batch": [
+        {
+          "name": "insertUser",
+          "params": { "name": "eve", "age": 22, "status": "active" }
+        },
+        {
+          "name": "insertUser",
+          "params": { "name": "frank", "age": 23, "status": "active" }
+        }
+      ]
+    }
+  },
+  "after": { "method": "GET", "query": { "name": "listUsers", "params": {} } },
+  "expect": {
+    "status": 200,
+    "body": {
+      "results": [
+        { "affected": 1, "insertId": 5 },
+        { "affected": 1, "insertId": 6 }
+      ]
+    }
+  },
+  "expect_after": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "id": 1, "name": "alice", "age": 30, "status": "active" },
+        { "id": 2, "name": "bob", "age": 40, "status": "active" },
+        { "id": 3, "name": "carol", "age": 20, "status": "inactive" },
+        { "id": 4, "name": "dave", "age": 50, "status": "active" },
+        { "id": 5, "name": "eve", "age": 22, "status": "active" },
+        { "id": 6, "name": "frank", "age": 23, "status": "active" }
+      ]
+    }
+  }
+}

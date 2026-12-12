@@ -1,0 +1,23 @@
+{
+  "name": "08-wrong-method-write-by-get",
+  "description": "A write query called with GET is 405 wrong_method.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "insertUser", "params": {} }
+  },
+  "expect": {
+    "status": 405,
+    "headers": {
+      "content-type": "application/problem+json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "type": "about:blank",
+      "title": "Wrong method",
+      "status": 405,
+      "code": "wrong_method"
+    }
+  }
+}

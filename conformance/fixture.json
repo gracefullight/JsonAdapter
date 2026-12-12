@@ -1,0 +1,136 @@
+{
+  "name": "json-adapter v3 conformance fixture",
+  "protocol_version": 3,
+  "description": "The one shared test world for the protocol v3 conformance suite (conformance/cases/*.json). Each adapter's in-process harness and conformance/run-http.mjs build that adapter's own config from this file; the SQL below is portable across the databases under test, and test/conformance-schema.sql plus test/conformance-schema-sqlserver.sql carry the DDL that must differ per dialect.",
+  "debug": false,
+  "paging": {
+    "default_size": 2,
+    "max_size": 3
+  },
+  "filters": {
+    "max_in_values": 3
+  },
+  "connections": {
+    "main": {
+      "idempotency_table": "ja_idempotency_keys"
+    },
+    "other": {
+      "idempotency_table": null
+    }
+  },
+  "queries": {
+    "getUser": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, age, status FROM users WHERE id = :id",
+      "params": ["id"]
+    },
+    "listUsers": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, age, status FROM users WHERE {filters} ORDER BY id",
+      "params": [],
+      "filters": ["id", "name", "age", "status"]
+    },
+    "countByStatus": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, age, status FROM users WHERE status = :status AND {filters} ORDER BY id",
+      "params": ["status"],
+      "filters": ["age"]
+    },
+    "getUsersByIds": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, age, status FROM users WHERE id IN (:ids) ORDER BY id",
+      "params": ["ids"],
+      "array_params": ["ids"]
+    },
+    "getUsersByIdsTwice": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, age, status FROM users WHERE id IN (:ids) OR id IN (:ids) ORDER BY id",
+      "params": ["ids"],
+      "array_params": ["ids"]
+    },
+    "getOwnUser": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, age, status FROM users WHERE id = :userId",
+      "params": [],
+      "server_params": ["userId"]
+    },
+    "insertUser": {
+      "kind": "write",
+      "connection": "main",
+      "sql": "INSERT INTO users (name, age, status) VALUES (:name, :age, :status)",
+      "params": ["name", "age", "status"]
+    },
+    "insertUserOther": {
+      "kind": "write",
+      "connection": "other",
+      "sql": "INSERT INTO users (name, age, status) VALUES (:name, :age, :status)",
+      "params": ["name", "age", "status"]
+    },
+    "renameUser": {
+      "kind": "write",
+      "connection": "main",
+      "sql": "UPDATE users SET name = :name WHERE id = :id",
+      "params": ["name", "id"]
+    },
+    "renameOwnUser": {
+      "kind": "write",
+      "connection": "main",
+      "sql": "UPDATE users SET name = :name WHERE id = :userId",
+      "params": ["name"],
+      "server_params": ["userId"]
+    },
+    "deactivateUsers": {
+      "kind": "write",
+      "connection": "main",
+      "sql": "UPDATE users SET status = 'inactive' WHERE id IN (:ids)",
+      "params": ["ids"],
+      "array_params": ["ids"]
+    },
+    "nocontactList": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name FROM users ORDER BY id",
+      "params": []
+    }
+  },
+  "auth": {
+    "header": "X-Conformance-Auth",
+    "values": {
+      "allow": { "result": "allow", "params": {} },
+      "allow-server": { "result": "allow", "params": { "userId": 2 } },
+      "allow-server-bob-3": { "result": "allow", "params": { "userId": 3 } },
+      "deny": { "result": "deny", "params": {} },
+      "unauthenticated": { "result": "unauthenticated", "params": {} },
+      "allow-bare": { "result": "allow-bare", "params": {} },
+      "allow-empty": { "result": "allow", "params": {} }
+    },
+    "default": "allow",
+    "old_style": "allow-bare",
+    "deny_step": {
+      "header": "X-Conformance-Deny-Step",
+      "example": "renameUser"
+    }
+  },
+  "schema": {
+    "file": "test/conformance-schema.sql",
+    "dialects": {
+      "sqlite": "test/conformance-schema.sql",
+      "h2": "test/conformance-schema.sql",
+      "sqlserver": "test/conformance-schema-sqlserver.sql",
+      "mysql": "test/conformance-schema.sql",
+      "postgresql": "test/conformance-schema.sql"
+    },
+    "seed": [
+      { "name": "alice", "age": 30, "status": "active" },
+      { "name": "bob", "age": 40, "status": "active" },
+      { "name": "carol", "age": 20, "status": "inactive" },
+      { "name": "dave", "age": 50, "status": "active" }
+    ]
+  }
+}

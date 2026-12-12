@@ -1,0 +1,19 @@
+{
+  "name": "67-auth-unauthenticated",
+  "description": "A hook unauthenticated outcome is 401 unauthenticated.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-Conformance-Auth": "unauthenticated" },
+    "query": { "name": "getUser", "params": { "id": 1 } }
+  },
+  "expect": {
+    "status": 401,
+    "body": {
+      "type": "about:blank",
+      "title": "Unauthenticated",
+      "status": 401,
+      "code": "unauthenticated"
+    }
+  }
+}

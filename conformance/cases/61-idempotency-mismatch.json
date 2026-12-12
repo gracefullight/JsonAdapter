@@ -1,0 +1,31 @@
+{
+  "name": "61-idempotency-mismatch",
+  "description": "The same key with a different fingerprint is 409 idempotency_mismatch and never returns the stored body.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "Idempotency-Key": "conf-order-61" },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "repeat": {
+    "method": "POST",
+    "headers": { "Idempotency-Key": "conf-order-61" },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "frank", "age": 23, "status": "active" }
+    }
+  },
+  "expect": { "status": 200, "body": { "affected": 1, "insertId": 5 } },
+  "expect_repeat": {
+    "status": 409,
+    "body": {
+      "type": "about:blank",
+      "title": "Idempotency mismatch",
+      "status": 409,
+      "code": "idempotency_mismatch"
+    }
+  }
+}

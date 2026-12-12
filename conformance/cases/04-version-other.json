@@ -1,0 +1,24 @@
+{
+  "name": "04-version-other",
+  "description": "Any other present X-JA-Version value is refused with 400 bad_request and never treated as v2 or v3.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-JA-Version": "4" },
+    "query": { "name": "getUser", "params": { "id": 1 } }
+  },
+  "expect": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/problem+json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

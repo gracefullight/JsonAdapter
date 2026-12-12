@@ -1,0 +1,34 @@
+{
+  "name": "53-batch-insertid-reference",
+  "description": "A $insertId reference binds the earlier step's insert id; the second step reports no insertId of its own.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "batch": [
+        {
+          "name": "insertUser",
+          "params": { "name": "eve", "age": 22, "status": "active" }
+        },
+        {
+          "name": "renameUser",
+          "params": { "name": "evie", "id": { "$insertId": 0 } }
+        }
+      ]
+    }
+  },
+  "after": {
+    "method": "GET",
+    "query": { "name": "getUser", "params": { "id": 5 } }
+  },
+  "expect": {
+    "status": 200,
+    "body": { "results": [{ "affected": 1, "insertId": 5 }, { "affected": 1 }] }
+  },
+  "expect_after": {
+    "status": 200,
+    "body": {
+      "data": [{ "id": 5, "name": "evie", "age": 22, "status": "active" }]
+    }
+  }
+}

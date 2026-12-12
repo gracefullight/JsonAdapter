@@ -1,0 +1,41 @@
+{
+  "name": "52-batch-failed-expectation",
+  "description": "A failed expect.affected rolls the whole batch back with 409 batch_failed and the failing step index; nothing is saved.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "batch": [
+        {
+          "name": "insertUser",
+          "params": { "name": "eve", "age": 22, "status": "active" }
+        },
+        {
+          "name": "renameUser",
+          "params": { "name": "robert", "id": 2 },
+          "expect": { "affected": 9 }
+        }
+      ]
+    }
+  },
+  "after": {
+    "method": "GET",
+    "query": { "name": "getUser", "params": { "id": 2 } }
+  },
+  "expect": {
+    "status": 409,
+    "body": {
+      "type": "about:blank",
+      "title": "Batch failed",
+      "status": 409,
+      "code": "batch_failed",
+      "step": 1
+    }
+  },
+  "expect_after": {
+    "status": 200,
+    "body": {
+      "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+    }
+  }
+}

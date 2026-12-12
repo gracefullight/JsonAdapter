@@ -1,0 +1,25 @@
+{
+  "name": "38-write-nonjson-content-type",
+  "description": "A POST whose Content-Type is not application/json is 415 unsupported_type. The harness sends the case's content type verbatim.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": { "Content-Type": "text/plain" },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "expect": {
+    "status": 415,
+    "body": {
+      "$matcher": "problem",
+      "status": 415,
+      "code": "unsupported_type",
+      "title": {
+        "$matcher": "anyOf",
+        "of": ["Unsupported type", "Unsupported upload type"]
+      }
+    }
+  }
+}

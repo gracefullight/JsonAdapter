@@ -1,0 +1,10 @@
+{
+  "name": "36-write-affected",
+  "description": "An UPDATE write reports its affected count and no insertId on a fresh connection.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": { "name": "renameUser", "params": { "name": "robert", "id": 2 } }
+  },
+  "expect": { "status": 200, "body": { "affected": 1 } }
+}

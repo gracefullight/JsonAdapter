@@ -1,0 +1,16 @@
+{
+  "name": "68-auth-none-read-runs",
+  "description": "With no hook configured (fixture auth value none), a read still runs.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-Conformance-Auth": "none" },
+    "query": { "name": "getUser", "params": { "id": 1 } }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [{ "id": 1, "name": "alice", "age": 30, "status": "active" }]
+    }
+  }
+}

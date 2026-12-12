@@ -1,0 +1,16 @@
+{
+  "name": "39-server-param-bound",
+  "description": "A declared server parameter binds from the auth hook's supply (X-Conformance-Auth: allow-server supplies userId 2).",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-Conformance-Auth": "allow-server" },
+    "query": { "name": "getOwnUser", "params": {} }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "41-server-param-missing-refused",
+  "description": "A declared server parameter the hook did not supply is 403 forbidden and the query never runs.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-Conformance-Auth": "allow" },
+    "query": { "name": "getOwnUser", "params": {} }
+  },
+  "expect": {
+    "status": 403,
+    "body": {
+      "type": "about:blank",
+      "title": "Forbidden",
+      "status": 403,
+      "code": "forbidden"
+    }
+  }
+}

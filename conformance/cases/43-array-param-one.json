@@ -1,0 +1,15 @@
+{
+  "name": "43-array-param-one",
+  "description": "An array parameter with one value expands into one bound placeholder.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "getUsersByIds", "params": { "ids": [2] } }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+    }
+  }
+}

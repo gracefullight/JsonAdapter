@@ -1,0 +1,23 @@
+{
+  "name": "10-param-missing",
+  "description": "A missing declared parameter is 400 bad_request.",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "getUser", "params": {} }
+  },
+  "expect": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/problem+json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}
