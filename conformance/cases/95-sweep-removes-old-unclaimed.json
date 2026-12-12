@@ -79,14 +79,18 @@
       "data": [
         {
           "path": "doc/$GENERATED_DOC_TXT",
-          "claimed": 0,
+          "claimed": {
+            "$matcher": "falsy"
+          },
           "created_at": {
             "$matcher": "anyTimestamp"
           }
         },
         {
           "path": "images/fresh-unclaimed.png",
-          "claimed": 0,
+          "claimed": {
+            "$matcher": "falsy"
+          },
           "created_at": {
             "$matcher": "anyTimestamp"
           }

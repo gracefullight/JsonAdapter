@@ -67,14 +67,18 @@
       "data": [
         {
           "path": "../outside-secret.txt",
-          "claimed": 0,
+          "claimed": {
+            "$matcher": "falsy"
+          },
           "created_at": {
             "$matcher": "anyTimestamp"
           }
         },
         {
           "path": "doc/$GENERATED_DOC_TXT",
-          "claimed": 0,
+          "claimed": {
+            "$matcher": "falsy"
+          },
           "created_at": {
             "$matcher": "anyTimestamp"
           }

@@ -567,6 +567,15 @@ public sealed class V3ConformanceTests
                     && tail[..dot].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
                     && tail[(dot + 1)..] == extension;
             }
+            if (matcher == "falsy")
+            {
+                // claimed reads back as 0 on SQLite/.NET and false on H2
+                // BOOLEAN; only falsiness is checked (contract B.9).
+                return actual is JsonValue falsyValue
+                    && (falsyValue.TryGetValue(out bool flag) && !flag
+                        || falsyValue.TryGetValue(out long number) && number == 0
+                        || falsyValue.TryGetValue(out string? text) && text == "0");
+            }
             if (matcher == "truthy")
             {
                 // claimed reads back as 1 on SQLite/.NET and true on H2

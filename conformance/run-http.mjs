@@ -193,6 +193,11 @@ function matches(expected, actual) {
         tail.slice(dot + 1) === extension
       );
     }
+    if (expected.$matcher === 'falsy') {
+      // claimed reads back as 0 on SQLite/.NET and false on H2 BOOLEAN;
+      // only falsiness is checked (contract B.9).
+      return actual === 0 || actual === false || actual === '0';
+    }
     if (expected.$matcher === 'truthy') {
       // claimed reads back as 1 on SQLite/.NET and true on H2 BOOLEAN;
       // only truthiness is checked (contract B.9).

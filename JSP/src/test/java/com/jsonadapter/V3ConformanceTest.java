@@ -580,6 +580,15 @@ public class V3ConformanceTest {
                         && tail.substring(0, dot).matches("[0-9a-f]{8,}")
                         && tail.substring(dot + 1).equals(extension);
             }
+            if ("falsy".equals(matcher)) {
+                // claimed reads back as 0 on SQLite/.NET and false on H2
+                // BOOLEAN; only falsiness is checked (contract B.9).
+                if (actual == null) return false;
+                if (actual.isBoolean()) return !actual.asBoolean();
+                if (actual.isNumber()) return actual.longValue() == 0;
+                if (actual.isTextual()) return "0".equals(actual.asText());
+                return false;
+            }
             if ("truthy".equals(matcher)) {
                 // claimed reads back as 1 on SQLite/.NET and true on H2
                 // BOOLEAN; only truthiness is checked (contract B.9).

@@ -601,6 +601,14 @@ final class V3ConformanceTest extends TestCase
                 }
                 self::fail($path . ': expected the generated upload path for folder ' . $folder . ', got ' . json_encode($actual));
             }
+            if ($kind === 'falsy') {
+                // claimed reads back as 0 on SQLite/.NET and false on H2
+                // BOOLEAN; only falsiness is checked (contract B.9).
+                if ($actual === 0 || $actual === false || $actual === '0' || $actual === 0.0) {
+                    return;
+                }
+                self::fail($path . ': expected a falsy claimed value, got ' . json_encode($actual));
+            }
             if ($kind === 'truthy') {
                 // claimed reads back as 1 on SQLite/.NET and true on H2
                 // BOOLEAN; only truthiness is checked (contract B.9).

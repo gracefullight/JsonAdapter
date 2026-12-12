@@ -5,7 +5,10 @@
   "request": {
     "method": "POST",
     "upload": {
-      "fields": { "folder": "images", "type": "image" },
+      "fields": {
+        "folder": "images",
+        "type": "image"
+      },
       "file": {
         "name": "cat.png",
         "content_type": "image/png",
@@ -16,10 +19,16 @@
   "expect": {
     "status": 201,
     "body": {
-      "file": { "$matcher": "generatedFileName", "extension": "png" },
+      "file": {
+        "$matcher": "generatedFileName",
+        "extension": "png"
+      },
       "folder": "images",
       "size": 67,
-      "url": { "$matcher": "generatedUrl", "prefix": "/storage/images/" },
+      "url": {
+        "$matcher": "generatedUrl",
+        "prefix": "/storage/images/"
+      },
       "path": {
         "$matcher": "generatedUploadPath",
         "folder": "images",
@@ -29,7 +38,10 @@
   },
   "after": {
     "method": "GET",
-    "query": { "name": "listUploads", "params": {} }
+    "query": {
+      "name": "listUploads",
+      "params": {}
+    }
   },
   "expect_after": {
     "status": 200,
@@ -41,8 +53,12 @@
             "folder": "images",
             "extension": "png"
           },
-          "claimed": 0,
-          "created_at": { "$matcher": "anyTimestamp" }
+          "claimed": {
+            "$matcher": "falsy"
+          },
+          "created_at": {
+            "$matcher": "anyTimestamp"
+          }
         }
       ]
     }
