@@ -129,7 +129,7 @@ const FILTER_OPS = [
   'lt',
   'lte',
   'gt',
-  'ge',
+  'gte',
   'in',
   'notin',
   'between',
