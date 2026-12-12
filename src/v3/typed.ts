@@ -177,21 +177,16 @@ export function createTypedClient<Q extends JsonAdapterQueryTable>(): TypedJsonA
       name: string,
       params: QueryParams | undefined,
       options: QueryOptions | undefined,
-    ) => {
-      // Dispatch on the paging shape so the call satisfies the overload
-      // it belongs to (the untyped query picks its overload the same way).
-      if (options?.page !== undefined) {
-        return queryImpl(name, params, options);
-      }
-      if (options?.after !== undefined) {
-        return queryImpl(name, params, options);
-      }
-      return queryImpl(
-        name,
-        params,
-        options as QueryOptions & { page?: undefined },
-      );
-    }) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['query'],
+    ) =>
+      // One call through the implementation signature (the overloads
+      // above are the public typing; the runtime body is this one).
+      (
+        queryImpl as (
+          name: string,
+          params?: QueryParams,
+          options?: QueryOptions,
+        ) => Promise<unknown>
+      )(name, params, options)) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['query'],
     mutate: ((
       name: string,
       params?: QueryParams,
