@@ -335,7 +335,7 @@ passed 69/69 against IIS Express + SQLite ODBC since. The second run
 (2026-12-12, same machine and tooling, adapter now in `src/adapters/asp`
 served through the shared manifest in `manifest-duplicate` mode) ran all
 140 cases: 17 passed before any fix (153 failures), found the bugs now
-recorded under "Unreleased" in `CHANGELOG.md`, and passes 140/140 since.
+recorded under "3.3.0" in `CHANGELOG.md`, and passes 140/140 since.
 The upload cases (70–88) run the same way against `upload.asp`: the
 generated config's upload folders point at writable scratch
 directories, and the reset page clears them between cases. Upload
