@@ -63,17 +63,13 @@ public class V3ConformanceTest {
                 runStep(fixture, name, kase, kase.get("request"), kase.get("expect"), failures, "request");
                 if (kase.has("repeat")) {
                     runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat");
-                    if (name.startsWith("60-")) {
-                        // Diagnostic (removed once green): dump the stored key row.
+                    if (name.startsWith("60-") || name.startsWith("62-")) {
+                        // Diagnostic (removed once green): row counts after the repeat.
                         try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:v3conformance;DB_CLOSE_DELAY=-1", "sa", "");
                              Statement st = conn.createStatement();
-                             var rs = st.executeQuery("SELECT idempotency_key, fingerprint, response_body FROM ja_idempotency_keys")) {
-                            while (rs.next()) {
-                                failures.add("DIAG60 key=" + rs.getString(1) + " fp=" + rs.getString(2) + " body=" + rs.getString(3)
-                                        + " repeatBody=" + kase.get("repeat").get("body")
-                                        + " repeatHeaders=" + kase.get("repeat").get("headers")
-                                        + " raw=" + kase.get("repeat").get("body").toString());
-                            }
+                             var rs = st.executeQuery("SELECT (SELECT COUNT(*) FROM users), (SELECT COUNT(*) FROM ja_idempotency_keys)")) {
+                            rs.next();
+                            failures.add("DIAG " + name + " users=" + rs.getInt(1) + " keys=" + rs.getInt(2));
                         }
                     }
                 }
@@ -406,13 +402,11 @@ public class V3ConformanceTest {
         @Override
         public Map<String, Object> serverParams(Map<String, Object> context, jakarta.servlet.http.HttpServletRequest request) {
             String mode = request.getHeader("X-Conformance-Auth");
-            String diag = "DIAGSP mode=" + mode + " name=" + context.get("name");
             if (mode == null || mode.isBlank()) {
                 mode = "allow";
             }
             JsonNode entry = values.path(mode);
             if (!"allow".equals(entry.path("result").asText("allow"))) {
-                System.out.println(diag + " -> empty (result=" + entry.path("result").asText("?") + ")");
                 return Map.of();
             }
             Map<String, Object> out = new LinkedHashMap<>();
@@ -432,7 +426,6 @@ public class V3ConformanceTest {
                 }
                 out.put(field.getKey(), plain);
             }
-            System.out.println(diag + " -> " + out);
             return out;
         }
     }
