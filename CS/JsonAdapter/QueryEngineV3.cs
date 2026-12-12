@@ -422,7 +422,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             }
             if (idempotencyKey is null && uploadsTable is null)
             {
-                return await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken, timeout: timeoutSeconds);
+                return await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken, timeoutSeconds: timeoutSeconds);
             }
             if (idempotencyKey is null)
             {
@@ -775,7 +775,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
 
     private static async Task<JaV3Response> ExecuteReadAsync(DbConnection connection, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, CancellationToken cancellationToken, int? timeoutSeconds = null)
     {
-        await using var command = Prepare(connection, sql.Replace("{filters}", fragment), bindings, arrayValues, timeout: timeoutSeconds);
+        await using var command = Prepare(connection, sql.Replace("{filters}", fragment), bindings, arrayValues, timeoutSeconds: timeoutSeconds);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var rows = await JaDatabase.ReadRowsAsync(reader);
         return new JaV3Response(200, new Dictionary<string, object?> { ["data"] = rows }, IsProblem: false);
@@ -1069,7 +1069,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             var pageSql = dialect == "offset_fetch"
                 ? $"SELECT * FROM ({withFilters}) AS ja_page ORDER BY (SELECT NULL) OFFSET :ja_offset ROWS FETCH NEXT :ja_limit ROWS ONLY"
                 : $"SELECT * FROM ({withFilters}) AS ja_page LIMIT :ja_limit OFFSET :ja_offset";
-            await using var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues, timeout: timeoutSeconds);
+            await using var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues, timeoutSeconds: timeoutSeconds);
             await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
             var fetched = await JaDatabase.ReadRowsAsync(reader);
             var hasMore = fetched.Count > size;

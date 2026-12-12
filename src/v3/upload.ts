@@ -250,12 +250,6 @@ function uploadWithProgress(
             );
             return;
           }
-          let xhrRequestId: string | undefined;
-          try {
-            xhrRequestId = xhr.getResponseHeader('X-Request-Id') || undefined;
-          } catch {
-            xhrRequestId = undefined;
-          }
           resolve({ ...body, requestId: xhrRequestId });
         };
         xhr.onerror = () => {
