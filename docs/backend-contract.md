@@ -4,7 +4,7 @@ The wire format and the security rules every JsonAdapter backend adapter must
 follow. The client (`src/index.js`, documented in the
 [README](../README.md#wire-format)) is fixed; this document is written so the
 PHP, .NET, JSP and Classic ASP adapters can each be built from it alone. The
-reference implementation lives in [`PHP/`](../PHP/README.md).
+reference implementation lives in [`src/adapters/php/`](../src/adapters/php/README.md).
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
@@ -12,7 +12,7 @@ The same contract is available as OpenAPI 3.1 documents:
 [openapi.yaml](openapi.yaml) describes v2, and [openapi-v3.yaml](openapi-v3.yaml)
 describes v3. Each adapter must conform to the document for the protocol version
 it implements — the PHP adapter proves that its v2 responses match
-[openapi.yaml](openapi.yaml) in `PHP/tests/OpenApiConformanceTest.php`.
+[openapi.yaml](openapi.yaml) in `src/adapters/php/tests/OpenApiConformanceTest.php`.
 
 This document covers two protocol versions:
 
@@ -245,7 +245,7 @@ string is not automatically truthy. The decision rule is:
 | `null`, or the field absent | no |
 
 The reference adapter implements this decision in `ja_paging_requested()` in
-`PHP/src/database.php`.
+`src/adapters/php/src/database.php`.
 
 Paging is a read-only concern and everything the client sends lives in
 `ja_paging`: `true`, `"true"` or `1` means page 1 at the adapter's default
@@ -341,21 +341,21 @@ every 2xx body as JSON; a non-2xx status or a non-JSON body surfaces as a
 
 ### A.4. Reference adapter (PHP)
 
-* `PHP/json_adapter.php`, `PHP/upload.php`: endpoints.
-* `PHP/src/http.php`: configuration load, request parsing, JSON responses,
+* `src/adapters/php/json_adapter.php`, `src/adapters/php/upload.php`: endpoints.
+* `src/adapters/php/src/http.php`: configuration load, request parsing, JSON responses,
   logging, the auth hook.
-* `PHP/src/database.php`: allowlist lookup, filter building, paging, PDO
+* `src/adapters/php/src/database.php`: allowlist lookup, filter building, paging, PDO
   execution.
-* `PHP/src/upload_handler.php`: the upload rules.
-* `PHP/config.example.php`: documented configuration; copy to `config.php`.
-* `PHP/tests/`: PHPUnit suite (Composer dev dependency) against SQLite.
+* `src/adapters/php/src/upload_handler.php`: the upload rules.
+* `src/adapters/php/config.example.php`: documented configuration; copy to `config.php`.
+* `src/adapters/php/tests/`: PHPUnit suite (Composer dev dependency) against SQLite.
 
 Configuration keys: `debug`, `log`, `default_host`, `auth.hook`,
 `paging.default_size`, `paging.max_size`, `filters.max_in_values`,
 `hosts.<name>.{dsn,user,password,options,queries}`,
 `hosts.<name>.queries.<name>.{sql,write,custom,filters}`, and
-`uploads.{folders,types,default_type}` — see `PHP/config.example.php` and
-[`PHP/README.md`](../PHP/README.md).
+`uploads.{folders,types,default_type}` — see `src/adapters/php/config.example.php` and
+[`src/adapters/php/README.md`](../src/adapters/php/README.md).
 
 ### A.5. Checklist for another-language adapters
 

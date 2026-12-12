@@ -3,7 +3,7 @@
 // (conformance/fixture.json) — never hand-written. Classic ASP has no CI
 // runtime, so this is how the suite is deployed on a Windows/IIS machine:
 //
-//   node conformance/generate-asp-config.mjs "Provider=SQLOLEDB;Data Source=.;Initial Catalog=ja_conformance;Integrated Security=SSPI;" > ASP/config.asp
+//   node conformance/generate-asp-config.mjs "Provider=SQLOLEDB;Data Source=.;Initial Catalog=ja_conformance;Integrated Security=SSPI;" > src/adapters/asp/config.asp
 //
 // The second argument is the connection string for the 'main' connection;
 // the 'other' connection reuses it (the fixture's mixed-connection case only
@@ -15,7 +15,7 @@
 // harnesses do. See conformance/README.md.
 //
 // Plain Node, no dependencies. The output is a complete config.asp: copy it
-// next to ASP/json_adapter.asp (it is git-ignored there) and run
+// next to src/adapters/asp/json_adapter.asp (it is git-ignored there) and run
 // conformance/run-http.mjs against the deployed endpoint.
 
 import { readFileSync } from 'node:fs';
@@ -193,7 +193,7 @@ lines.push('');
 lines.push(
   fixture.auth.helper_definitions_asp ??
     [
-      "' v2 query definition (copied from ASP/config.example.asp).",
+      "' v2 query definition (copied from src/adapters/asp/config.example.asp).",
       'Function JaQueryDef(sql, isWrite, isCustom, filterColumns)',
       '    Dim q',
       '    Set q = Server.CreateObject("Scripting.Dictionary")',
@@ -204,7 +204,7 @@ lines.push(
       '    Set JaQueryDef = q',
       'End Function',
       '',
-      "' v3 query definition (copied from ASP/config.example.asp).",
+      "' v3 query definition (copied from src/adapters/asp/config.example.asp).",
       'Function JaV3QueryDef(kind, connection, sql, params, filterColumns)',
       '    Dim q',
       '    Set q = Server.CreateObject("Scripting.Dictionary")',

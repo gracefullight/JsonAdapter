@@ -105,12 +105,12 @@ adapter's own config from it, reseeds the database before every case, and
 runs every case against the adapter in process — inside the existing php,
 dotnet and java CI jobs, with no workflow changes:
 
-- PHP: `PHP/tests/V3ConformanceTest.php` (SQLite, `ja_handle_query_v3` /
+- PHP: `src/adapters/php/tests/V3ConformanceTest.php` (SQLite, `ja_handle_query_v3` /
   `ja_handle_query` dispatched exactly as `json_adapter.php` does,
   including version selection).
-- .NET: `CS/JsonAdapter.Tests/V3ConformanceTests.cs` (SQLite through the
+- .NET: `src/adapters/cs/JsonAdapter.Tests/V3ConformanceTests.cs` (SQLite through the
   test host, config built from the fixture).
-- JSP: `JSP/src/test/java/com/jsonadapter/V3ConformanceTest.java` (H2).
+- JSP: `src/adapters/jsp/src/test/java/com/jsonadapter/V3ConformanceTest.java` (H2).
 
 Failures report the case file name. The per-adapter hand-written tests stay;
 this suite complements them by pinning the adapters to each other.
@@ -153,7 +153,7 @@ What the deployed adapter needs is always the same: both connections from
 fixture's paging/filter bounds, debug off, and an auth hook that reads the
 fixture's auth header. Per adapter:
 
-- **PHP**: copy `PHP/config.example.php` to `config.php` next to
+- **PHP**: copy `src/adapters/php/config.example.php` to `config.php` next to
   `json_adapter.php`; set `hosts.main` to the fixture database with
   `idempotency_table` named, `hosts.other` to the second database with no
   table, `paging`/`filters` from the fixture, `v3.queries` from the
@@ -175,10 +175,10 @@ fixture's auth header. Per adapter:
   ```
   node conformance/generate-asp-config.mjs \
     "Provider=SQLOLEDB;Data Source=.;Initial Catalog=ja_conformance;Integrated Security=SSPI;" \
-    > ASP/config.asp
+    > src/adapters/asp/config.asp
   ```
 
-  Copy the adapter under ASP/ to an IIS site, put the generated `config.asp`
+  Copy the adapter under src/adapters/asp/ to an IIS site, put the generated `config.asp`
   beside `json_adapter.asp` (it is the private, uncommitted deployment
   file), create the `ja_conformance` database and run
   `conformance/test/conformance-schema-sqlserver.sql` on it, allow the IIS
@@ -221,7 +221,7 @@ deployed on a real site.
 
 Classic ASP cannot run in CI; its static checks (`scripts/check-asp.py` and
 the CI asp job) still cover the adapter sources. The generated `config.asp`
-follows `ASP/config.example.asp` exactly (same helper functions, copied into
+follows `src/adapters/asp/config.example.asp` exactly (same helper functions, copied into
 the output) plus the conformance `JaAuthAllow`.
 
 ### Running the suite on a Windows machine (exact steps)
@@ -252,11 +252,11 @@ database; the reset page then executes
    databases with the fixture schema:
    `sqlite3.exe ja_main.db < conformance\test\conformance-schema.sql`
    (same file for `ja_other`).
-3. Copy `ASP\` to the scratch web root, generate the config with the DSN
+3. Copy `src\adapters\asp\` to the scratch web root, generate the config with the DSN
    connection strings (for SQLite also set the paging dialect to
    `limit` in the *deployed copy* — the generator emits `offset_fetch`
    for SQL Server):
-   `node conformance\generate-asp-config.mjs "Provider=MSDASQL;DSN=ja_main;" "Provider=MSDASQL;DSN=ja_other;" > site\ASP\config.asp`
+   `node conformance\generate-asp-config.mjs "Provider=MSDASQL;DSN=ja_main;" "Provider=MSDASQL;DSN=ja_other;" > site\asp\config.asp`
    The generated config carries the fixture's upload policy: point each
    folder's `dir` (`images`, `doc`, emitted under `C:\ja-storage\`) at a
    writable scratch directory outside the web root in the deployed copy
@@ -269,7 +269,7 @@ database; the reset page then executes
    linger, and answers 200.
 5. Serve it: copy the shipped `AppServer\applicationhost.config` from
    the IIS Express extraction, point the site's `physicalPath` at the
-   scratch `ASP` folder, bind `127.0.0.1` on a free port (e.g. 18080),
+   scratch `asp` folder, bind `127.0.0.1` on a free port (e.g. 18080),
    then start `iisexpress.exe /config:<that file> /site:<name>` and poll
    the endpoint with real requests until it answers (first requests can
    503 while the worker starts; after editing includes, restart IIS

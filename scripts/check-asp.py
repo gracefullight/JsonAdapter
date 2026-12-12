@@ -15,7 +15,9 @@ import os
 import re
 import sys
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ASP")
+ROOT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "src", "adapters", "asp"
+)
 BAD = []
 
 
@@ -796,7 +798,7 @@ if '"Unsupported media type"' in dispatch_text:
     BAD.append(v3_dispatch_path + ": the 415 write title must be \"Unsupported type\" (the fixed B.7 title for unsupported_type)")
 if '"Unsupported upload type"' in dispatch_text:
     BAD.append(v3_dispatch_path + ": the 415 write title must be \"Unsupported type\" (the fixed B.7 title for unsupported_type)")
-upload_v3_path = os.path.join(ROOT, "ASP/inc/ja_upload_v3.asp")
+upload_v3_path = os.path.join(ROOT, "inc", "ja_upload_v3.asp")
 if os.path.exists(upload_v3_path):
     upload_text = read_text(upload_v3_path)
     if '"Unsupported upload type"' in upload_text:
@@ -1015,14 +1017,14 @@ for needle, why in (
 # the engines are dialect-gated and out of scope here.
 REPO_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 tracking_sources = (
-    os.path.join(REPO_ROOT, "PHP", "src", "upload_handler.php"),
-    os.path.join(REPO_ROOT, "PHP", "src", "query_v3.php"),
-    os.path.join(REPO_ROOT, "CS", "JsonAdapter", "UploadHandler.cs"),
-    os.path.join(REPO_ROOT, "CS", "JsonAdapter", "QueryEngineV3.cs"),
-    os.path.join(REPO_ROOT, "JSP", "src", "main", "java", "com", "jsonadapter", "UploadHandler.java"),
-    os.path.join(REPO_ROOT, "JSP", "src", "main", "java", "com", "jsonadapter", "UploadTracking.java"),
-    os.path.join(REPO_ROOT, "ASP", "inc", "ja_upload_v3.asp"),
-    os.path.join(REPO_ROOT, "ASP", "inc", "ja_v3_db.asp"),
+    os.path.join(REPO_ROOT, "src", "adapters", "php", "src", "upload_handler.php"),
+    os.path.join(REPO_ROOT, "src", "adapters", "php", "src", "query_v3.php"),
+    os.path.join(REPO_ROOT, "src", "adapters", "cs", "JsonAdapter", "UploadHandler.cs"),
+    os.path.join(REPO_ROOT, "src", "adapters", "cs", "JsonAdapter", "QueryEngineV3.cs"),
+    os.path.join(REPO_ROOT, "src", "adapters", "jsp", "src", "main", "java", "com", "jsonadapter", "UploadHandler.java"),
+    os.path.join(REPO_ROOT, "src", "adapters", "jsp", "src", "main", "java", "com", "jsonadapter", "UploadTracking.java"),
+    os.path.join(REPO_ROOT, "src", "adapters", "asp", "inc", "ja_upload_v3.asp"),
+    os.path.join(REPO_ROOT, "src", "adapters", "asp", "inc", "ja_v3_db.asp"),
 )
 for tracking_path in tracking_sources:
     tracking_text = read_text(tracking_path)

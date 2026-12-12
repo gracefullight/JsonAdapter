@@ -8,14 +8,14 @@ import { describe, expect, it } from 'vitest';
 // the sweep's 100-file bound is applied in client code instead). Paging
 // LIMITs elsewhere in the engines are dialect-gated and out of scope.
 const TRACKING_SOURCES = [
-  'PHP/src/upload_handler.php',
-  'PHP/src/query_v3.php',
-  'CS/JsonAdapter/UploadHandler.cs',
-  'CS/JsonAdapter/QueryEngineV3.cs',
-  'JSP/src/main/java/com/jsonadapter/UploadHandler.java',
-  'JSP/src/main/java/com/jsonadapter/UploadTracking.java',
-  'ASP/inc/ja_upload_v3.asp',
-  'ASP/inc/ja_v3_db.asp',
+  'src/adapters/php/src/upload_handler.php',
+  'src/adapters/php/src/query_v3.php',
+  'src/adapters/cs/JsonAdapter/UploadHandler.cs',
+  'src/adapters/cs/JsonAdapter/QueryEngineV3.cs',
+  'src/adapters/jsp/src/main/java/com/jsonadapter/UploadHandler.java',
+  'src/adapters/jsp/src/main/java/com/jsonadapter/UploadTracking.java',
+  'src/adapters/asp/inc/ja_upload_v3.asp',
+  'src/adapters/asp/inc/ja_v3_db.asp',
 ];
 
 function readSource(relPath: string): string {
@@ -51,15 +51,19 @@ describe('upload tracking portability (contract B.9)', () => {
   });
 
   it('caps the sweep at 100 files in client code, not SQL', () => {
-    expect(readSource('PHP/src/upload_handler.php')).toMatch(
+    expect(readSource('src/adapters/php/src/upload_handler.php')).toMatch(
       /while \(count\(\$paths\) < 100\)/,
     );
-    expect(readSource('CS/JsonAdapter/UploadHandler.cs')).toMatch(
+    expect(readSource('src/adapters/cs/JsonAdapter/UploadHandler.cs')).toMatch(
       /paths\.Count < 100/,
     );
     expect(
-      readSource('JSP/src/main/java/com/jsonadapter/UploadHandler.java'),
+      readSource(
+        'src/adapters/jsp/src/main/java/com/jsonadapter/UploadHandler.java',
+      ),
     ).toMatch(/setMaxRows\(100\)/);
-    expect(readSource('ASP/inc/ja_upload_v3.asp')).toMatch(/pathCount >= 100/);
+    expect(readSource('src/adapters/asp/inc/ja_upload_v3.asp')).toMatch(
+      /pathCount >= 100/,
+    );
   });
 });

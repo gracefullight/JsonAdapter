@@ -6,8 +6,8 @@ info:
   description: |
     One OpenAPI description of the JsonAdapter backend contract, shared by
     every adapter the client talks to: the PHP reference implementation in
-    `PHP/` (`json_adapter.php`, `upload.php`), and the .NET (`CS/`), JSP
-    (`JSP/`) and Classic ASP (`ASP/`) adapters, each of which MUST conform to
+    `src/adapters/php/` (`json_adapter.php`, `upload.php`), and the .NET (`src/adapters/cs/`), JSP
+    (`src/adapters/jsp/`) and Classic ASP (`src/adapters/asp/`) adapters, each of which MUST conform to
     this document. `docs/backend-contract.md` is the normative prose contract;
     the PHP adapter's PHPUnit suite validates its real responses against this
     file, so the two are not allowed to drift apart.

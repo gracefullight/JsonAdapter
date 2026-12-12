@@ -129,7 +129,21 @@
   the same behaviour, with per-adapter unit tests beside them. Classic ASP
   cannot run in CI: `scripts/check-asp.py` guards the new code statically,
   and the shared cases 89–97 (plus the two new manual checks in
-  `ASP/README.md`) cover it on IIS.
+  `src/adapters/asp/README.md`) cover it on IIS.
+
+### Repository layout
+
+* The four backend adapters moved under `src/adapters/` with lowercase
+  names. The protocol and behaviour are unchanged; this is a pure move
+  plus path fixes (CI, scripts, harnesses and documentation). Links into
+  the old folders need updating:
+
+  | Old path | New path |
+  | --- | --- |
+  | `PHP/` | `src/adapters/php/` |
+  | `CS/` | `src/adapters/cs/` |
+  | `JSP/` | `src/adapters/jsp/` |
+  | `ASP/` | `src/adapters/asp/` |
 
 ### Fixed
 
