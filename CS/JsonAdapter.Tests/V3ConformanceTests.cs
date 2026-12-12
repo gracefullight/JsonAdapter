@@ -49,15 +49,30 @@ public sealed class V3ConformanceTests
         var caseJson = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "conformance", "cases", fileName)))!.AsObject();
         var failures = new List<string>();
 
+        // One factory (and database pair) per case: the auth hook reads the
+        // request headers itself, so repeat/after steps can run against the
+        // same adapter and observe the state the first request left behind.
+        // Reseed once, before the first step only.
+        var probe = new JsonAdapterFactory(configureServices: _ => { });
+        var dbFile = probe.DbFile;
+        var otherFile = dbFile + ".other";
+        probe.Dispose();
+        Reseed(dbFile);
+        Reseed(otherFile);
+
+        using var factory = new JsonAdapterFactory(
+            configureServices: services => services.AddSingleton<IJsonAdapterAuth>(_ => new HeaderAuth()),
+            extraConfig: BuildExtraConfig(dbFile, otherFile));
+        using var client = factory.CreateClient();
+
         async Task RunStepAsync(JsonObject? request, JsonObject? expect, string label)
         {
             if (request is null || expect is null)
             {
                 return;
             }
-            using var harness = await CreateHarnessAsync(request);
             using var httpRequest = BuildRequest(request);
-            using var response = await harness.Client.SendAsync(httpRequest);
+            using var response = await client.SendAsync(httpRequest);
             var body = JsonNode.Parse(await response.Content.ReadAsStringAsync());
             if ((int)response.StatusCode != (int?)expect["status"])
             {
@@ -87,53 +102,24 @@ public sealed class V3ConformanceTests
             }
         }
 
-        await RunStepAsync(caseJson["request"]?.AsObject(), caseJson["expect"]?.AsObject(), "request");
-        if (caseJson["repeat"] is JsonObject repeat)
+        try
         {
-            await RunStepAsync(repeat, caseJson["expect_repeat"]?.AsObject(), "repeat");
+            await RunStepAsync(caseJson["request"]?.AsObject(), caseJson["expect"]?.AsObject(), "request");
+            if (caseJson["repeat"] is JsonObject repeat)
+            {
+                await RunStepAsync(repeat, caseJson["expect_repeat"]?.AsObject(), "repeat");
+            }
+            if (caseJson["after"] is JsonObject after)
+            {
+                await RunStepAsync(after, caseJson["expect_after"]?.AsObject(), "after");
+            }
         }
-        if (caseJson["after"] is JsonObject after)
+        finally
         {
-            await RunStepAsync(after, caseJson["expect_after"]?.AsObject(), "after");
+            try { File.Delete(otherFile); } catch (IOException) { }
         }
 
         Assert.True(failures.Count == 0, string.Join("\n", failures));
-    }
-
-    private sealed class ConformanceHarness : IDisposable
-    {
-        public required JsonAdapterFactory Factory { get; init; }
-        public required HttpClient Client { get; init; }
-        public void Dispose() { Client.Dispose(); Factory.Dispose(); }
-    }
-
-    private static async Task<ConformanceHarness> CreateHarnessAsync(JsonObject request)
-    {
-        var headers = request["headers"]?.AsObject();
-        string? authMode = null;
-        if (headers is not null && headers.TryGetPropertyValue("X-Conformance-Auth", out var modeNode))
-        {
-            authMode = (string?)modeNode;
-        }
-        authMode ??= (string?)Fixture["auth"]!["default"];
-
-        // The factory creates its DbFile in its constructor and applies
-        // extraConfig over its built-in config, so build the extras with the
-        // factory's real paths by constructing the factory once with a
-        // placeholder config, then rebuilding it with the real strings. The
-        // adapter itself is never touched: only test-side config.
-        var probe = new JsonAdapterFactory(configureServices: _ => { });
-        var dbFile = probe.DbFile;
-        var otherFile = dbFile + ".other";
-        probe.Dispose();
-
-        var factory = new JsonAdapterFactory(
-            configureServices: authMode == "none" ? _ => { } : services => services.AddSingleton<IJsonAdapterAuth>(_ => new HeaderAuth()),
-            extraConfig: BuildExtraConfig(dbFile, otherFile));
-        Reseed(dbFile);
-        Reseed(otherFile);
-        await Task.CompletedTask;
-        return new ConformanceHarness { Factory = factory, Client = factory.CreateClient() };
     }
 
     private static void Reseed(string path)
@@ -173,11 +159,11 @@ public sealed class V3ConformanceTests
         config["JsonAdapter:Filters:MaxInValues"] = filters["max_in_values"]!.ToString();
 
         // v2 host queries (mirrors of the v3 reads) for the version case.
-        config["JsonAdapter:Hosts:main:Queries:getUser:Sql"] = "SELECT id, name, age, status FROM users WHERE id = ?";
-        config["JsonAdapter:Hosts:main:Queries:getUser:Filters:0"] = "id";
-        config["JsonAdapter:Hosts:main:Queries:getUser:Filters:1"] = "name";
-        config["JsonAdapter:Hosts:main:Queries:getUser:Filters:2"] = "age";
-        config["JsonAdapter:Hosts:main:Queries:getUser:Filters:3"] = "status";
+        config["JsonAdapter:Hosts:main:Queries:v2GetUser:Sql"] = "SELECT id, name, age, status FROM users WHERE id = ?";
+        config["JsonAdapter:Hosts:main:Queries:v2GetUser:Filters:0"] = "id";
+        config["JsonAdapter:Hosts:main:Queries:v2GetUser:Filters:1"] = "name";
+        config["JsonAdapter:Hosts:main:Queries:v2GetUser:Filters:2"] = "age";
+        config["JsonAdapter:Hosts:main:Queries:v2GetUser:Filters:3"] = "status";
 
         var connections = Fixture["connections"]!.AsObject();
         foreach (var (connName, connNode) in connections)
@@ -260,8 +246,12 @@ public sealed class V3ConformanceTests
         if (request["body"] is not null)
         {
             var contentType = request["headers"]?.AsObject().TryGetPropertyValue("Content-Type", out var ct) == true
-                ? (string?)ct : "application/json; charset=utf-8";
-            httpRequest.Content = new StringContent(request["body"]!.ToJsonString(), Encoding.UTF8, contentType);
+                && ct is not null ? (string?)ct : "application/json; charset=utf-8";
+            // StringContent takes a bare media type; the charset parameter
+            // is what Encoding.UTF8 adds. A case's explicit Content-Type is
+            // sent verbatim (case 38 sends text/plain).
+            var mediaType = contentType!.Split(';')[0].Trim();
+            httpRequest.Content = new StringContent(request["body"]!.ToJsonString(), Encoding.UTF8, mediaType);
         }
         return httpRequest;
     }

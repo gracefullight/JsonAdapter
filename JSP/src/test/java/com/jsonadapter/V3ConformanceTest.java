@@ -154,7 +154,14 @@ public class V3ConformanceTest {
                     text = value.asText();
                 }
                 if (sb.length() > 0) sb.append('&');
-                sb.append(URLEncoder.encode(key, StandardCharsets.UTF_8))
+                // Bracket keys (ja_param[]) go out unencoded, exactly as the
+                // existing v2 tests build them: the fake request's query
+                // string is parsed before URL-decoding decode-then-split
+                // would see, and a real $.param client leaves [] literal too.
+                String encodedKey = key.contains("[")
+                        ? key
+                        : URLEncoder.encode(key, StandardCharsets.UTF_8);
+                sb.append(encodedKey)
                         .append('=')
                         .append(URLEncoder.encode(text, StandardCharsets.UTF_8));
             }
@@ -235,7 +242,7 @@ public class V3ConformanceTest {
             AdapterConfig.QueryConfig v2User = new AdapterConfig.QueryConfig();
             v2User.sql = "SELECT id, name, age, status FROM users WHERE id = ?";
             v2User.filters.addAll(List.of("id", "name", "age", "status"));
-            host.queries.put("getUser", v2User);
+            host.queries.put("v2GetUser", v2User);
             cfg.hosts.put(connection.getKey(), host);
         }
 

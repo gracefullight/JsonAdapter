@@ -8,7 +8,7 @@
     "query": {
       "ja_host": "main",
       "ja_type": "getDBFunc",
-      "ja_name": "getUser",
+      "ja_name": "v2GetUser",
       "ja_param[]": 1
     }
   },

@@ -102,7 +102,7 @@ final class V3ConformanceTest extends TestCase
             // v2 host queries mirror the v3 reads so the version-selection
             // case (03-version-2) answers through the legacy path.
             $host['queries'] = [
-                'getUser' => ['sql' => 'SELECT id, name, age, status FROM users WHERE id = ?', 'filters' => ['id', 'name', 'age', 'status']],
+                'v2GetUser' => ['sql' => 'SELECT id, name, age, status FROM users WHERE id = ?', 'filters' => ['id', 'name', 'age', 'status']],
             ];
             $hosts[$name] = $host;
         }

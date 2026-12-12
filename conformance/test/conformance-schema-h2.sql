@@ -16,7 +16,11 @@ CREATE TABLE ja_idempotency_keys (
   response_body CLOB NULL,
   created_at TIMESTAMP NOT NULL
 );
-INSERT INTO users (name, age, status) VALUES ('alice', 30, 'active');
-INSERT INTO users (name, age, status) VALUES ('bob', 40, 'active');
-INSERT INTO users (name, age, status) VALUES ('carol', 20, 'inactive');
-INSERT INTO users (name, age, status) VALUES ('dave', 50, 'active');
+INSERT INTO users (id, name, age, status) VALUES (1, 'alice', 30, 'active');
+INSERT INTO users (id, name, age, status) VALUES (2, 'bob', 40, 'active');
+INSERT INTO users (id, name, age, status) VALUES (3, 'carol', 20, 'inactive');
+INSERT INTO users (id, name, age, status) VALUES (4, 'dave', 50, 'active');
+-- H2's AUTO_INCREMENT sequence survives table recreation in the same
+-- in-memory database, so restart it explicitly: the first insert after a
+-- reseed must report id 5 on every run.
+ALTER TABLE users ALTER COLUMN id RESTART WITH 5;
