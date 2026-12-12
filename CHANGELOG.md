@@ -25,9 +25,22 @@
   after a failed first read was never picked up until recycle — both
   fixed and hand-verified on IIS (missing → restored → edited, no
   recycle). Upload MIME detection read bytes via `AscB(stream.Read)`
-  (always empty) and the iso-8859-1 round trip corrupted 0x80–0x9F bytes
-  (every PNG); byte inspection now uses the windows-1252 string form
-  with a reverse map. Upload claiming pre-seeded `res("paths")` then
+  (always empty); byte inspection now reads single bytes with
+  `AscB(MidB(bytes, i, 1))`/`LenB` (array element reads still throw).
+  The multipart parser took file content out of its windows-1252 string
+  form and converted it back — a text round trip whose handling of the
+  charset's undefined bytes (0x81/8D/8F/90/9D, common in real
+  JPEG/PNG/PDF files and UTF-8 Korean text) is implementation-defined
+  and corrupts files on stacks that surface them as the replacement
+  character. The string form now only finds positions (one character
+  is one byte in a single-byte charset); file content is sliced from
+  one binary `ADODB.Stream` by byte offset (`CopyTo`), and text fields
+  are decoded as UTF-8 from their binary slice, so uploaded bytes are
+  stored byte-exact by construction (hand-verified on IIS: a
+  PNG-signature file carrying every byte value stores identical).
+  The `JaV3Utf8Bytes` cursor encoder also normalised its signed
+  `AscW` results: code units U+8000+ (all Hangul) previously emitted
+  negative "bytes". Upload claiming pre-seeded `res("paths")` then
   `Add`ed it (raises), and `adExecuteNoRecords` fails through MSDASQL —
   both claim/sweep executes are plain `Execute` now. Absent uploads
   travel as `Empty`, never a `Nothing` object (ByRef entry raised 91).

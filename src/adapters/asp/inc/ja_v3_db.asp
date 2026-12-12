@@ -3357,12 +3357,17 @@ Function JaV3Utf8Bytes(textValue)
     n = 0
     For i = 1 To Len(textValue)
         cp = AscW(Mid(textValue, i, 1))
+        ' AscW returns a signed Integer: code units U+8000..U+FFFF (all
+        ' Hangul, and every surrogate half) come back negative and would
+        ' otherwise read as below 128, emitting a negative "byte".
+        If cp < 0 Then cp = cp + 65536
         If cp >= 55296 And cp <= 56319 Then
             ' High surrogate: pair it with the following low one, else U+FFFD.
             hi = cp
             cp = 65533
             If i < Len(textValue) Then
                 lo = AscW(Mid(textValue, i + 1, 1))
+                If lo < 0 Then lo = lo + 65536
                 If lo >= 56320 And lo <= 57343 Then
                     cp = 65536 + (hi - 55296) * 1024 + (lo - 56320)
                     i = i + 1

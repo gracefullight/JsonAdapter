@@ -1269,21 +1269,35 @@ upload_endpoint = read_text(os.path.join(ROOT, "upload.asp"))
 for needed in ("ja_db_exec.asp", "ja_v3_db.asp"):
     if needed not in upload_endpoint:
         BAD.append(os.path.join(ROOT, "upload.asp") + ": must include " + needed + " (v3 upload tracking depends on it)")
-# 9. Byte-array element reads throw Err 13 in VBScript (stream.Read and
-#    BinaryRead SAFEARRAYs alike), and ADODB.Stream's iso-8859-1 charset
-#    corrupts 0x80-0x9F on write. Byte inspection goes through the
-#    windows-1252 string form with JaByteValueFrom1252Char.
+# 9. File content must never pass through a text conversion: the
+#    windows-1252 string-form round trip surfaced the charset's
+#    undefined bytes (0x81/8D/8F/90/9D) however the local decoder maps
+#    them, which corrupts uploads on stacks that map them to the
+#    replacement character. The multipart parser keeps the string form
+#    only to find positions (one char == one byte in a single-byte
+#    charset) and slices part content out of one binary ADODB.Stream
+#    by byte offset: files via CopyTo into a second binary stream,
+#    text fields decoded utf-8 from their slice. Byte inspection
+#    (MIME sniffing) reads single bytes with AscB(MidB(bytes, i, 1)) /
+#    LenB — array element reads still throw Err 13, MidB/AscB do not.
 helpers_path = os.path.join(ROOT, "inc", "ja_upload_helpers.asp")
 helpers_text = read_text(helpers_path)
-if "AscB(stm.Read" in helpers_text or "AscB(bytes" in helpers_text:
-    BAD.append(helpers_path + ": byte inspection must not AscB a stream.Read array (elements are unreadable); use the windows-1252 string form")
-check(helpers_path, "JaByteValueFrom1252Char", "windows-1252 byte-value reverse map for MIME detection")
+if "JaByteValueFrom1252Char" in helpers_text:
+    BAD.append(helpers_path + ": the windows-1252 reverse map is gone; byte inspection uses AscB(MidB(bytes, i, 1))")
+check(helpers_path, "AscB(MidB(bytes, i, 1))", "MidB/AscB byte inspection for MIME detection")
+check(helpers_path, "LenB(bytes)", "LenB byte length for MIME detection")
 multipart_path = os.path.join(ROOT, "inc", "ja_upload_multipart.asp")
 multipart_text = read_text(multipart_path)
+for banned in ("JaIso8859ToBytes", "JaIso8859ToUtf8String"):
+    if banned in multipart_text:
+        BAD.append(multipart_path + ": " + banned + " is gone; file and text content come from a binary CopyTo slice, never a text round trip")
+check(multipart_path, "Function JaStreamSliceBytes", "binary slicing of file content by byte offset")
+check(multipart_path, "Function JaStreamSliceText", "binary slicing of text-field content by byte offset")
+check(multipart_path, "bodyStream.CopyTo", "CopyTo slices from the one binary body stream")
 if 'Charset = "iso-8859-1"' in multipart_text:
-    BAD.append(multipart_path + ": byte round-trip must use windows-1252 both ways (iso-8859-1 writes 0x89-class bytes back as '?')")
-if multipart_text.count('Charset = "windows-1252"') < 2:
-    BAD.append(multipart_path + ": both JaBytesToIso8859 and JaIso8859ToBytes must use windows-1252")
+    BAD.append(multipart_path + ": the position string form must stay the single-byte windows-1252 read (iso-8859-1 resurrects the round-trip assumption)")
+if multipart_text.count('Charset = "windows-1252"') < 1:
+    BAD.append(multipart_path + ": JaBytesToIso8859 (the position string form) must read windows-1252")
 # 10. Manifest mtime equality must never live in an If condition under
 #     Resume Next (an error there runs the Then branch and a manifest
 #     that appeared later is never picked up). JaV3ManifestMtimesEqual

@@ -15,11 +15,32 @@ Function JaParseMultipart(bodyBytes, boundary)
 
     On Error Resume Next
 
-    Dim bodyIso
+    ' The string form is used only to find positions (boundary, header
+    ' end): with a single-byte charset one character is one byte, so a
+    ' character position in bodyIso IS a byte offset into bodyBytes,
+    ' even for a byte whose character is not reversible. Part content
+    ' is never taken from the string form — it is sliced out of the
+    ' binary stream by position (JaStreamSliceBytes/JaStreamSliceText),
+    ' so no file byte ever passes through a text conversion.
+    Dim bodyIso, bodyStream
     bodyIso = JaBytesToIso8859(bodyBytes)
     If Err.Number <> 0 Then
         result("error") = "failed to read upload body: " & Err.Description
         Err.Clear
+        On Error GoTo 0
+        Set JaParseMultipart = result
+        Exit Function
+    End If
+    Set bodyStream = Server.CreateObject("ADODB.Stream")
+    bodyStream.Mode = 3
+    bodyStream.Type = 1 ' binary
+    bodyStream.Open
+    bodyStream.Write bodyBytes
+    If Err.Number <> 0 Then
+        result("error") = "failed to read upload body: " & Err.Description
+        Err.Clear
+        bodyStream.Close
+        Set bodyStream = Nothing
         On Error GoTo 0
         Set JaParseMultipart = result
         Exit Function
@@ -29,11 +50,13 @@ Function JaParseMultipart(bodyBytes, boundary)
     delim = "--" & boundary
     closeDelim = delim & "--"
 
-    Dim pos, nextPos, partBlock, headerEnd, headerText, contentIso
+    Dim pos, nextPos, headerEnd, contentStart, contentLen, headerText
     pos = InStr(1, bodyIso, delim, vbBinaryCompare)
     If pos = 0 Then
         result("error") = "multipart boundary not found"
         On Error GoTo 0
+        bodyStream.Close
+        Set bodyStream = Nothing
         Set JaParseMultipart = result
         Exit Function
     End If
@@ -48,39 +71,43 @@ Function JaParseMultipart(bodyBytes, boundary)
         nextPos = InStr(pos, bodyIso, delim, vbBinaryCompare)
         If nextPos = 0 Then Exit Do
 
-        partBlock = Mid(bodyIso, pos, nextPos - pos)
-        ' trim trailing CRLF before next boundary
-        If Len(partBlock) >= 2 Then
-            If Right(partBlock, 2) = vbCrLf Then
-                partBlock = Left(partBlock, Len(partBlock) - 2)
-            End If
-        End If
-
-        headerEnd = InStr(1, partBlock, vbCrLf & vbCrLf, vbBinaryCompare)
+        headerEnd = InStr(pos, bodyIso, vbCrLf & vbCrLf, vbBinaryCompare)
         If headerEnd > 0 Then
-            headerText = Left(partBlock, headerEnd - 1)
-            contentIso = Mid(partBlock, headerEnd + 4)
+            ' The header terminator must belong to THIS part, not a
+            ' later one: a part without one yields no content.
+            If headerEnd < nextPos Then
+                headerText = Mid(bodyIso, pos, headerEnd - pos)
+                ' Content starts right after the header's CRLF CRLF and
+                ' ends before the CRLF preceding the next boundary (the
+                ' two characters just before nextPos). An empty part has
+                ' length 0; a content trailing CRLF of its own survives,
+                ' because exactly one CRLF is the separator.
+                contentStart = headerEnd + 4
+                contentLen = nextPos - contentStart - 2
+                If contentLen < 0 Then contentLen = 0
 
-            Dim fieldName, fileName, contentType
-            fieldName = JaMultipartHeaderParam(headerText, "name")
-            fileName = JaMultipartFilename(headerText)
-            contentType = JaMultipartContentType(headerText)
+                Dim fieldName, fileName, contentType
+                fieldName = JaMultipartHeaderParam(headerText, "name")
+                fileName = JaMultipartFilename(headerText)
+                contentType = JaMultipartContentType(headerText)
 
-            If fieldName <> "" Then
-                If fileName <> "" Then
-                    Dim fileDict
-                    Set fileDict = Server.CreateObject("Scripting.Dictionary")
-                    fileDict.Add "filename", fileName
-                    fileDict.Add "content_type", contentType
-                    fileDict.Add "bytes", JaIso8859ToBytes(contentIso)
-                    If result.Exists("file") Then result.Remove "file"
-                    result.Add "file", fileDict
-                Else
-                    Dim textDict
-                    Set textDict = Server.CreateObject("Scripting.Dictionary")
-                    textDict.Add "value", JaIso8859ToUtf8String(contentIso)
-                    If result.Exists(fieldName) Then result.Remove fieldName
-                    result.Add fieldName, textDict
+                If fieldName <> "" Then
+                    If fileName <> "" Then
+                        Dim fileDict
+                        Set fileDict = Server.CreateObject("Scripting.Dictionary")
+                        fileDict.Add "filename", fileName
+                        fileDict.Add "content_type", contentType
+                        ' contentStart is 1-based; Position is 0-based.
+                        fileDict.Add "bytes", JaStreamSliceBytes(bodyStream, contentStart - 1, contentLen)
+                        If result.Exists("file") Then result.Remove "file"
+                        result.Add "file", fileDict
+                    Else
+                        Dim textDict
+                        Set textDict = Server.CreateObject("Scripting.Dictionary")
+                        textDict.Add "value", JaStreamSliceText(bodyStream, contentStart - 1, contentLen)
+                        If result.Exists(fieldName) Then result.Remove fieldName
+                        result.Add fieldName, textDict
+                    End If
                 End If
             End If
         End If
@@ -91,6 +118,8 @@ Function JaParseMultipart(bodyBytes, boundary)
     Loop
 
     On Error GoTo 0
+    bodyStream.Close
+    Set bodyStream = Nothing
     Set JaParseMultipart = result
 End Function
 
@@ -173,16 +202,15 @@ Function JaBasename(path)
     End If
 End Function
 
-' Convert a VBScript byte array (from BinaryRead) to a string form for
-' parsing, and back — through charset windows-1252 both ways (the
-' charset ADODB.Stream actually maps with; its "iso-8859-1" is the
-' same mapping on read but lossy on write: byte 0x89 read as U+2030
-' writes back as '?' under iso-8859-1, corrupting every PNG). The
-' round trip is byte-exact except bytes 0x81/8D/8F/90/9D, which
-' windows-1252 leaves undefined (they read as '?'). Boundary/header
-' parsing only touches ASCII, where every mapping agrees. Callers
-' that need numeric byte values from the string form must map the
-' 0x80-0x9F specials back (JaByteValueFrom1252Char).
+' The request body as a string form used ONLY to find positions
+' (boundaries, header ends) in JaParseMultipart: the read goes through
+' charset windows-1252, a single-byte charset, so one character is one
+' byte and a character position is a byte offset into the binary body.
+' Content is never taken from this form — a byte whose character is
+' not reversible (windows-1252 leaves 0x81/8D/8F/90/9D undefined, and
+' how a decoder surfaces those is implementation-defined) would be
+' lost here. That is exactly why file and text content are sliced
+' from the binary stream by position instead (below).
 Function JaBytesToIso8859(bytes)
     Dim stm
     Set stm = Server.CreateObject("ADODB.Stream")
@@ -198,41 +226,54 @@ Function JaBytesToIso8859(bytes)
     Set stm = Nothing
 End Function
 
-Function JaIso8859ToBytes(str)
-    Dim stm
-    Set stm = Server.CreateObject("ADODB.Stream")
-    stm.Mode = 3
-    stm.Type = 2 ' text
-    stm.Charset = "windows-1252"
-    stm.Open
-    stm.WriteText str
-    stm.Position = 0
-    stm.Type = 1 ' binary
-    JaIso8859ToBytes = stm.Read
-    stm.Close
-    Set stm = Nothing
-End Function
-
-Function JaIso8859ToUtf8String(str)
-    ' Text fields in multipart are typically UTF-8; convert via bytes roundtrip.
+' The byteLength bytes of bodyStream starting at the 0-based byteOffset,
+' copied into a second binary stream and read back: uploaded file
+' content is stored byte-exact, never through a text conversion.
+Function JaStreamSliceBytes(bodyStream, byteOffset, byteLength)
+    Dim slice
+    JaStreamSliceBytes = Array()
     On Error Resume Next
-    Dim bytes, stm
-    bytes = JaIso8859ToBytes(str)
-    Set stm = Server.CreateObject("ADODB.Stream")
-    stm.Mode = 3
-    stm.Type = 1
-    stm.Open
-    stm.Write bytes
-    stm.Position = 0
-    stm.Type = 2
-    stm.Charset = "utf-8"
-    JaIso8859ToUtf8String = stm.ReadText
-    stm.Close
-    Set stm = Nothing
+    Set slice = Server.CreateObject("ADODB.Stream")
+    slice.Mode = 3
+    slice.Type = 1 ' binary
+    slice.Open
+    bodyStream.Position = CLng(byteOffset)
+    bodyStream.CopyTo slice, CLng(byteLength)
+    slice.Position = 0
+    JaStreamSliceBytes = slice.Read
     If Err.Number <> 0 Then
         Err.Clear
-        JaIso8859ToUtf8String = str
+        JaStreamSliceBytes = Array()
     End If
+    slice.Close
+    Set slice = Nothing
+    On Error GoTo 0
+End Function
+
+' The text-field bytes of bodyStream [byteOffset, byteOffset+byteLength)
+' decoded as UTF-8: multipart text fields are UTF-8 by convention, and
+' their values are used (folder/type lookups), so they are decoded from
+' the binary bytes directly, never through the parser's string form.
+Function JaStreamSliceText(bodyStream, byteOffset, byteLength)
+    Dim slice
+    JaStreamSliceText = ""
+    On Error Resume Next
+    Set slice = Server.CreateObject("ADODB.Stream")
+    slice.Mode = 3
+    slice.Type = 1 ' binary
+    slice.Open
+    bodyStream.Position = CLng(byteOffset)
+    bodyStream.CopyTo slice, CLng(byteLength)
+    slice.Position = 0
+    slice.Type = 2 ' text
+    slice.Charset = "utf-8"
+    JaStreamSliceText = slice.ReadText
+    If Err.Number <> 0 Then
+        Err.Clear
+        JaStreamSliceText = ""
+    End If
+    slice.Close
+    Set slice = Nothing
     On Error GoTo 0
 End Function
 
