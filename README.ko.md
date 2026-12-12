@@ -127,6 +127,18 @@ const { data, page } = await db.query(
 // 쓰기
 const { affected, insertId } = await db.mutate('updateUser', { id: 7, name: 'Grace' });
 
+// 배치: 여러 쓰기를 하나의 데이터베이스 트랜잭션으로 실행 — 전부 아니면 전무
+const [order, line] = await db.batch([
+  { name: 'insertOrder', params: { customer: 'Ada', total: 42 } },
+  {
+    name: 'insertLine',
+    // $insertId는 이전 단계의 insert id에 바인딩되고, expect는 영향받는 행 수가
+    // 다르면 배치 전체를 롤백합니다
+    params: { orderId: { $insertId: 0 }, sku: 'A1', qty: 2 },
+    expect: { affected: 1 },
+  },
+]);
+
 // File, Blob 또는 <input type="file"> 요소 업로드
 const stored = await db.upload(fileInput, {
   folder: 'images',
@@ -149,13 +161,14 @@ try {
 | `db.configure(options)` | 설정을 병합하고 현재 값을 반환: `endpoint`, `uploadEndpoint`, `headers`(객체 또는 요청마다 실행되는 함수), `credentials`, `timeout`, `logLevel`, `fetch` |
 | `db.query<T>(name, params?, options?)` | 조회; `options`: `filter`, `page`, `size`, `signal`, `timeout` |
 | `db.mutate(name, params?, options?)` | 쓰기; `options`: `signal`, `timeout` |
+| `db.batch(steps, options?)` | 1–50개의 쓰기 단계를 하나의 트랜잭션으로 실행; 단계별 결과 배열로 resolve. 단계: `{ name, params?, expect? }`; 파라미터 값은 `{ $insertId: k }` 가능 |
 | `db.upload(file, { folder, type?, signal?, onProgress? })` | multipart 업로드 |
 | `db.where(column, op, value)` | filter 객체 하나를 만듭니다 |
 | `db.JsonAdapterError` | 모든 v3 호출의 rejection 타입 |
 
 `configure` 없이도 엔드포인트는 스크립트가 서빙된 디렉터리에서 정해지므로 IIFE
 빌드는 이전처럼 동작합니다. ESM/CJS 번들에는 감지할 script 디렉터리가 없으므로 먼저
-엔드포인트를 설정해야 하며, 그렇지 않으면 `query`, `mutate`, `upload`가 이를 설명하는
+엔드포인트를 설정해야 하며, 그렇지 않으면 `query`, `mutate`, `batch`, `upload`가 이를 설명하는
 `JsonAdapterError`로 reject합니다.
 
 `JsonAdapterError`는 `status`, `code`, `title`, `detail`, `response`를 가집니다.
@@ -184,6 +197,16 @@ non-2xx 응답이면 RFC 9457 problem details 본문에서 이 값들을 채우�
 3.0 API에는 전역 filter 큐가 없습니다: filter는 호출마다 전달합니다. 엔드포인트는
 런타임에 설정할 수 있고(`db.configure({ endpoint })`), 에러는 jQuery-style
 deferred 대신 reject됩니다.
+
+`db.batch(steps)`는 1~50개의 쓰기 단계를 하나의 데이터베이스 트랜잭션으로
+실행합니다: 모든 단계는 같은 연결의 쓰기 쿼리여야 하고, auth hook은 실행 전에
+단계마다 실행되며, 중간 실패는 전부 롤백합니다 — rejection의 `step` 필드가
+실패한 단계를 알려줍니다. 단계에는 `expect: { affected: n }`을 선언할 수 있고
+(다르면 배치 전체가 `409 batch_failed`로 롤백), 파라미터 값으로 이전 단계의
+insert id에 바인딩되는 `{ $insertId: k }`를 쓸 수 있습니다(배치 안에서만 허용되는
+유일한 객체 값). 암시적으로 커밋되는 문장(예: MySQL DDL)은 롤백할 수 없으므로
+원자성이 필요하면 배치에 넣지 마세요. 자세한 내용은
+[docs/backend-contract.md](docs/backend-contract.md)의 B.2.3을 참고하세요.
 
 ## 바로 쓰기
 

@@ -42,6 +42,7 @@ function problemResponse(
   code: string,
   title: string,
   detail?: string,
+  step?: number,
 ): Response {
   return jsonResponse(
     {
@@ -50,6 +51,7 @@ function problemResponse(
       status,
       code,
       ...(detail ? { detail } : {}),
+      ...(step !== undefined ? { step } : {}),
     },
     status,
   );
@@ -272,6 +274,114 @@ describe('v3 mutate wire format', () => {
   });
 });
 
+describe('v3 batch wire format', () => {
+  let db: Db;
+  let fetchMock: FetchMock;
+
+  beforeEach(async () => {
+    db = await freshDb();
+    fetchMock = spyFetch();
+    db.configure({ endpoint: '/adapter/json_adapter.php' });
+  });
+
+  it('posts the batch body with steps, expect and $insertId references', async () => {
+    db.batch([
+      { name: 'insertOrder', params: { customer: 'Ada', total: 42 } },
+      {
+        name: 'insertLine',
+        params: { orderId: { $insertId: 0 }, sku: 'A1', qty: 2 },
+        expect: { affected: 1 },
+      },
+    ]);
+    await tick();
+    const { url, options } = fetchMock.calls[0];
+    expect(options.method).toBe('POST');
+    expect(url).toBe('/adapter/json_adapter.php');
+    expect(headersOf(options)['Content-Type']).toBe(
+      'application/json; charset=utf-8',
+    );
+    expect(JSON.parse(String(options.body))).toEqual({
+      batch: [
+        { name: 'insertOrder', params: { customer: 'Ada', total: 42 } },
+        {
+          name: 'insertLine',
+          params: { orderId: { $insertId: 0 }, sku: 'A1', qty: 2 },
+          expect: { affected: 1 },
+        },
+      ],
+    });
+  });
+
+  it('resolves with the results array', async () => {
+    const result = db.batch([
+      { name: 'insertOrder', params: { customer: 'Ada' } },
+      { name: 'insertLine', params: { orderId: { $insertId: 0 } } },
+    ]);
+    await tick();
+    fetchMock.responses[0].resolve(
+      jsonResponse({
+        results: [
+          { affected: 1, insertId: 42 },
+          { affected: 1, insertId: 7 },
+        ],
+      }),
+    );
+    await expect(result).resolves.toEqual([
+      { affected: 1, insertId: 42 },
+      { affected: 1, insertId: 7 },
+    ]);
+  });
+
+  it('rejects with the failing step on a 409 batch_failed', async () => {
+    const result = db.batch([
+      { name: 'insertOrder', params: { customer: 'Ada' } },
+      {
+        name: 'insertLine',
+        params: { orderId: { $insertId: 0 } },
+        expect: { affected: 2 },
+      },
+    ]);
+    await tick();
+    fetchMock.responses[0].resolve(
+      jsonResponse(
+        {
+          type: 'about:blank',
+          title: 'Batch failed',
+          status: 409,
+          code: 'batch_failed',
+          step: 1,
+        },
+        409,
+      ),
+    );
+    await expect(result).rejects.toMatchObject({
+      name: 'JsonAdapterError',
+      status: 409,
+      code: 'batch_failed',
+      step: 1,
+    });
+  });
+
+  it('types steps, expect and insert-id references at compile time', async () => {
+    const steps: Db['batch'] extends never
+      ? never
+      : Parameters<Db['batch']>[0] = [
+      { name: 'a' },
+      {
+        name: 'b',
+        params: { id: { $insertId: 0 }, ids: [1, 2] },
+        expect: { affected: 1 },
+      },
+    ];
+    const result = db.batch(steps);
+    await tick();
+    fetchMock.responses[0].resolve(
+      jsonResponse({ results: [{ affected: 1 }, { affected: 1 }] }),
+    );
+    await expect(result).resolves.toEqual([{ affected: 1 }, { affected: 1 }]);
+  });
+});
+
 describe('v3 configure', () => {
   let db: Db;
 
@@ -353,6 +463,7 @@ describe('v3 JsonAdapterError mapping', () => {
     [403, 'forbidden', 'Forbidden'],
     [404, 'unknown_query', 'Unknown query'],
     [405, 'wrong_method', 'Wrong method'],
+    [409, 'batch_failed', 'Batch failed'],
     [413, 'too_large', 'Upload too large'],
     [415, 'unsupported_type', 'Unsupported upload type'],
     [500, 'server_error', 'Server error'],
@@ -727,6 +838,7 @@ describe('v3 exports', () => {
     expect(typeof db.configure).toBe('function');
     expect(typeof db.query).toBe('function');
     expect(typeof db.mutate).toBe('function');
+    expect(typeof db.batch).toBe('function');
     expect(typeof db.upload).toBe('function');
     expect(typeof db.where).toBe('function');
     expect(typeof db.JsonAdapterError).toBe('function');

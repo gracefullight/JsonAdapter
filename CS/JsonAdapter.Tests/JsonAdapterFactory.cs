@@ -107,6 +107,10 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
             ["JsonAdapter:Hosts:main:Queries:customReport:Filters:0"] = "age",
             ["JsonAdapter:V3:Connections:main:Provider"] = "Microsoft.Data.Sqlite",
             ["JsonAdapter:V3:Connections:main:ConnectionString"] = "Data Source=" + dbFile + ";Pooling=False",
+            // A second connection onto the same database file, so a batch mixing
+            // connections can be refused (and verified to have run nothing).
+            ["JsonAdapter:V3:Connections:other:Provider"] = "Microsoft.Data.Sqlite",
+            ["JsonAdapter:V3:Connections:other:ConnectionString"] = "Data Source=" + dbFile + ";Pooling=False",
             ["JsonAdapter:V3:Queries:v3GetUser:Kind"] = "read",
             ["JsonAdapter:V3:Queries:v3GetUser:Connection"] = "main",
             ["JsonAdapter:V3:Queries:v3GetUser:Sql"] = "SELECT id, name, age FROM users WHERE id = :id",
@@ -151,6 +155,11 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
             ["JsonAdapter:V3:Queries:v3RenameOwnUser:Sql"] = "UPDATE users SET name = :name WHERE id = :userId",
             ["JsonAdapter:V3:Queries:v3RenameOwnUser:Params:0"] = "name",
             ["JsonAdapter:V3:Queries:v3RenameOwnUser:ServerParams:0"] = "userId",
+            ["JsonAdapter:V3:Queries:v3InsertUserOther:Kind"] = "write",
+            ["JsonAdapter:V3:Queries:v3InsertUserOther:Connection"] = "other",
+            ["JsonAdapter:V3:Queries:v3InsertUserOther:Sql"] = "INSERT INTO users (name, age) VALUES (:name, :age)",
+            ["JsonAdapter:V3:Queries:v3InsertUserOther:Params:0"] = "name",
+            ["JsonAdapter:V3:Queries:v3InsertUserOther:Params:1"] = "age",
         };
         if (uploadDir is not null)
         {

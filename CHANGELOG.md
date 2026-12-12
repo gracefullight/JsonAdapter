@@ -4,6 +4,31 @@
 
 ### Added
 
+* Batch writes in one transaction in protocol v3, in every adapter (PHP,
+  .NET, JSP and Classic ASP): a `POST` body `{ "batch": [ step, ... ] }` runs
+  1 to 50 write steps in one database transaction on one connection — either
+  every step applies or none does. Every step must be a configured
+  `kind: write` query; the auth hook runs for every step and every step's
+  parameters (server-supplied and array parameters included) are validated
+  before the transaction starts. A step may declare
+  `expect: { "affected": n }` — a mismatch rolls the whole batch back with
+  `409 batch_failed` — and a parameter value may be `{ "$insertId": k }` to
+  bind an earlier step's insert id (the only object allowed as a parameter
+  value, and only inside a batch); a forward reference is refused before
+  anything runs, and a reference to a step that reported no insert id rolls
+  back with the same `409`. A step reports `insertId` only when it itself
+  inserted — on connection-scoped drivers (PHP `lastInsertId()`, .NET
+  `last_insert_rowid()`, Classic ASP `@@IDENTITY`, and JDBC drivers that
+  return keys for `UPDATE`s) a batch step reports an id only for
+  `INSERT`/`REPLACE` statements, never a stale id from an earlier step.
+  Every batch failure tied to one step carries its
+  zero-based index in the problem body's `step` field. Statements that commit
+  implicitly (for example MySQL DDL) cannot be rolled back. The client gains
+  `db.batch(steps)` returning the results array, with `BatchStep`/`BatchExpect`/
+  `InsertIdRef` types and the same `JsonAdapterError`; single `mutate` calls
+  are unchanged. Existing v3 requests and configurations keep working
+  unchanged, and v2 is untouched. The contract is in
+  `docs/backend-contract.md` Part B.2.3 and `docs/openapi-v3.yaml`.
 * Array query parameters for `IN` lists in protocol v3, in every adapter
   (PHP, .NET, JSP and Classic ASP): a v3 query definition may declare
   `array_params` (`ArrayParams` in .NET configuration, `JaV3ArrayParams`

@@ -163,6 +163,17 @@ The v3 wire format is specified in
 - Writes are `POST` with an `application/json` body `{ name, params }` (a
   non-JSON content type is `415 unsupported_type`) and answer
   `{ affected, insertId? }`.
+- A `{ batch: [...] }` body runs 1 to 50 write steps in ONE database
+  transaction on one connection: the auth hook runs for every step and every
+  step's parameters are validated before the transaction starts, then the steps
+  run in order and either all commit or all roll back. A step may declare
+  `expect: { "affected": n }` (a mismatch rolls the batch back with
+  `409 batch_failed`), and a parameter value may be `{ "$insertId": k }` to
+  bind an earlier step's insert id (the only object allowed as a parameter
+  value, and only inside a batch). Every batch failure tied to one step carries
+  its zero-based index in the problem body's `step` field. Statements that
+  commit implicitly (for example MySQL DDL) cannot be rolled back. See contract
+  B.2.3.
 - Uploads with `X-JA-Version: 3` follow the same server-side rules as v2 but
   answer `201 Created` with the bare data object
   (`{ file, folder, size, url? }`).
@@ -170,8 +181,10 @@ The v3 wire format is specified in
 Every failure on a v3 request is an RFC 9457 problem details document —
 `application/problem+json; charset=utf-8` with `type`, `title`, `status` and
 a stable `code`: `bad_request`, `unauthenticated`, `forbidden`,
-`unknown_query`, `wrong_method`, `too_large`, `unsupported_type`,
-`server_error`. `detail` is added only when `Debug` is on. Every response
+`unknown_query`, `wrong_method`, `batch_failed`, `too_large`,
+`unsupported_type`, `server_error`. `detail` is added only when `Debug` is on.
+A batch failure tied to one step also carries that step's zero-based index in
+a `step` field. Every response
 carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 
 ## Auth hook

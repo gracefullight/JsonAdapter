@@ -71,12 +71,32 @@ Function JaHandleQueryV3(config, method)
             Set JaHandleQueryV3 = result
             Exit Function
         End If
-        If CStr(JaDictGet(payload, "name", "")) = "" Then
-            JaV3Result config, result, 400, "bad_request", "Bad request", "name is required"
-            Set JaHandleQueryV3 = result
-            Exit Function
+        If payload.Exists("batch") Then
+            ' Batch write (contract B.2.3): dispatched before the single-write
+            ' shape below, which keeps its existing rules unchanged.
+            Dim batchValue
+            JaAssign batchValue, payload("batch")
+            If payload.Exists("name") Or payload.Exists("params") Then
+                JaV3Result config, result, 400, "bad_request", "Bad request", "a batch body must not also carry name or params"
+                Set JaHandleQueryV3 = result
+                Exit Function
+            End If
+            Dim batchUnexpected
+            batchUnexpected = JaV3BatchUnexpectedField(payload)
+            If batchUnexpected <> "" Then
+                JaV3Result config, result, 400, "bad_request", "Bad request", "unexpected body field " & batchUnexpected
+                Set JaHandleQueryV3 = result
+                Exit Function
+            End If
+            Set body = JaV3RunBatch(config, batchValue)
+        Else
+            If CStr(JaDictGet(payload, "name", "")) = "" Then
+                JaV3Result config, result, 400, "bad_request", "Bad request", "name is required"
+                Set JaHandleQueryV3 = result
+                Exit Function
+            End If
+            Set body = JaV3RunWrite(config, CStr(JaDictGet(payload, "name", "")), JaDictGet(payload, "params", Nothing))
         End If
-        Set body = JaV3RunWrite(config, CStr(JaDictGet(payload, "name", "")), JaDictGet(payload, "params", Nothing))
     End If
 
     ' A problem Dictionary carries "status"; a success body does not.

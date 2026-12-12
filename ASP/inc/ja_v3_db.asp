@@ -221,6 +221,426 @@ Function JaV3RunWrite(config, name, paramsObj)
     Set JaV3RunWrite = execRes("body")
 End Function
 
+' First top-level body key that is neither "batch" nor the refused
+' name/params pair (checked by the caller), or "" when only "batch" is present.
+Function JaV3BatchUnexpectedField(payload)
+    Dim k
+    JaV3BatchUnexpectedField = ""
+    For Each k In payload.Keys
+        If CStr(k) <> "batch" Then
+            If CStr(k) <> "name" Then
+                If CStr(k) <> "params" Then
+                    JaV3BatchUnexpectedField = CStr(k)
+                    Exit Function
+                End If
+            End If
+        End If
+    Next
+End Function
+
+' Runs a v3 batch write (B.2.3): 1 to 50 write steps in ONE ADO transaction
+' (BeginTrans / CommitTrans / RollbackTrans on the shared connection), all or
+' nothing. The auth hook runs for every step and every step's parameters are
+' validated before the transaction starts; then the steps run in order. Any
+' database error, a failed expect.affected, or a missing referenced insert id
+' rolls the whole batch back; refusals carry "step" (the zero-based failing
+' step index). Statement errors while reading results roll back too: no path
+' leaves a transaction open. Statements that commit implicitly (e.g. MySQL
+' DDL) cannot be rolled back and must not be batched when atomicity matters.
+'
+' Prepared steps live in one Dictionary keyed by string index:
+'   "count"        -> step count
+'   "sql_<i>"      -> trimmed SQL text
+'   "bindings_<i>" -> JaV3BindParams bindings Dictionary (with "__refs_<name>"
+'                     -> earlier step index for each $insertId reference)
+'   "expect_<i>"   -> expected affected count (-1 when absent)
+'   "name_<i>"     -> query name (for diagnostics)
+Function JaV3RunBatch(config, batchValue)
+    Dim prepared, stepCount, i, step, nameValue, queryDef, authRes, serverParams
+    Dim bindRes, paramsObj, expectVal, sqlText, expectAffected
+    Dim sharedKey, connKey, conn, results, res, inTrans, failed, failStatus, failCode, failTitle, failDetail, failStep
+
+    Set prepared = Server.CreateObject("Scripting.Dictionary")
+    prepared.Add "count", 0
+
+    ' ---- Phase 1: resolve, authorize and validate every step (nothing runs) -
+    If Not IsArray(batchValue) Then
+        Set JaV3RunBatch = JaProblemBody(config, 400, "bad_request", "Bad request", "batch must be a JSON array")
+        Exit Function
+    End If
+    stepCount = UBound(batchValue) - LBound(batchValue) + 1
+    If stepCount < 1 Or stepCount > 50 Then
+        Set JaV3RunBatch = JaProblemBody(config, 400, "bad_request", "Bad request", "batch must hold 1 to 50 steps")
+        Exit Function
+    End If
+
+    sharedKey = ""
+    For i = 0 To stepCount - 1
+        JaAssign step, batchValue(LBound(batchValue) + i)
+        If Not JaIsDict(step) Then
+            Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "batch step must be a JSON object", i)
+            Exit Function
+        End If
+        nameValue = JaToString(JaDictGet(step, "name", ""))
+        If nameValue = "" Then
+            Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "name is required", i)
+            Exit Function
+        End If
+        ' Unexpected step fields are refused before anything runs.
+        Dim sk
+        For Each sk In step.Keys
+            If CStr(sk) <> "name" Then
+                If CStr(sk) <> "params" Then
+                    If CStr(sk) <> "expect" Then
+                        Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "unexpected step field " & CStr(sk), i)
+                        Exit Function
+                    End If
+                End If
+            End If
+        Next
+
+        Set queryDef = JaV3FindQuery(config, nameValue)
+        If queryDef Is Nothing Then
+            Set JaV3RunBatch = JaProblemBodyWithStep(config, 404, "unknown_query", "Unknown query", "query " & nameValue, i)
+            Exit Function
+        End If
+        If CStr(JaDictGet(queryDef, "kind", "")) <> "write" Then
+            Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "query " & nameValue & " is not a write", i)
+            Exit Function
+        End If
+        sqlText = CStr(JaDictGet(queryDef, "sql", ""))
+        If InStr(1, sqlText, "{filters}", vbBinaryCompare) > 0 Then
+            JaLog config, "v3 batch write has a filters marker", nameValue
+            Set JaV3RunBatch = JaProblemBodyWithStep(config, 500, "server_error", "Server error", "write query must not contain a {filters} marker", i)
+            Exit Function
+        End If
+
+        ' All steps must share one connection: compare the connection identity
+        ' (the connection_string when present, else the connections-map name).
+        connKey = JaV3ConnectionKey(config, queryDef)
+        If i = 0 Then
+            sharedKey = connKey
+        ElseIf connKey <> sharedKey Then
+            Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "all batch steps must use the same connection", i)
+            Exit Function
+        End If
+
+        Set authRes = JaAuthCheckV3(config, "POST", "write", nameValue)
+        If Not authRes("ok") Then
+            Set JaV3RunBatch = JaProblemBodyWithStep(config, authRes("status"), authRes("code"), authRes("title"), authRes("detail"), i)
+            Exit Function
+        End If
+        Set serverParams = authRes("params")
+
+        JaAssign paramsObj, JaDictGet(step, "params", Nothing)
+        ' An omitted "params" key (Nothing) means no parameters, exactly like
+        ' the single-write path, which hands Nothing straight to the binder.
+        ' (IsEmpty(Nothing) is False, so Nothing needs its own test here.)
+        If IsObject(paramsObj) Then
+            If Not paramsObj Is Nothing Then
+                If Not JaIsDict(paramsObj) Then
+                    Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "params must be an object", i)
+                    Exit Function
+                End If
+            End If
+        Else
+            Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "params must be an object", i)
+            Exit Function
+        End If
+
+        ' expect.affected (optional): a non-negative integer. VBScript has no
+        ' short-circuit, so the shape checks nest instead of combining.
+        expectAffected = -1
+        If step.Exists("expect") Then
+            Dim expectObj, affectedVal
+            JaAssign expectObj, step("expect")
+            If Not JaIsDict(expectObj) Then
+                Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "expect must be an object with affected", i)
+                Exit Function
+            End If
+            If expectObj.Count <> 1 Then
+                Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "expect must be an object with affected", i)
+                Exit Function
+            End If
+            If Not expectObj.Exists("affected") Then
+                Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "expect must be an object with affected", i)
+                Exit Function
+            End If
+            JaAssign affectedVal, expectObj("affected")
+            If Not JaV3ExpectAffectedValid(affectedVal) Then
+                Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", "expect.affected must be a non-negative integer", i)
+                Exit Function
+            End If
+            expectAffected = CLng(affectedVal)
+        End If
+
+        sqlText = JaRTrimSemicolon(sqlText)
+        Set bindRes = JaV3BindParamsBatch(config, queryDef, paramsObj, sqlText, serverParams, i)
+        If bindRes("status") <> 0 Then
+            Set JaV3RunBatch = JaProblemBodyWithStep(config, bindRes("status"), bindRes("code"), bindRes("title"), bindRes("error"), i)
+            Exit Function
+        End If
+        If bindRes("error") <> "" Then
+            Set JaV3RunBatch = JaProblemBodyWithStep(config, 400, "bad_request", "Bad request", bindRes("error"), i)
+            Exit Function
+        End If
+
+        prepared.Add "sql_" & CStr(i), sqlText
+        prepared.Add "bindings_" & CStr(i), bindRes("bindings")
+        prepared.Add "expect_" & CStr(i), expectAffected
+        prepared.Add "name_" & CStr(i), nameValue
+        prepared("count") = i + 1
+    Next
+
+    ' ---- Phase 2: one transaction on the shared connection ------------------
+    On Error Resume Next
+    Set conn = JaV3OpenConnection(config, JaV3FindQuery(config, CStr(prepared("name_0"))))
+    If Err.Number <> 0 Then
+        Dim openErr
+        openErr = Err.Description
+        Err.Clear
+        On Error GoTo 0
+        JaLog config, "v3 batch connection failed", openErr
+        Set JaV3RunBatch = JaProblemBody(config, 500, "server_error", "Server error", "database connection failed")
+        Exit Function
+    End If
+    On Error GoTo 0
+
+    Set results = Server.CreateObject("Scripting.Dictionary")
+    results.Add "__count", 0
+    inTrans = False
+    failed = False
+    failStatus = 500
+    failCode = "server_error"
+    failTitle = "Server error"
+    failDetail = ""
+    failStep = -1
+
+    On Error Resume Next
+    conn.BeginTrans
+    If Err.Number <> 0 Then
+        failDetail = "begin transaction failed: " & Err.Description
+        Err.Clear
+        failed = True
+    Else
+        inTrans = True
+    End If
+    On Error GoTo 0
+
+    If Not failed Then
+        For i = 0 To stepCount - 1
+            Set res = JaV3ExecuteBatchStep(conn, CStr(prepared("sql_" & CStr(i))), prepared("bindings_" & CStr(i)), results, i, config, CLng(prepared("expect_" & CStr(i))))
+            If res("error") <> "" Then
+                JaLog config, "v3 batch step failed", "step " & CStr(i) & ": " & CStr(res("error"))
+                failStatus = CInt(res("status"))
+                failCode = CStr(res("code"))
+                failTitle = CStr(res("title"))
+                failDetail = CStr(res("error"))
+                failStep = i
+                failed = True
+                Exit For
+            End If
+            results.Add CStr(i), res("body")
+            results("__count") = i + 1
+        Next
+    End If
+
+    If failed Then
+        If inTrans Then
+            On Error Resume Next
+            conn.RollbackTrans
+            If Err.Number <> 0 Then
+                JaLog config, "v3 batch rollback failed", Err.Description
+                Err.Clear
+            End If
+            On Error GoTo 0
+            inTrans = False
+        End If
+        conn.Close
+        Set conn = Nothing
+        Dim problemStep
+        If failStep >= 0 Then
+            problemStep = failStep
+        Else
+            problemStep = Empty
+        End If
+        Set JaV3RunBatch = JaProblemBodyWithStep(config, failStatus, failCode, failTitle, failDetail, problemStep)
+        Exit Function
+    End If
+
+    ' Commit. A commit failure still rolls back before answering, so no path
+    ' leaves the transaction open.
+    On Error Resume Next
+    conn.CommitTrans
+    If Err.Number <> 0 Then
+        Dim commitErr
+        commitErr = Err.Description
+        Err.Clear
+        conn.RollbackTrans
+        If Err.Number <> 0 Then Err.Clear
+        On Error GoTo 0
+        JaLog config, "v3 batch commit failed", commitErr
+        conn.Close
+        Set conn = Nothing
+        Set JaV3RunBatch = JaProblemBody(config, 500, "server_error", "Server error", "commit failed: " & commitErr)
+        Exit Function
+    End If
+    On Error GoTo 0
+    inTrans = False
+    conn.Close
+    Set conn = Nothing
+
+    Dim outBody, arr, j
+    Set outBody = Server.CreateObject("Scripting.Dictionary")
+    ReDim arr(stepCount - 1)
+    For j = 0 To stepCount - 1
+        Set arr(j) = results(CStr(j))
+    Next
+    outBody.Add "results", arr
+    Set JaV3RunBatch = outBody
+End Function
+
+' The connection identity of a v3 query: its direct connection_string when
+' present, else its "connection" name. Batch steps must all share it.
+Function JaV3ConnectionKey(config, queryDef)
+    Dim connStr, key
+    connStr = CStr(JaDictGet(queryDef, "connection_string", ""))
+    If connStr <> "" Then
+        JaV3ConnectionKey = "str:" & connStr
+        Exit Function
+    End If
+    key = CStr(JaDictGet(queryDef, "connection", ""))
+    JaV3ConnectionKey = "name:" & key
+End Function
+
+' expect.affected must be a non-negative integer (Double from the JSON reader
+' counts only when integral).
+Function JaV3ExpectAffectedValid(value)
+    Dim n
+    JaV3ExpectAffectedValid = False
+    If IsNull(value) Or IsEmpty(value) Then Exit Function
+    If IsObject(value) Then Exit Function
+    If IsArray(value) Then Exit Function
+    On Error Resume Next
+    n = CLng(value)
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+    If CDbl(value) <> CDbl(n) Then Exit Function
+    If n < 0 Then Exit Function
+    JaV3ExpectAffectedValid = True
+End Function
+
+' Executes ONE prepared batch step inside the open transaction. $insertId
+' references are substituted into a COPY of the bindings (the prepared
+' bindings stay untouched), a missing referenced insert id is 409 batch_failed,
+' and a mismatched expect.affected is 409 batch_failed. Returns
+' { error, status, code, title, body } where body is the step result
+' { affected [, insertId] }.
+Function JaV3ExecuteBatchStep(conn, sql, bindings, results, stepIndex, config, expectAffected)
+    Dim res, execBindings, refName, refIndex, resultBody, execRes
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    res.Add "error", ""
+    res.Add "status", 500
+    res.Add "code", "server_error"
+    res.Add "title", "Server error"
+
+    Set execBindings = Server.CreateObject("Scripting.Dictionary")
+    Dim bk, copiedValue
+    For Each bk In bindings.Keys
+        ' A temp variable first: a Dictionary item cannot be a ByRef argument.
+        ' Shallow copy on purpose: the array-elements Dictionaries are only
+        ' read by JaV3BuildCommand, never mutated.
+        JaAssign copiedValue, bindings(bk)
+        execBindings.Add CStr(bk), copiedValue
+    Next
+
+    ' Substitute each "__refs_<name>" with the referenced step's insertId.
+    For Each bk In bindings.Keys
+        If Left(CStr(bk), 7) = "__refs_" Then
+            refName = Mid(CStr(bk), 8)
+            refIndex = CLng(bindings(bk))
+            If refIndex < 0 Then
+                res("error") = "parameter " & refName & " references step " & CStr(refIndex) & ", which is not earlier"
+                res("status") = 409
+                res("code") = "batch_failed"
+                res("title") = "Batch failed"
+                Set JaV3ExecuteBatchStep = res
+                Exit Function
+            End If
+            If refIndex >= CInt(results("__count")) Then
+                res("error") = "parameter " & refName & " references step " & CStr(refIndex) & ", which reported no insert id"
+                res("status") = 409
+                res("code") = "batch_failed"
+                res("title") = "Batch failed"
+                Set JaV3ExecuteBatchStep = res
+                Exit Function
+            End If
+            Dim refBody
+            Set refBody = results(CStr(refIndex))
+            If Not refBody.Exists("insertId") Then
+                res("error") = "parameter " & refName & " references step " & CStr(refIndex) & ", which reported no insert id"
+                res("status") = 409
+                res("code") = "batch_failed"
+                res("title") = "Batch failed"
+                Set JaV3ExecuteBatchStep = res
+                Exit Function
+            End If
+            execBindings.Add ":" & refName, refBody("insertId")
+        End If
+    Next
+
+    Set execRes = JaV3ExecuteWrite(conn, sql, execBindings, config)
+    If execRes("error") <> "" Then
+        res("error") = execRes("error")
+        Set JaV3ExecuteBatchStep = res
+        Exit Function
+    End If
+    Set resultBody = execRes("body")
+
+    ' A step reports insertId only when it itself inserted. The @@IDENTITY
+    ' fallback is connection-scoped, so inside a batch it would report an
+    ' earlier step's id after an UPDATE/DELETE; drop it unless this step's
+    ' statement is an INSERT/REPLACE (contract B.2.3). SQL Server's
+    ' SCOPE_IDENTITY path already returns Null for non-inserts, so removing
+    ' a reported id there changes nothing.
+    Dim firstKeyword
+    firstKeyword = JaV3SqlFirstKeyword(sql)
+    If firstKeyword <> "insert" Then
+        If firstKeyword <> "replace" Then
+            If resultBody.Exists("insertId") Then resultBody.Remove "insertId"
+        End If
+    End If
+
+    If expectAffected >= 0 Then
+        If CLng(resultBody("affected")) <> expectAffected Then
+            res("error") = "step " & CStr(stepIndex) & " affected " & CStr(resultBody("affected")) & " rows, expected " & CStr(expectAffected)
+            res("status") = 409
+            res("code") = "batch_failed"
+            res("title") = "Batch failed"
+            Set JaV3ExecuteBatchStep = res
+            Exit Function
+        End If
+    End If
+
+    res.Add "body", resultBody
+    Set JaV3ExecuteBatchStep = res
+End Function
+
+' Batch variant of JaV3BindParams (B.2.3): a `{ "$insertId": k }` object is
+' the one object allowed as a scalar parameter value. It is recorded under
+' "__refs_<name>" -> k in the bindings and bound NOWHERE (the placeholder gets
+' its value at execution time from JaV3ExecuteBatchStep); a reference to a
+' later step, to the step itself, or beyond the batch is refused (400) before
+' anything runs, as is a reference for an array parameter. Every other rule is
+' JaV3BindParams verbatim.
+Function JaV3BindParamsBatch(config, queryDef, paramsObj, sql, serverParams, stepIndex)
+    Set JaV3BindParamsBatch = JaV3BindParams2(config, queryDef, paramsObj, sql, serverParams, True, stepIndex)
+End Function
+
 ' Validates and binds named parameters (B.4). Client names come from the
 ' query's "params" list and the request; server names come from the query's
 ' "server_params" list and the auth hook's supplied values only. A client-sent
@@ -238,10 +658,19 @@ End Function
 ' (400). An array_params name outside "params" (or in "server_params") is a
 ' configuration error (500); server parameters stay scalar.
 '
+' When allowRefs is True (batch steps, B.2.3) a scalar value may instead be a
+' `{ "$insertId": k }` object naming an earlier step; it is recorded under
+' "__refs_<name>" in bindings and not bound (JaV3ExecuteBatchStep substitutes
+' the referenced step's insert id into a copy at execution time).
+'
 ' Returns { error, status, code, title, bindings } where bindings maps
 ' ":name" -> value (or the elements Dictionary for an array parameter);
 ' status/code/title are set only for the 403/500 refusals.
 Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
+    Set JaV3BindParams = JaV3BindParams2(config, queryDef, paramsObj, sql, serverParams, False, -1)
+End Function
+
+Function JaV3BindParams2(config, queryDef, paramsObj, sql, serverParams, allowRefs, stepIndex)
     Dim res, declared, serverDeclared, arrayDeclared, supplied, i, keyName, valueRaw, bindings, placeholderNames
     Dim maxIn, elements
     Set res = Server.CreateObject("Scripting.Dictionary")
@@ -265,7 +694,7 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
             res("code") = "server_error"
             res("title") = "Server error"
             res.Add "bindings", bindings
-            Set JaV3BindParams = res
+            Set JaV3BindParams2 = res
             Exit Function
         End If
     Next
@@ -277,7 +706,7 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
             res("code") = "server_error"
             res("title") = "Server error"
             res.Add "bindings", bindings
-            Set JaV3BindParams = res
+            Set JaV3BindParams2 = res
             Exit Function
         End If
     Next
@@ -289,7 +718,7 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
     Else
         res("error") = "params must be an object"
         res.Add "bindings", bindings
-        Set JaV3BindParams = res
+        Set JaV3BindParams2 = res
         Exit Function
     End If
 
@@ -298,17 +727,24 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
         If JaV3NameInList(CStr(k), serverDeclared) Then
             res("error") = "server-supplied parameter must not be sent: " & CStr(k)
             res.Add "bindings", bindings
-            Set JaV3BindParams = res
+            Set JaV3BindParams2 = res
             Exit Function
         End If
         If Not JaV3NameInList(CStr(k), declared) Then
             res("error") = "unknown parameter: " & CStr(k)
             res.Add "bindings", bindings
-            Set JaV3BindParams = res
+            Set JaV3BindParams2 = res
             Exit Function
         End If
         JaAssign valueRaw, supplied(k)
         If JaV3NameInList(CStr(k), arrayDeclared) Then
+            ' A $insertId reference is valid only for scalar parameters.
+            If allowRefs And JaIsDict(valueRaw) Then
+                res("error") = "parameter " & CStr(k) & " is an array parameter and cannot carry a $insertId reference"
+                res.Add "bindings", bindings
+                Set JaV3BindParams2 = res
+                Exit Function
+            End If
             ' An array parameter: a JSON array of scalars, bounded by the
             ' same filters.max_in_values as the in/notin filters. Stored as
             ' an elements Dictionary; JaV3BuildCommand expands each :name
@@ -316,7 +752,7 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
             If Not IsArray(valueRaw) Then
                 res("error") = "parameter " & CStr(k) & " must be an array"
                 res.Add "bindings", bindings
-                Set JaV3BindParams = res
+                Set JaV3BindParams2 = res
                 Exit Function
             End If
             Set elements = Server.CreateObject("Scripting.Dictionary")
@@ -324,7 +760,7 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
             If Not JaCollectScalarArray(valueRaw, elements) Then
                 res("error") = "parameter " & CStr(k) & " elements must be scalar"
                 res.Add "bindings", bindings
-                Set JaV3BindParams = res
+                Set JaV3BindParams2 = res
                 Exit Function
             End If
             maxIn = 100
@@ -337,14 +773,32 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
             If CInt(elements("__count")) < 1 Or CInt(elements("__count")) > maxIn Then
                 res("error") = "parameter " & CStr(k) & " must hold 1 to " & maxIn & " values"
                 res.Add "bindings", bindings
-                Set JaV3BindParams = res
+                Set JaV3BindParams2 = res
                 Exit Function
             End If
             bindings.Add "__array_" & CStr(k), elements
+        ElseIf allowRefs And JaIsDict(valueRaw) Then
+            ' Batch $insertId reference (B.2.3): recorded, not bound. The
+            ' referenced step must be earlier; anything else is refused now.
+            Dim refIndex
+            refIndex = JaV3InsertRefIndex(valueRaw)
+            If refIndex < 0 Then
+                res("error") = "parameter " & CStr(k) & " is not a valid $insertId reference"
+                res.Add "bindings", bindings
+                Set JaV3BindParams2 = res
+                Exit Function
+            End If
+            If refIndex >= stepIndex Then
+                res("error") = "parameter " & CStr(k) & " references step " & CStr(refIndex) & ", which is not earlier"
+                res.Add "bindings", bindings
+                Set JaV3BindParams2 = res
+                Exit Function
+            End If
+            bindings.Add "__refs_" & CStr(k), refIndex
         ElseIf Not JaIsScalar(valueRaw) Then
             res("error") = "parameter " & CStr(k) & " must be a scalar"
             res.Add "bindings", bindings
-            Set JaV3BindParams = res
+            Set JaV3BindParams2 = res
             Exit Function
         Else
             bindings.Add ":" & CStr(k), valueRaw
@@ -356,7 +810,7 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
         If Not supplied.Exists(keyName) Then
             res("error") = "missing declared parameter: " & keyName
             res.Add "bindings", bindings
-            Set JaV3BindParams = res
+            Set JaV3BindParams2 = res
             Exit Function
         End If
     Next
@@ -373,7 +827,7 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
             res("code") = "forbidden"
             res("title") = "Forbidden"
             res.Add "bindings", bindings
-            Set JaV3BindParams = res
+            Set JaV3BindParams2 = res
             Exit Function
         End If
         If Not JaIsDict(serverParams) Then
@@ -382,7 +836,7 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
             res("code") = "forbidden"
             res("title") = "Forbidden"
             res.Add "bindings", bindings
-            Set JaV3BindParams = res
+            Set JaV3BindParams2 = res
             Exit Function
         End If
         If Not serverParams.Exists(keyName) Then
@@ -391,7 +845,7 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
             res("code") = "forbidden"
             res("title") = "Forbidden"
             res.Add "bindings", bindings
-            Set JaV3BindParams = res
+            Set JaV3BindParams2 = res
             Exit Function
         End If
         JaAssign valueRaw, serverParams(keyName)
@@ -401,7 +855,7 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
             res("code") = "forbidden"
             res("title") = "Forbidden"
             res.Add "bindings", bindings
-            Set JaV3BindParams = res
+            Set JaV3BindParams2 = res
             Exit Function
         End If
         bindings.Add ":" & keyName, valueRaw
@@ -413,13 +867,84 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
         If Not JaV3NameInList(keyName, declared) And Not JaV3NameInList(keyName, serverDeclared) Then
             res("error") = "sql placeholder :" & keyName & " is not a declared parameter"
             res.Add "bindings", bindings
-            Set JaV3BindParams = res
+            Set JaV3BindParams2 = res
             Exit Function
         End If
     Next
 
     res.Add "bindings", bindings
-    Set JaV3BindParams = res
+    Set JaV3BindParams2 = res
+End Function
+
+' The first SQL keyword of a statement, lowercased, after leading whitespace
+' and comments (-- line comments, # line comments, C-style block comments).
+' Returns "" when no keyword is found. Used by the batch insert-id rule
+' (contract B.2.3): only INSERT/REPLACE steps may report a connection-scoped
+' insert id.
+Function JaV3SqlFirstKeyword(sql)
+    Dim s, i, ch, startPos, endPos
+    JaV3SqlFirstKeyword = ""
+    s = CStr(sql)
+    i = 1
+    Do While i <= Len(s)
+        ch = Mid(s, i, 1)
+        If ch = " " Or ch = vbTab Or ch = vbCr Or ch = vbLf Then
+            i = i + 1
+        ElseIf ch = "#" Then
+            i = i + 1
+            Do While i <= Len(s) And Mid(s, i, 1) <> vbLf
+                i = i + 1
+            Loop
+        ElseIf ch = "-" And i < Len(s) And Mid(s, i + 1, 1) = "-" Then
+            i = i + 2
+            Do While i <= Len(s) And Mid(s, i, 1) <> vbLf
+                i = i + 1
+            Loop
+        ElseIf ch = "/" And i < Len(s) And Mid(s, i + 1, 1) = "*" Then
+            endPos = InStr(i + 2, s, "*/")
+            If endPos = 0 Then Exit Function
+            i = endPos + 2
+        Else
+            Exit Do
+        End If
+    Loop
+    startPos = i
+    Do While i <= Len(s)
+        ch = Mid(s, i, 1)
+        If (ch >= "a" And ch <= "z") Or (ch >= "A" And ch <= "Z") Or ch = "_" Then
+            i = i + 1
+        Else
+            Exit Do
+        End If
+    Loop
+    If i > startPos Then
+        JaV3SqlFirstKeyword = LCase(Mid(s, startPos, i - startPos))
+    End If
+End Function
+
+' The step index of a `{ "$insertId": k }` object, or -1 when it is not
+' exactly that shape (the one object a batch step parameter may carry).
+Function JaV3InsertRefIndex(value)
+    Dim k, raw
+    JaV3InsertRefIndex = -1
+    If Not JaIsDict(value) Then Exit Function
+    If value.Count <> 1 Then Exit Function
+    If Not value.Exists("$insertId") Then Exit Function
+    JaAssign raw, value("$insertId")
+    If IsNull(raw) Or IsEmpty(raw) Then Exit Function
+    If IsObject(raw) Then Exit Function
+    If IsArray(raw) Then Exit Function
+    On Error Resume Next
+    k = CLng(raw)
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+    If CDbl(raw) <> CDbl(k) Then Exit Function
+    If k < 0 Then Exit Function
+    JaV3InsertRefIndex = k
 End Function
 
 Function JaV3NameInList(nameValue, list)

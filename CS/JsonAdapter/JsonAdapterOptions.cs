@@ -202,7 +202,8 @@ public sealed class JaError(
     string logDetail = "",
     int status = 200,
     string? problemCode = null,
-    int? problemStatus = null)
+    int? problemStatus = null,
+    int? step = null)
     : Exception(logDetail.Length > 0 ? logDetail : clientMessage)
 {
     public string ClientMessage { get; } = clientMessage;
@@ -216,4 +217,7 @@ public sealed class JaError(
 
     /// <summary>The v3 HTTP status; defaults to Status when unset.</summary>
     public int? ProblemStatus { get; } = problemStatus;
+
+    /// <summary>Batch failures only (contract B.2.3): the zero-based failing step index, emitted as the problem body's step field when set.</summary>
+    public int? Step { get; } = step;
 }
