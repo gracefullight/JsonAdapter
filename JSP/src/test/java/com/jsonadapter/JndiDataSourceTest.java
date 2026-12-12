@@ -163,7 +163,7 @@ public class JndiDataSourceTest {
     }
 
     /** Hands out real H2 connections and counts borrows/returns. */
-    static final class FakeDataSource implements DataSource {
+    static class FakeDataSource implements DataSource {
         private final String url;
         private final String user;
         private final String password;
