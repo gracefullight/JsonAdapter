@@ -936,7 +936,7 @@ final class V3Test extends TestCase
         $hook = static fn (): array => ['allow' => true, 'params' => ['userId' => 2]];
         $config = $this->config(['auth' => ['hook' => $hook]]);
         [$status, $body] = $this->write($config, '{"batch":['
-            . '{"name":"deactivateUsers","params":{"ids":[3]},'
+            . '{"name":"deactivateUsers","params":{"ids":[3]}},'
             . '{"name":"renameOwnUser","params":{"name":"robert"}}'
             . ']}');
         self::assertSame(200, $status);

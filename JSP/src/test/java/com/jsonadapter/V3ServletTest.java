@@ -76,6 +76,10 @@ public class V3ServletTest {
         host.queries.put("noFilterUsers", v3Query("read", "SELECT id, name FROM users", List.of(), List.of()));
         host.queries.put("insertUser", v3Query("write", "INSERT INTO users (name, age) VALUES (:name, :age)", List.of("name", "age"), List.of()));
         host.queries.put("renameUser", v3Query("write", "UPDATE users SET name = :name WHERE id = :id", List.of("name", "id"), List.of()));
+        // Batch rollback fixtures: a duplicate-PK insert fails at the database,
+        // and a DELETE reports no generated key in H2 (an UPDATE would).
+        host.queries.put("insertUserWithId", v3Query("write", "INSERT INTO users (id, name, age) VALUES (:id, :name, :age)", List.of("id", "name", "age"), List.of()));
+        host.queries.put("deleteUser", v3Query("write", "DELETE FROM users WHERE id = :id", List.of("id"), List.of()));
         AdapterConfig.QueryConfig own = v3Query("read", "SELECT id, name, age FROM users WHERE id = :userId", List.of(), List.of());
         own.serverParams.add("userId");
         host.queries.put("getOwnUser", own);
@@ -567,11 +571,12 @@ public class V3ServletTest {
 
     @Test
     void batchRollsBackWhenAStepFails() throws Exception {
-        // Step 1 (index 1) violates NOT NULL on name; step 0's row must be gone.
+        // Step 1 (index 1) violates the primary key at the database; step 0's
+        // row must be gone.
         JsonNode body = invoke("POST", null,
                 "{\"batch\":["
                         + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
-                        + "{\"name\":\"insertUser\",\"params\":{\"name\":null,\"age\":23}}"
+                        + "{\"name\":\"insertUserWithId\",\"params\":{\"id\":1,\"name\":\"frank\",\"age\":23}}"
                         + "]}");
         assertProblem(body, 500, "server_error");
         assertEquals(1, body.get("step").asInt());
@@ -606,17 +611,17 @@ public class V3ServletTest {
 
     @Test
     void batchMissingReferencedInsertIdRollsBackWith409() throws Exception {
-        // Step 0 is an UPDATE: it reports no insert id, so step 1's reference
-        // cannot bind and the batch rolls back.
+        // Step 0 is a DELETE: it reports no insert id, so step 1's reference
+        // cannot bind and the batch rolls back (carol is still there).
         JsonNode body = invoke("POST", null,
                 "{\"batch\":["
-                        + "{\"name\":\"renameUser\",\"params\":{\"name\":\"robert\",\"id\":2}},"
+                        + "{\"name\":\"deleteUser\",\"params\":{\"id\":3}},"
                         + "{\"name\":\"renameUser\",\"params\":{\"name\":\"x\",\"id\":{\"$insertId\":0}}}"
                         + "]}");
         assertProblem(body, 409, "batch_failed");
         assertEquals(1, body.get("step").asInt());
-        JsonNode bob = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":2}"), null);
-        assertEquals("bob", field(bob.get("data").get(0), "name").asText());
+        JsonNode carol = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":3}"), null);
+        assertEquals("carol", field(carol.get("data").get(0), "name").asText());
     }
 
     @Test

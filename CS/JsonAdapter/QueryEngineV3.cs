@@ -729,7 +729,10 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         {
             try
             {
-                prepared.Add(await PrepareBatchStepAsync(http, method, steps[index], index, cancellationToken, ref connectionName, ref connectionOptions));
+                var preparedStep = await PrepareBatchStepAsync(http, method, steps[index], index, connectionName, cancellationToken);
+                prepared.Add(preparedStep.Step);
+                connectionName = preparedStep.ConnectionName;
+                connectionOptions = preparedStep.ConnectionOptions;
             }
             catch (JaError e) when (e.Step is null)
             {
@@ -801,9 +804,11 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// <summary>
     /// Phase 1 of one batch step: shape checks, allowlist/kind/{filters}
     /// resolution, the shared-connection rule, the per-step auth hook and
-    /// parameter validation (with $insertId references recorded).
+    /// parameter validation (with $insertId references recorded). Returns the
+    /// prepared step plus the batch's shared connection name/options (resolved
+    /// from the first step, then enforced for every later one).
     /// </summary>
-    private async Task<PreparedBatchStep> PrepareBatchStepAsync(HttpContext http, string method, object? stepValue, int index, CancellationToken cancellationToken, ref string? connectionName, ref JsonAdapterConnectionOptions? connectionOptions)
+    private async Task<(PreparedBatchStep Step, string ConnectionName, JsonAdapterConnectionOptions? ConnectionOptions)> PrepareBatchStepAsync(HttpContext http, string method, object? stepValue, int index, string? sharedConnectionName, CancellationToken cancellationToken)
     {
         if (stepValue is not Dictionary<string, object?> step)
         {
@@ -843,7 +848,9 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             // database as literal text. Refuse it as the configuration error it is.
             throw new JaError("server error", $"write query {name} must not contain a {{filters}} marker", 500, "server_error");
         }
-        if (connectionName is null)
+        string connectionName;
+        JsonAdapterConnectionOptions? connectionOptions = null;
+        if (sharedConnectionName is null)
         {
             connectionName = queryDef.Connection;
             if (!config.V3.Connections.TryGetValue(connectionName, out connectionOptions))
@@ -851,9 +858,13 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 throw new JaError("server error", $"query {name} names no configured connection", 500, "server_error");
             }
         }
-        else if (queryDef.Connection != connectionName)
+        else if (queryDef.Connection != sharedConnectionName)
         {
             throw new JaError("bad request", "all batch steps must use the same connection", 400, "bad_request");
+        }
+        else
+        {
+            connectionName = sharedConnectionName;
         }
 
         var serverParams = await AuthorizeAsync(http, method, "write", name, cancellationToken);
@@ -883,6 +894,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
 
         var validated = ValidateParameters(name, queryDef, requestParams, serverParams, index);
-        return new PreparedBatchStep(queryDef.Sql, validated.Bindings, validated.ArrayValues, validated.InsertIdRefs, expectedAffected);
+        var step = new PreparedBatchStep(queryDef.Sql, validated.Bindings, validated.ArrayValues, validated.InsertIdRefs, expectedAffected);
+        return (step, connectionName, connectionOptions);
     }
 }

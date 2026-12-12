@@ -363,13 +363,21 @@ describe('v3 batch wire format', () => {
   });
 
   it('types steps, expect and insert-id references at compile time', async () => {
-    const steps: Db['batch'] extends never ? never : Parameters<Db['batch']>[0] = [
+    const steps: Db['batch'] extends never
+      ? never
+      : Parameters<Db['batch']>[0] = [
       { name: 'a' },
-      { name: 'b', params: { id: { $insertId: 0 }, ids: [1, 2] }, expect: { affected: 1 } },
+      {
+        name: 'b',
+        params: { id: { $insertId: 0 }, ids: [1, 2] },
+        expect: { affected: 1 },
+      },
     ];
     const result = db.batch(steps);
     await tick();
-    fetchMock.responses[0].resolve(jsonResponse({ results: [{ affected: 1 }, { affected: 1 }] }));
+    fetchMock.responses[0].resolve(
+      jsonResponse({ results: [{ affected: 1 }, { affected: 1 }] }),
+    );
     await expect(result).resolves.toEqual([{ affected: 1 }, { affected: 1 }]);
   });
 });

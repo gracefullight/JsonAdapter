@@ -2,8 +2,8 @@ export { JsonAdapterError } from './error';
 export type {
   BatchExpect,
   BatchOptions,
-  BatchParamValue,
   BatchParams,
+  BatchParamValue,
   BatchStep,
   InsertIdRef,
   QueryParams,
