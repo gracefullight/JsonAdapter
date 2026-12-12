@@ -231,7 +231,7 @@ public class V3ServletTest {
                 "{\"read\":{\"name\":\"listUsers\",\"page\":1,\"total\":\"false\"}}",
                 "{\"read\":{\"name\":\"listUsers\",\"page\":1.5}}")) {
             FakeServletSupport.FakeResponse resp = invokeRaw("POST", null, raw, Map.of("X-JA-Version", "3"));
-            assertEquals(400, resp.status(), raw);
+            assertEquals(400, resp.getStatus(), raw);
             assertProblem(MAPPER.readTree(resp.body()), 400, "bad_request");
         }
     }
@@ -240,7 +240,7 @@ public class V3ServletTest {
     void writeQueryInABodyReadIs405() throws Exception {
         FakeServletSupport.FakeResponse resp = invokeRaw("POST", null,
                 "{\"read\":{\"name\":\"renameUser\",\"params\":{\"name\":\"x\",\"id\":1}}}", Map.of("X-JA-Version", "3"));
-        assertEquals(405, resp.status());
+        assertEquals(405, resp.getStatus());
         assertProblem(MAPPER.readTree(resp.body()), 405, "wrong_method");
     }
 
@@ -250,7 +250,7 @@ public class V3ServletTest {
                 "{\"read\":{\"name\":\"getUser\",\"params\":{\"id\":1}},\"name\":\"renameUser\"}",
                 "{\"reads\":[{\"name\":\"getUser\",\"params\":{\"id\":1}}],\"uploads\":[{\"path\":\"/x.png\"}]}")) {
             FakeServletSupport.FakeResponse resp = invokeRaw("POST", null, raw, Map.of("X-JA-Version", "3"));
-            assertEquals(400, resp.status(), raw);
+            assertEquals(400, resp.getStatus(), raw);
             assertProblem(MAPPER.readTree(resp.body()), 400, "bad_request");
         }
     }
@@ -275,7 +275,7 @@ public class V3ServletTest {
                 "{\"reads\":{\"name\":\"getUser\"}}",
                 "{\"reads\":[{\"name\":\"getUser\",\"params\":{\"id\":1}},\"nope\"]}")) {
             FakeServletSupport.FakeResponse resp = invokeRaw("POST", null, raw, Map.of("X-JA-Version", "3"));
-            assertEquals(400, resp.status(), raw);
+            assertEquals(400, resp.getStatus(), raw);
             assertProblem(MAPPER.readTree(resp.body()), 400, "bad_request");
         }
     }

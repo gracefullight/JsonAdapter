@@ -328,7 +328,7 @@ export async function queryAll(
   options?: QueryAllOptions,
 ): Promise<QueryAllResult[]> {
   const opts = options || {};
-  const { body } = await send<{ results: QueryAllResult[] }>({
+  const body = await send<{ results: QueryAllResult[] }>({
     method: 'POST',
     url: queryEndpoint(),
     body: JSON.stringify({ reads: entries }),

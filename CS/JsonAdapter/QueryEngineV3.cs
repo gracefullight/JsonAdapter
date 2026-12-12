@@ -271,11 +271,13 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         {
             throw new JaError("server error", $"query {name} declares no valid kind", 500, "server_error");
         }
-        // A body read legitimately arrives over POST (contract B.2.5); every
-        // other method/kind pairing keeps its existing rule — including a
-        // read query sent as a single write, which stays 405.
+        // A body read legitimately arrives over POST (contract B.2.5) — but
+        // only for a read query: naming a write query in `read` is 405, the
+        // way a write called with GET is refused, never a write execution.
+        // Every other method/kind pairing keeps its existing rule, including
+        // a read query sent as a single write, which stays 405.
         var expectedMethod = kind == "read" && !isBodyRead ? "GET" : "POST";
-        if (method != expectedMethod)
+        if (method != expectedMethod || (isBodyRead && kind != "read"))
         {
             throw new JaError("wrong method", $"{kind} query {name} called with {method}", 405, "wrong_method");
         }
