@@ -19,7 +19,9 @@ const TRACKING_SOURCES = [
 ];
 
 function readSource(relPath: string): string {
-  return readFileSync(new URL(`../${relPath}`, import.meta.url), 'utf8');
+  // process.cwd(), not import.meta.url: under the jsdom test environment
+  // import.meta.url is not a file URL, so URL-based reads fail in CI.
+  return readFileSync(`${process.cwd()}/${relPath}`, 'utf8');
 }
 
 describe('upload tracking portability (contract B.9)', () => {
