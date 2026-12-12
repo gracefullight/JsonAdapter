@@ -15,8 +15,11 @@ declare(strict_types=1);
  */
 
 if (PHP_SAPI !== 'cli') {
-    fwrite(STDERR, "check-config.php runs from the command line only.\n");
-    exit(2);
+    // STDERR does not exist outside the CLI SAPI; answer a plain 404 with no
+    // output instead of a fatal error if this file is ever reached by a web
+    // request.
+    http_response_code(404);
+    exit;
 }
 
 $configPath = $argv[1] ?? null;

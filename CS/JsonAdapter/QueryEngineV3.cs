@@ -239,14 +239,17 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 // read would silently widen.
                 throw new JaError("bad request", $"query {name} does not accept filters", 400, "bad_request");
             }
-            // A declared name colliding with an engine-generated one (the
-            // ja_f filter bindings above all) would be overwritten silently
-            // when the filter bindings merge; refuse it as the configuration
-            // error it is. V3ConfigCheck.ParamNameReserved is the shared
-            // predicate (the configuration check reports the same names).
-            if (requestParams.Keys.Any(key => V3ConfigCheck.ParamNameReserved(key)))
+            // A declared name colliding with a filter binding this branch
+            // generates would be overwritten silently when the filter
+            // bindings merge; refuse it as the configuration error it is.
+            // This stays the ja_f guard the branch always had, narrowed to
+            // the real generated shapes (V3ConfigCheck.FilterParamNameReserved);
+            // ja_limit/ja_offset/ja_a… names are left to the configuration
+            // check's report, so this refusal is no wider than before and a
+            // filtered read declaring one keeps answering as it always did.
+            if (requestParams.Keys.Any(key => V3ConfigCheck.FilterParamNameReserved(key)))
             {
-                throw new JaError("server error", "a parameter name collides with a name the engine generates (ja_f…, ja_limit, ja_offset, ja_a…)", 500, "server_error");
+                throw new JaError("server error", "a parameter name collides with a filter binding the engine generates (ja_f…)", 500, "server_error");
             }
             var (filterFragment, filterBindings) = BuildFilters(allowed, rawFilters, Math.Max(1, config.Filters.MaxInValues));
             fragment = filterFragment;

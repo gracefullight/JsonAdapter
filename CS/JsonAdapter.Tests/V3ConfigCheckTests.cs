@@ -194,6 +194,45 @@ public sealed class V3ConfigCheckTests
     }
 
     [Fact]
+    public async Task FilteredReadDeclaringJaLimitStillAnswers200()
+    {
+        // The configuration check reports a declared ja_limit parameter, but
+        // the request path must not change: before the check, a filtered
+        // read declaring ja_limit answered 200 (only ja_f… names were
+        // refused), and it still does. The narrowed guard refuses only the
+        // filter-binding family this branch actually generates.
+        using var harness = new AdapterHarness(extraConfig: new Dictionary<string, string?>
+        {
+            ["JsonAdapter:V3:Queries:v3FilteredLimit:Kind"] = "read",
+            ["JsonAdapter:V3:Queries:v3FilteredLimit:Connection"] = "main",
+            ["JsonAdapter:V3:Queries:v3FilteredLimit:Sql"] = "SELECT id, name FROM users WHERE age > :ja_limit AND {filters} ORDER BY id",
+            ["JsonAdapter:V3:Queries:v3FilteredLimit:Params:0"] = "ja_limit",
+            ["JsonAdapter:V3:Queries:v3FilteredLimit:Filters:0"] = "name",
+        });
+
+        var (status, body) = await V3Http.GetAsync(harness.Client,
+            ("name", "v3FilteredLimit"),
+            ("params", """{"ja_limit":25}"""),
+            ("filter", """[{"column":"name","op":"eq","value":"alice"}]"""));
+
+        Assert.Equal(200, status);
+        Assert.Equal("alice", (string?)((System.Text.Json.Nodes.JsonObject)((System.Text.Json.Nodes.JsonArray)body["data"]!)[0]!)["name"]);
+
+        // The same declaration is still reported by the configuration check.
+        var options = ValidOptions();
+        options.V3.Queries["v3FilteredLimit"] = new JsonAdapterV3QueryOptions
+        {
+            Kind = "read",
+            Connection = "main",
+            Sql = "SELECT id, name FROM users WHERE age > :ja_limit AND {filters} ORDER BY id",
+            Params = ["ja_limit"],
+            Filters = ["name"],
+        };
+        Assert.Contains("v3FilteredLimit: parameter ja_limit collides with a name the engine generates.",
+            V3ConfigCheck.Check(options));
+    }
+
+    [Fact]
     public async Task StartupLogsProblemsAtErrorLevelAndDoesNotStopTheApplication()
     {
         var logs = new CapturingLoggerProvider();

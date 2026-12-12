@@ -83,15 +83,20 @@ public static partial class V3ConfigCheck
     /// refuses when a filtered read carries one, and the paging bindings it
     /// adds under those two exact names.
     /// </summary>
-    internal static bool ParamNameReserved(string name)
-    {
-        if (name is "ja_limit" or "ja_offset")
-        {
-            return true;
-        }
-        return Regex.IsMatch(name, @"^ja_f\d+(?:[ab]|_\d+)?$")
-            || Regex.IsMatch(name, @"^ja_a\d+_\d+$");
-    }
+    internal static bool ParamNameReserved(string name) =>
+        name is "ja_limit" or "ja_offset" || FilterParamNameReserved(name) || Regex.IsMatch(name, @"^ja_a\d+_\d+$");
+
+    /// <summary>
+    /// True when a name collides with a filter binding QueryEngineV3.BuildFilters
+    /// generates (ja_f&lt;digits&gt;, plus BETWEEN/IN splits ja_f0a/ja_f0b/ja_f0_0
+    /// in the shared families). This is the request path's refusal only: it
+    /// stays no wider than the ja_f guard the branch always had (narrowed to
+    /// the real generated shapes), so a filtered read declaring ja_limit,
+    /// ja_offset or a ja_a… name — reported by the configuration check —
+    /// keeps answering as before instead of becoming a new 500.
+    /// </summary>
+    internal static bool FilterParamNameReserved(string name) =>
+        Regex.IsMatch(name, @"^ja_f\d+(?:[ab]|_\d+)?$");
 
     /// <summary>
     /// The complete list of v3 configuration problems: one plain sentence

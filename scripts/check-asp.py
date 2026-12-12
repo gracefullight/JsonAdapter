@@ -485,9 +485,18 @@ else:
         ("JaLog config,", "each problem must be written with JaLog"),
         ("v3 configuration problem", "problems must be logged as v3 configuration problems"),
         ("JaV3CheckConfig(config)", "the once-wrapper must run JaV3CheckConfig"),
+        ("Fast path:", "the flag must be read without the lock first (later requests must not take Application.Lock every time)"),
     ):
         if needle not in once_body:
             BAD.append(v3_path + ": JaV3CheckConfigOnce: " + why + ": " + needle)
+    # The unlocked fast path must read the flag before Application.Lock
+    # appears, and return at once when it is already set.
+    lock_at = once_body.find("Application.Lock")
+    read_at = once_body.find('flagValue = Application("ja_v3_config_checked")')
+    if read_at < 0 or lock_at < 0 or read_at > lock_at:
+        BAD.append(v3_path + ": JaV3CheckConfigOnce must read the flag without the lock before taking Application.Lock")
+    if "If flagValue = True Then Exit Sub" not in once_body:
+        BAD.append(v3_path + ": JaV3CheckConfigOnce must return at once when the flag is already set (no lock on later requests)")
     # Each error-prone Application call keeps its Err check directly after
     # it (nothing may sit between the call and its check).
     once_lines = [line.split("'", 1)[0].strip() for line in once_body.splitlines()]

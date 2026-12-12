@@ -2268,8 +2268,21 @@ End Function
 Sub JaV3CheckConfigOnce(config)
     Dim flagValue, checked, problems, i, checkErr
     On Error Resume Next
-    ' Application reads/writes need Lock/Unlock so two first requests racing
-    ' after a recycle do not both run the check.
+    ' Fast path: read the flag without the lock first. Once the first
+    ' request has run the check the flag is set for this application
+    ' lifetime, so every later v3 request returns here without ever taking
+    ' the global Application lock. An Err on the unlocked read falls
+    ' through to the locked section below, which re-reads under the lock.
+    flagValue = Application("ja_v3_config_checked")
+    If Err.Number <> 0 Then
+        Err.Clear
+    End If
+    On Error GoTo 0
+    If flagValue = True Then Exit Sub
+    On Error Resume Next
+    ' The flag was unset (or unreadable): take the lock only now, so two
+    ' first requests racing after a recycle do not both run the check. The
+    ' flag is re-read under the lock before anything runs.
     Application.Lock
     If Err.Number <> 0 Then
         Err.Clear
