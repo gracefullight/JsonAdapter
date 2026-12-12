@@ -4,7 +4,10 @@ Extends the inline CI job in .github/workflows/ci.yml with insert_id
 guards: on SQL Server both write engines must run SCOPE_IDENTITY() in the
 same batch as the INSERT (never as a separate statement, which is another
 scope and returns NULL), and the legacy @@IDENTITY follow-up must only run
-outside that SQL Server branch.
+outside that SQL Server branch. It also guards the VBScript short-circuit
+trap: And/Or never short-circuit, so a condition must not combine
+JaIsDict(<name>) with a member call on the same name (<name>.) on one line --
+use nested Ifs instead.
 
 Run: python3 scripts/check-asp.py
 """
@@ -81,7 +84,31 @@ if re.search(r'InStr\([^)]*ConnectionString[^)]*\)\s*>\s*0', exec_text):
 if "JaConnStringValue" not in exec_text:
     BAD.append(exec_path + ": Driver= fallback must read only the Driver= value")
 
+# VBScript does not short-circuit And/Or: a line such as
+#   If Err.Number = 0 And JaIsDict(v) And v.Exists("allow") Then
+# evaluates v.Exists even when JaIsDict(v) is False (a plain True/False hook
+# result), raising "Object required" and refusing every v2 request. A
+# condition must never combine JaIsDict(<name>) with a member call on the
+# same name (<name>.) through And/Or on one line; use nested Ifs.
+for base, _, names in os.walk(ROOT):
+    for name in sorted(names):
+        if not name.endswith(".asp"):
+            continue
+        path = os.path.join(base, name)
+        for lineno, line in enumerate(read_text(path).splitlines(), 1):
+            code = re.sub(r'"(?:[^"]|"")*"', '""', line)
+            code = code.split("'", 1)[0]
+            if not re.search(r"\b(And|Or)\b", code, re.I):
+                continue
+            for var in re.findall(r"JaIsDict\(\s*([A-Za-z_][A-Za-z0-9_]*)", code, re.I):
+                if re.search(r"\b" + re.escape(var) + r"\s*\.", code, re.I):
+                    BAD.append(
+                        path + ":" + str(lineno) + ": JaIsDict(" + var + ") combined with "
+                        + var + ". member call through And/Or on one line; VBScript does "
+                        "not short-circuit, use nested Ifs"
+                    )
+
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP insert_id checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions")

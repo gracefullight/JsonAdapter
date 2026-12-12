@@ -325,8 +325,14 @@ Function JaAuthAllowed(config, method, isWrite)
     ' v2 honours the decision of an allow-with-params result and ignores any
     ' supplied server values, exactly like the bare True form.
     JaAssign v2Result, JaAuthAllow(ctx)
-    If Err.Number = 0 And JaIsDict(v2Result) And v2Result.Exists("allow") Then
-        JaAssign v2Result, v2Result("allow")
+    ' VBScript does not short-circuit And: nested Ifs keep .Exists off a
+    ' plain True/False hook result (which would raise "Object required").
+    If Err.Number = 0 Then
+        If JaIsDict(v2Result) Then
+            If v2Result.Exists("allow") Then
+                JaAssign v2Result, v2Result("allow")
+            End If
+        End If
     End If
     JaAuthAllowed = (v2Result = True)
     If Err.Number <> 0 Then

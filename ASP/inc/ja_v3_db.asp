@@ -305,7 +305,18 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
     ' supplied scalar never runs the query (403 forbidden).
     For i = 0 To UBound(serverDeclared)
         keyName = CStr(serverDeclared(i))
-        If serverParams Is Nothing Or Not JaIsDict(serverParams) Then
+        ' Nested Ifs: VBScript does not short-circuit Or, and JaIsDict on a
+        ' non-object value must never be evaluated.
+        If serverParams Is Nothing Then
+            res("error") = "missing server parameter: " & keyName
+            res("status") = 403
+            res("code") = "forbidden"
+            res("title") = "Forbidden"
+            res.Add "bindings", bindings
+            Set JaV3BindParams = res
+            Exit Function
+        End If
+        If Not JaIsDict(serverParams) Then
             res("error") = "missing server parameter: " & keyName
             res("status") = 403
             res("code") = "forbidden"
