@@ -1804,10 +1804,16 @@ final class V3Test extends TestCase
         $mysql->errorInfo = ['HY000', 3024, 'Query execution was interrupted'];
         self::assertTrue(ja_v3_is_timeout_error($mysql));
 
-        // SQL Server query timeout: error 105 / HY000.
+        // sqlsrv "Query timeout expired": SQLSTATE HYT00.
         $sqlsrv = new PDOException('Query timeout expired');
-        $sqlsrv->errorInfo = ['HY000', 105, 'Query timeout expired'];
+        $sqlsrv->errorInfo = ['HYT00', 0, 'Query timeout expired'];
         self::assertTrue(ja_v3_is_timeout_error($sqlsrv));
+
+        // SQL Server error 105 is "Unclosed quotation mark" -- a syntax
+        // error, never a timeout.
+        $sql105 = new PDOException('Unclosed quotation mark after the character string');
+        $sql105->errorInfo = ['HY000', 105, "Unclosed quotation mark after the character string ''."];
+        self::assertFalse(ja_v3_is_timeout_error($sql105));
 
         // An ordinary failure is never a timeout.
         $other = new PDOException('no such table: users');
@@ -1819,6 +1825,24 @@ final class V3Test extends TestCase
         self::assertTrue(ja_v3_timeout_supported_driver('sqlsrv'));
         self::assertFalse(ja_v3_timeout_supported_driver('sqlite'));
         self::assertFalse(ja_v3_timeout_supported_driver('oci'));
+    }
+
+    public function testTimeoutStatementText(): void
+    {
+        // pgsql: bare milliseconds, no quoting (an unquoted unit suffix
+        // such as 30s is a syntax error in PostgreSQL).
+        self::assertSame('SET LOCAL statement_timeout = 30000', ja_v3_timeout_statement('pgsql', 30, 'select'));
+        self::assertSame('SET LOCAL statement_timeout = 1000', ja_v3_timeout_statement('PgSQL', 1, 'update'));
+        // mysql: SELECTs only, milliseconds.
+        self::assertSame('SET SESSION MAX_EXECUTION_TIME = 30000', ja_v3_timeout_statement('mysql', 30, 'select'));
+        self::assertNull(ja_v3_timeout_statement('mysql', 30, 'update'));
+        self::assertNull(ja_v3_timeout_statement('mysql', 30, ''));
+        // sqlsrv: no SQL statement (the query-timeout attribute carries it).
+        self::assertNull(ja_v3_timeout_statement('sqlsrv', 30, 'select'));
+        // sqlite and unknown drivers: nothing is enforced.
+        self::assertNull(ja_v3_timeout_statement('sqlite', 30, 'select'));
+        self::assertNull(ja_v3_timeout_statement('oci', 30, 'select'));
+        self::assertNull(ja_v3_timeout_statement('', 30, 'select'));
     }
 
     public function testTimeoutResolution(): void

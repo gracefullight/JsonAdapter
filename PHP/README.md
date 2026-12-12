@@ -207,9 +207,10 @@ v3 queries are declared under `v3.queries.<name>` (see
   statements only) and **sqlsrv** (the query-timeout attribute) enforce it;
   **sqlite and every other driver do not** — the configuration check
   reports a limit configured for such a driver as not enforced. A statement
-  stopped by the limit answers `504 timeout` (title `Query timeout`) where
-  the driver reports it distinguishably (pgsql SQLSTATE `57014`, MySQL
-  error 3024, SQL Server error 105); elsewhere it stays `500 server_error`.
+  stopped by the limit answers `504 timeout` (title `Query timeout`) only
+  for these signals: pgsql SQLSTATE `57014`, MySQL driver code `3024`, or
+  sqlsrv SQLSTATE `HYT00` (SQL Server error 105 is a syntax error and never
+  matches); everything else stays `500 server_error`.
   A paged read's COUNT and page query each get the limit; a batch step
   stopped by it rolls the whole batch back and carries its `step`.
 - Every v3 response carries `X-Request-Id`: a request header of 1 to 64

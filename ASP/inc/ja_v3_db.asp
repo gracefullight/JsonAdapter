@@ -3170,29 +3170,20 @@ Function JaV3KeysetColumnsOrError(queryDef)
     res.Add "columns", declared
     Set JaV3KeysetColumnsOrError = res
 ' True when an ADO execution failure reports a command stopped by its
-' CommandTimeout (contract B.3.1) — where the provider can tell it apart:
-' SQL Server error -2 (timeout expired) / 105, the OLE DB timeout HRESULT
-' &H80004005 is deliberately NOT matched (every failure carries it), and
-' the provider-neutral "execution timeout" wording. Anything else keeps
-' the generic 500. timeoutSeconds is the statement's configured limit;
-' 0 (unset) never matches, so an unlimited statement can never become a
-' false 504.
+' CommandTimeout (contract B.3.1) — and only these signals, nothing more:
+' ADO error -2 (SQL Server timeout expired, what CommandTimeout surfaces
+' as), and the provider wording "timeout expired" / "execution timeout"
+' in the error description. SQL Server error 105 is deliberately NOT
+' matched: it is "Unclosed quotation mark after the character string",
+' a syntax error. The OLE DB failure HRESULT is not matched either
+' (every failure carries it). Anything else keeps the generic 500.
+' timeoutSeconds is the statement's configured limit; 0 (unset) never
+' matches, so an unlimited statement can never become a false 504.
 Function JaV3IsTimeoutError(conn, errNumber, errDescription, timeoutSeconds)
     Dim descLow
     JaV3IsTimeoutError = False
     If CLng(timeoutSeconds) <= 0 Then Exit Function
     If CLng(errNumber) = -2 Then
-        JaV3IsTimeoutError = True
-        Exit Function
-    End If
-    ' SQL Server surfaces the expired-timeout error -2 as the native error
-    ' 105 on the connection's Errors collection.
-    On Error Resume Next
-    Dim nativeNum
-    nativeNum = CLng(conn.Errors(0).NativeError)
-    If Err.Number <> 0 Then Err.Clear
-    On Error GoTo 0
-    If nativeNum = 105 Then
         JaV3IsTimeoutError = True
         Exit Function
     End If

@@ -221,8 +221,12 @@ The v3 wire format is specified in
   query each get it; bookkeeping statements never carry it). A statement the
   driver reports as stopped answers `504 timeout` (title `Query timeout`;
   a batch timeout rolls back and carries `step`, a batch-read timeout fails
-  only that entry); where no timeout can be told apart it stays `500`. The
-  configuration check requires positive integers.
+  only that entry). Recognised signals (ADO.NET): a `TimeoutException`
+  anywhere in the inner chain (Npgsql's shape), a provider type whose name
+  contains `TimeoutExpired`, or provider error `-2` (SqlClient) or `3024`
+  (MySQL); SQL Server error 105 is a syntax error and never matches.
+  Anything else stays `500`. The configuration check requires positive
+  integers.
 - Every v3 response carries `X-Request-Id` (contract B.8): a request header
   of 1 to 64 characters from `A-Z a-z 0-9 . _ -` is echoed, anything else
   generates a random id. The same id appears in every log line and in the

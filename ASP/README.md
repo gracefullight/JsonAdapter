@@ -196,7 +196,9 @@ allow the header in `Access-Control-Allow-Headers` wherever
   it; bookkeeping statements never carry it). A statement ADO reports as
   stopped answers `504 timeout` (title `Query timeout`; a batch timeout
   rolls back and carries `step`, a batch-read timeout fails only that
-  entry); where no timeout can be told apart it stays `500`. The
+  entry). Recognised signals (ADO): error `-2`, or the "timeout expired" /
+  "execution timeout" wording; SQL Server error 105 is a syntax error and
+  never matches. Anything else stays `500`. The
   configuration check requires positive whole seconds.
 - Every v3 response carries `X-Request-Id` (contract B.8): a request header
   of 1 to 64 characters from `A-Z a-z 0-9 . _ -` is echoed, anything else

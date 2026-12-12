@@ -1615,8 +1615,19 @@ public class V3ServletTest {
         assertTrue(V3Engine.isTimeoutError(pgsql));
         java.sql.SQLException mysql = new java.sql.SQLException("Query execution was interrupted", "HY000", 3024);
         assertTrue(V3Engine.isTimeoutError(mysql));
-        java.sql.SQLException sqlserver = new java.sql.SQLException("Query timeout expired", "HY000", 105);
+        java.sql.SQLException sqlserver = new java.sql.SQLException("Query timeout expired", "HYT00", 0);
         assertTrue(V3Engine.isTimeoutError(sqlserver));
+        java.sql.SQLException hy008 = new java.sql.SQLException("connection timeout expired", "HY008", 0);
+        assertTrue(V3Engine.isTimeoutError(hy008));
+        // SQLTimeoutException is what setQueryTimeout raises (JDBC 4).
+        assertTrue(V3Engine.isTimeoutError(new java.sql.SQLTimeoutException("query timeout expired")));
+        java.sql.SQLException wrappedTimeout = new java.sql.SQLException("wrapped", "42000", 1);
+        wrappedTimeout.setNextException(new java.sql.SQLTimeoutException("inner timeout"));
+        assertTrue(V3Engine.isTimeoutError(wrappedTimeout));
+        // SQL Server error 105 is "Unclosed quotation mark" -- a syntax
+        // error, never a timeout.
+        java.sql.SQLException sql105 = new java.sql.SQLException("Unclosed quotation mark after the character string ''.", "HY000", 105);
+        assertFalse(V3Engine.isTimeoutError(sql105));
         java.sql.SQLException other = new java.sql.SQLException("Table not found", "42S02", 1146);
         assertFalse(V3Engine.isTimeoutError(other));
         java.sql.SQLException linked = new java.sql.SQLException("wrapped", "42000", 1);

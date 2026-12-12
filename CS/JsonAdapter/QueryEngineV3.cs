@@ -1351,18 +1351,32 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
 
     /// <summary>
     /// True when a provider failure reports a command stopped by its
-    /// CommandTimeout (contract B.3.1) — where the driver can tell it apart:
-    /// SQL Server error 105 / -2 (QueryTimeoutExpiredException is
-    /// Microsoft.Data.SqlClient; matched by type name so no provider
-    /// reference is needed), MySQL error 3024 / timeout exceptions
-    /// (MySqlException carries Number 3024), Npgsql
-    /// CommandTimeoutExpired, and the generic ADO.NET timeout exceptions.
-    /// Anything else keeps the generic 500.
+    /// CommandTimeout (contract B.3.1) — and only these signals, nothing
+    /// more:
+    /// <list type="bullet">
+    /// <item>a <see cref="TimeoutException"/> anywhere in the inner-exception
+    /// chain (Npgsql reports a command timeout as an NpgsqlException
+    /// wrapping a TimeoutException; SqlClient surfaces its timeout
+    /// exceptions the same way);</item>
+    /// <item>a provider exception whose type name contains "TimeoutExpired"
+    /// (matched by name so no provider reference is needed: SqlClient's
+    /// query-timeout exception and Npgsql's CommandTimeoutExpired);</item>
+    /// <item>provider error number -2 (SqlClient's timeout-expired number)
+    /// or 3024 (MySqlException.Number for MAX_EXECUTION_TIME expiry),
+    /// read by reflection without a provider reference.</item>
+    /// </list>
+    /// SQL Server error 105 is deliberately NOT one ("Unclosed quotation
+    /// mark after the character string" — a syntax error). Anything else
+    /// keeps the generic 500.
     /// </summary>
     internal static bool IsTimeoutError(Exception e)
     {
         for (var current = e; current is not null; current = current.InnerException)
         {
+            if (current is TimeoutException)
+            {
+                return true;
+            }
             var typeName = current.GetType().Name;
             if (typeName.Contains("TimeoutExpired", StringComparison.OrdinalIgnoreCase)
                 || typeName is "DbTimeoutException" or "SqlTimeoutException")

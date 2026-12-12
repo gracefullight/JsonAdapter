@@ -157,13 +157,20 @@ info:
       declare one default for all v3 queries; unset means no limit, exactly
       as before. A statement the driver reports as stopped by the limit
       answers `504 timeout` (title `Query timeout`; a batch failure carries
-      its step, a batch-read entry fails alone); where no timeout can be told
-      apart the failure stays `500 server_error`. Enforcement is JDBC
+      its step, a batch-read entry fails alone); where no such signal exists
+      the failure stays `500 server_error`. Enforcement is JDBC
       setQueryTimeout / ADO.NET CommandTimeout / ADO CommandTimeout; PHP/PDO
       uses the database's own mechanism per driver (pgsql statement_timeout
       inside a transaction, mysql MAX_EXECUTION_TIME for SELECTs, the sqlsrv
       query-timeout attribute) and enforces nothing on sqlite and other
-      drivers — the configuration check and the README say so there.
+      drivers — the configuration check and the README say so there. The
+      signals each adapter recognises as a timeout (and only these):
+      JDBC `java.sql.SQLTimeoutException` in the chain, SQLState 57014,
+      HYT00 or HY008, or MySQL error 3024; ADO.NET a `TimeoutException` in
+      the inner chain, a `*TimeoutExpired*` provider type, or error -2 /
+      3024; ADO error -2 or the "timeout expired" / "execution timeout"
+      wording (SQL Server error 105 is a syntax error and never matches);
+      PHP SQLSTATE 57014, MySQL driver code 3024, or SQLSTATE HYT00.
 
   contact:
     name: JsonAdapter

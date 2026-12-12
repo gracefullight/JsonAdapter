@@ -1515,28 +1515,30 @@ public final class V3Engine {
 
     /**
      * True when a JDBC failure reports a statement stopped by a query
-     * timeout (contract B.3.1) — where the driver can tell it apart:
-     * SQLState 57014 (PostgreSQL query_canceled / statement_timeout),
-     * MySQL error 3024 (MAX_EXECUTION_TIME) and SQL Server error 105
-     * (expired query timeout), plus the standard SQLState class for a
-     * query-canceled-by-timeout on drivers that surface only the state.
-     * Anything else keeps the generic 500.
+     * timeout (contract B.3.1) — and only these signals, nothing more:
+     * a {@link java.sql.SQLTimeoutException} anywhere in the chain (what
+     * {@code setQueryTimeout} raises on JDBC 4 drivers, including
+     * mssql-jdbc and MySQL Connector/J), SQLState {@code 57014}
+     * (PostgreSQL query_canceled / statement_timeout), SQLState
+     * {@code HYT00} or {@code HY008} (the ODBC timeout states; SQL
+     * Server's "Query timeout expired" arrives as HYT00), and vendor
+     * error {@code 3024} (MySQL MAX_EXECUTION_TIME). SQL Server error
+     * 105 is deliberately NOT one ("Unclosed quotation mark after the
+     * character string" — a syntax error). Anything else keeps the
+     * generic 500.
      */
     static boolean isTimeoutError(SQLException e) {
+        if (e instanceof java.sql.SQLTimeoutException) {
+            return true;
+        }
         for (SQLException current = e; current != null; current = current.getNextException()) {
-            String state = current.getSQLState();
-            int code = current.getErrorCode();
-            if ("57014".equals(state) || code == 3024 || code == 57014 || code == 105) {
+            if (current instanceof java.sql.SQLTimeoutException) {
                 return true;
             }
-            // SQL Server's timeout arrives with SQLState HY000 and error
-            // 105 on most drivers; the message shape is the fallback some
-            // drivers leave. Only the exact vendor phrase counts.
-            if (code == 0 && "HY000".equals(state)) {
-                String message = current.getMessage();
-                if (message != null && message.contains("Query timeout expired")) {
-                    return true;
-                }
+            String state = current.getSQLState();
+            int code = current.getErrorCode();
+            if ("57014".equals(state) || "HYT00".equals(state) || "HY008".equals(state) || code == 3024) {
+                return true;
             }
         }
         return false;

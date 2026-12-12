@@ -52,8 +52,12 @@
   say plainly. A paged read's COUNT and page query each get the limit; a
   statement the driver reports as stopped answers the new `504 timeout`
   (title `Query timeout`) — a batch rolls back and carries its `step`, a
-  batch-read entry fails alone — and stays `500 server_error` where no
-  timeout can be told apart. No timed-out statement leaves a transaction
+  batch-read entry fails alone — recognised only by each adapter's signals
+  (JDBC: `SQLTimeoutException`, SQLState 57014/HYT00/HY008, MySQL 3024;
+  ADO.NET: `TimeoutException` in the chain, `*TimeoutExpired*` types,
+  errors -2/3024; ADO: error -2 or the timeout wording; PHP: SQLSTATE
+  57014, MySQL 3024, SQLSTATE HYT00; SQL Server error 105 is a syntax
+  error and never matches) — and stays `500 server_error` otherwise. No timed-out statement leaves a transaction
   open. Every v3 response (success, problem, upload, replay) now carries
   `X-Request-Id`: a request header of 1 to 64 characters from
   `A-Z a-z 0-9 . _ -` is echoed, anything else generates a random id

@@ -20,6 +20,26 @@ public sealed class V3TimeoutRequestIdTests
     /// <summary>A fake provider timeout: the type name alone classifies it.</summary>
     private sealed class QueryTimeoutExpiredException(string message) : Exception(message);
 
+    /// <summary>A fake SqlClient-style failure carrying the -2 timeout number.</summary>
+    private sealed class FakeSqlTimeoutException : Exception
+    {
+        public FakeSqlTimeoutException(string message) : base(message)
+        {
+        }
+
+        public int Number => -2;
+    }
+
+    /// <summary>A fake SQL Server 105 failure: "Unclosed quotation mark" -- a syntax error, never a timeout.</summary>
+    private sealed class FakeSql105Exception : Exception
+    {
+        public FakeSql105Exception(string message) : base(message)
+        {
+        }
+
+        public int Number => 105;
+    }
+
     /// <summary>A fake MySQL-style failure carrying the 3024 error number.</summary>
     private sealed class FakeMySqlException : Exception
     {
@@ -38,6 +58,13 @@ public sealed class V3TimeoutRequestIdTests
         Assert.True(QueryEngineV3.IsTimeoutError(new InvalidOperationException("outer", new QueryTimeoutExpiredException("inner"))));
         Assert.False(QueryEngineV3.IsTimeoutError(new InvalidOperationException("ordinary failure")));
         Assert.False(QueryEngineV3.IsTimeoutError(new Exception("3024 mentioned in text only")));
+        // SqlClient timeout number -2.
+        Assert.True(QueryEngineV3.IsTimeoutError(new FakeSqlTimeoutException("timeout expired")));
+        // A wrapped TimeoutException (Npgsql's shape).
+        Assert.True(QueryEngineV3.IsTimeoutError(new InvalidOperationException("command failed", new TimeoutException("timeout"))));
+        Assert.True(QueryEngineV3.IsTimeoutError(new TimeoutException("direct")));
+        // SQL Server error 105 is a syntax error, never a timeout.
+        Assert.False(QueryEngineV3.IsTimeoutError(new FakeSql105Exception("Unclosed quotation mark after the character string ''.")));
     }
 
     [Fact]

@@ -1926,38 +1926,68 @@ function ja_v3_prepare(PDO $pdo, string $sql, ?int $timeout): PDOStatement
                 // An unsupported attribute must not fail the query; the
                 // limit simply is not enforced on this build.
             }
-        } elseif ($driver === 'pgsql') {
-            if (!$pdo->inTransaction()) {
-                $pdo->beginTransaction();
+        } else {
+            $statement = ja_v3_timeout_statement($driver, $timeout, ja_v3_sql_first_keyword($sql));
+            if ($statement !== null) {
+                if ($driver === 'pgsql' && !$pdo->inTransaction()) {
+                    $pdo->beginTransaction();
+                }
+                $pdo->exec($statement);
             }
-            $pdo->exec('SET LOCAL statement_timeout = ' . $timeout . 's');
-        } elseif ($driver === 'mysql' && ja_v3_sql_first_keyword($sql) === 'select') {
-            $pdo->exec('SET SESSION MAX_EXECUTION_TIME = ' . ($timeout * 1000));
         }
     }
     return $pdo->prepare($sql);
 }
 
 /**
+ * The exact per-driver statement that applies a time limit (contract
+ * B.3.1), or null when the driver has no SQL-level mechanism. Pure: the
+ * PDO driver name, the whole-second limit and the statement's first SQL
+ * keyword in, the statement out — so every branch is unit-testable
+ * without a live database, exactly like the paging isolation statement.
+ *
+ * - pgsql: `SET LOCAL statement_timeout = <milliseconds>` — a bare
+ *   integer in milliseconds, which PostgreSQL reads as milliseconds with
+ *   no quoting (an unquoted unit suffix such as `30s` is a syntax error;
+ *   only a quoted string may carry one). SET LOCAL needs a transaction:
+ *   ja_v3_prepare begins one when the caller has none.
+ * - mysql: `SET SESSION MAX_EXECUTION_TIME = <milliseconds>` — MySQL
+ *   bounds SELECT statements only, so a non-SELECT gets no statement.
+ * - sqlsrv: no SQL statement — the limit rides the PDO query-timeout
+ *   connection attribute in ja_v3_prepare, so this returns null.
+ * - sqlite and every other driver: null (nothing is enforced).
+ */
+function ja_v3_timeout_statement(string $driver, int $timeoutSeconds, string $firstKeyword): ?string
+{
+    $milliseconds = $timeoutSeconds * 1000;
+    return match (strtolower(trim($driver))) {
+        'pgsql' => 'SET LOCAL statement_timeout = ' . $milliseconds,
+        'mysql' => strtolower(trim($firstKeyword)) === 'select'
+            ? 'SET SESSION MAX_EXECUTION_TIME = ' . $milliseconds
+            : null,
+        default => null,
+    };
+}
+
+/**
  * True when a PDO failure reports a statement stopped by a time limit
- * (contract B.3.1): pgsql statement_timeout (SQLSTATE 57014), MySQL
- * MAX_EXECUTION_TIME expiry (error 3024 / HY000), SQL Server query timeout
- * (error 105 / HY000). Anything else keeps the generic 500.
+ * (contract B.3.1) — exactly three signals, nothing more:
+ * - pgsql `statement_timeout`: SQLSTATE `57014`;
+ * - mysql `MAX_EXECUTION_TIME` expiry: driver error code `3024`;
+ * - sqlsrv "Query timeout expired": SQLSTATE `HYT00`.
+ * SQL Server error 105 is deliberately NOT one ("Unclosed quotation mark
+ * after the character string" — a syntax error). Anything else keeps the
+ * generic 500.
  */
 function ja_v3_is_timeout_error(PDOException $e): bool
 {
     $info = $e->errorInfo;
     $sqlState = is_array($info) && isset($info[0]) ? (string) $info[0] : (string) $e->getCode();
     $driverCode = is_array($info) && isset($info[1]) ? (int) $info[1] : 0;
-    if ($sqlState === '57014') {
+    if ($sqlState === '57014' || $sqlState === 'HYT00') {
         return true;
     }
-    if ($driverCode === 3024 || $driverCode === 105) {
-        return true;
-    }
-    // No driver code at hand: SQLSRV reports the timeout by message shape.
-    return $driverCode === 0 && $sqlState === 'HY000'
-        && stripos($e->getMessage(), 'query timeout expired') !== false;
+    return $driverCode === 3024;
 }
 
 /** The 504 timeout problem for a statement stopped by its limit (contract B.3.1/B.7). */

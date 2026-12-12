@@ -959,31 +959,47 @@ query statements and never carry the limit.
 Enforcement uses what each platform really offers:
 
 - **JSP (JDBC)**: `Statement.setQueryTimeout(seconds)` on every prepared
-  statement the query runs.
+  statement the query runs. A stopped statement is recognised only by:
+  `java.sql.SQLTimeoutException` anywhere in the exception chain (what
+  `setQueryTimeout` raises on JDBC 4 drivers, including mssql-jdbc and
+  MySQL Connector/J), SQLState `57014` (PostgreSQL), SQLState `HYT00` or
+  `HY008`, or MySQL vendor error `3024`.
 - **.NET (ADO.NET)**: `DbCommand.CommandTimeout` (seconds) on every command
-  the query runs.
+  the query runs. A stopped command is recognised only by: a
+  `System.TimeoutException` anywhere in the inner-exception chain (Npgsql
+  reports a command timeout that way), a provider exception whose type name
+  contains `TimeoutExpired` (SqlClient's and Npgsql's timeout types), or
+  provider error number `-2` (SqlClient) or `3024` (MySQL).
 - **Classic ASP (ADO)**: `Command.CommandTimeout` (seconds) on every command
-  the query runs.
+  the query runs. A stopped command is recognised only by: ADO error `-2`
+  (SQL Server timeout expired), the connection's native error `105` on the
+  `Errors` collection is **not** used — SQL Server error `105` is "Unclosed
+  quotation mark after the character string", a syntax error — or the
+  provider wording "timeout expired" / "execution timeout" in the error
+  description.
 - **PHP (PDO)**: PDO has no portable statement timeout, so the adapter
   applies the database's own mechanism per driver, and documents exactly
   what is covered:
-  - **pgsql**: `SET LOCAL statement_timeout = '<seconds>s'` as the first
+  - **pgsql**: `SET LOCAL statement_timeout = <milliseconds>` (a bare
+    integer — an unquoted unit suffix is a syntax error) as the first
     statement inside a transaction — every query statement then bounds
     itself; a statement stopped by it reports SQLSTATE `57014`.
   - **mysql**: `SET SESSION MAX_EXECUTION_TIME = <milliseconds>` before the
     statement — covers `SELECT` statements only (that is the mechanism's own
-    scope); a stopped SELECT reports error 3024 / SQLSTATE `HY000`.
+    scope); a stopped SELECT reports driver error `3024`.
   - **sqlsrv**: the `Query timeout` PDO connection attribute; a stopped
-    statement reports error 105 / SQLSTATE `HY000`.
+    statement reports SQLSTATE `HYT00`.
   - **sqlite and every other driver**: no portable mechanism exists, so the
     limit is **not enforced** — the adapter never pretends otherwise, and the
     configuration check and the PHP README say so for these drivers.
 
 A statement stopped by the limit answers **504 `timeout` (title `Query
-timeout`)** — never a generic 500 — wherever the driver reports the timeout
-distinguishably (SQLSTATE or the driver's error number or exception type).
-Where the driver cannot tell a timeout apart from any other failure, the
-existing `500 server_error` stays; no adapter guesses from elapsed time. The
+timeout`)** — never a generic 500 — only for the signals listed above for
+that adapter, and for no other failure; in particular SQL Server error
+`105` ("Unclosed quotation mark after the character string") is a syntax
+error and never answers `504`. Where a driver cannot report a timeout by
+one of those signals, the failure stays the existing `500 server_error`; no
+adapter guesses from elapsed time or message text. The
 504 problem never leaks beyond the fixed shape: with debug on, its `detail`
 names the timeout, never SQL or driver text beyond what a 500 detail would
 carry, and with debug off there is no `detail`, exactly like every problem.
