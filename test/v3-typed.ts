@@ -120,8 +120,8 @@ export function typedCalls(db: Db): void {
   // @ts-expect-error a batch step missing a declared parameter is a compile error
   void db.batch([{ name: 'insertUser', params: { name: 'Ada' } }]);
 
-  // @ts-expect-error queryAll refuses a write query name
   void db.queryAll([
+    // @ts-expect-error queryAll refuses a write query name
     { name: 'insertUser', params: { name: 'Ada', age: 30, status: 'active' } },
   ]);
 }
