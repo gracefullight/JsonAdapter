@@ -208,10 +208,14 @@ lines.push('    If mode = "" Then mode = "allow"');
 lines.push(
   '    If headers.Exists("X-Conformance-Deny-Step") Then deniedStep = Trim(CStr(headers("X-Conformance-Deny-Step")))',
 );
-lines.push('    \' Nested Ifs, never one And line: VBScript evaluates every And');
+lines.push(
+  "    ' Nested Ifs, never one And line: VBScript evaluates every And",
+);
 lines.push('    \' operand, and context("name") is Null for uploads, so');
-lines.push('    \' CStr(context("name")) would raise there (a hook that throws');
-lines.push('    \' is denied). Uploads have no step to deny.');
+lines.push(
+  '    \' CStr(context("name")) would raise there (a hook that throws',
+);
+lines.push("    ' is denied). Uploads have no step to deny.");
 lines.push('    If deniedStep <> "" Then');
 lines.push('        If Not IsNull(context("name")) Then');
 lines.push('            If CStr(context("name")) = deniedStep Then');
@@ -233,9 +237,13 @@ lines.push('        Set params = Server.CreateObject("Scripting.Dictionary")');
 lines.push('        params.Add "userId", 3');
 lines.push('        Set JaAuthAllow = JaAuthAllowWithParams(params)');
 lines.push('    ElseIf mode = "none" Then');
-lines.push('        \' "none" emulates no hook configured (the in-process harnesses');
-lines.push('        \' omit the hook for it): reads run, writes are refused.');
-lines.push('        If CBool(context("is_write")) Then JaAuthAllow = False Else JaAuthAllow = True');
+lines.push(
+  '        \' "none" emulates no hook configured (the in-process harnesses',
+);
+lines.push("        ' omit the hook for it): reads run, writes are refused.");
+lines.push(
+  '        If CBool(context("is_write")) Then JaAuthAllow = False Else JaAuthAllow = True',
+);
 lines.push('    Else');
 lines.push('        JaAuthAllow = True');
 lines.push('    End If');
