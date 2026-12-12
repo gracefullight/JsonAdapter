@@ -204,7 +204,14 @@ public sealed class V3ConformanceTests
 
         // Upload policy from the fixture: folders point at the per-case
         // scratch directory; the adapter refuses an upload into a folder
-        // that does not exist, so create each here.
+        // that does not exist, so create each here. The extension/MIME
+        // lists go in as one __0/__1/...-keyed section each (the same
+        // index keys IndexList writes), but the whole Uploads:Types
+        // section is replaced below (UploadsConfigJson) rather than merged
+        // key by key: the shipped appsettings.json rides along in the test
+        // output and its indexed lists would merge with the fixture's by
+        // index, leaking its extra gif/webp/csv entries into the fixture
+        // policy (case 76 then stores a .gif the fixture forbids).
         if (Fixture["uploads"] is JsonObject uploads)
         {
             foreach (var (folderName, folderNode) in uploads["folders"]!.AsObject())
@@ -216,11 +223,10 @@ public sealed class V3ConformanceTests
                 config[$"JsonAdapter:Uploads:Folders:{folderName}:Url"] = (string?)folder["url"];
             }
             config["JsonAdapter:Uploads:DefaultType"] = (string?)uploads["default_type"];
+            config["JsonAdapter:Uploads:Types"] = UploadsTypesJson(uploads);
             foreach (var (typeName, typeNode) in uploads["types"]!.AsObject())
             {
                 var type = typeNode!.AsObject();
-                IndexList(config, $"JsonAdapter:Uploads:Types:{typeName}:Extensions", type["extensions"]);
-                IndexList(config, $"JsonAdapter:Uploads:Types:{typeName}:MimeTypes", type["mime_types"]);
                 if (type["max_size"] is not null)
                 {
                     config[$"JsonAdapter:Uploads:Types:{typeName}:MaxSize"] = type["max_size"]!.ToString();
@@ -237,6 +243,44 @@ public sealed class V3ConformanceTests
         }
 
         return config;
+    }
+
+    /// <summary>
+    /// The fixture's upload types as one JSON object, bound as a single
+    /// configuration value so the whole Uploads:Types section is replaced
+    /// instead of merging indexed lists with the shipped appsettings.json
+    /// by index (which leaks its gif/webp/csv entries into the fixture
+    /// policy). The scalar limits ride along as ordinary keys below; this
+    /// JSON carries the two list-valued fields per type.
+    /// </summary>
+    private static string UploadsTypesJson(JsonObject uploads)
+    {
+        var types = new JsonObject();
+        foreach (var (typeName, typeNode) in uploads["types"]!.AsObject())
+        {
+            var type = typeNode!.AsObject();
+            var entry = new JsonObject();
+            var extensions = new JsonArray();
+            if (type["extensions"] is JsonArray exts)
+            {
+                foreach (var ext in exts)
+                {
+                    extensions.Add((string?)ext);
+                }
+            }
+            entry["Extensions"] = extensions;
+            var mimeTypes = new JsonArray();
+            if (type["mime_types"] is JsonArray mimes)
+            {
+                foreach (var mime in mimes)
+                {
+                    mimeTypes.Add((string?)mime);
+                }
+            }
+            entry["MimeTypes"] = mimeTypes;
+            types[typeName] = entry;
+        }
+        return types.ToJsonString();
     }
 
     private static void IndexList(Dictionary<string, string?> config, string prefix, JsonNode? node)
