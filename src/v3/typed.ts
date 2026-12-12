@@ -192,16 +192,27 @@ export function createTypedClient<
           params?: QueryParams,
           options?: QueryOptions,
         ) => Promise<unknown>
-      )(name, params, options)) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['query'],
-    mutate: ((
-      name: string,
-      params?: QueryParams,
-      options?: MutateOptions,
-    ) => mutateImpl(name, params, options)) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['mutate'],
+      )(
+        name,
+        params,
+        options,
+      )) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['query'],
+    mutate: ((name: string, params?: QueryParams, options?: MutateOptions) =>
+      mutateImpl(
+        name,
+        params,
+        options,
+      )) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['mutate'],
     batch: ((steps: unknown, options?: MutateOptions) =>
-      batchImpl(steps as never, options)) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['batch'],
+      batchImpl(
+        steps as never,
+        options,
+      )) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['batch'],
     queryAll: ((entries: unknown, options?: RequestOptions) =>
-      queryAllImpl(entries as QueryAllEntry[], options)) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['queryAll'],
+      queryAllImpl(
+        entries as QueryAllEntry[],
+        options,
+      )) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['queryAll'],
     queryKeysetPages: ((
       name: string,
       params?: QueryParams,
@@ -217,7 +228,12 @@ export function createTypedClient<
       column: string,
       op: FilterOp,
       value: unknown,
-    ) => whereImpl(column, op, value)) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['where'],
+    ) =>
+      whereImpl(
+        column,
+        op,
+        value,
+      )) as unknown as TypedJsonAdapter<JsonAdapterQueryTable>['where'],
   };
   return client as unknown as TypedJsonAdapter<Q>;
 }
