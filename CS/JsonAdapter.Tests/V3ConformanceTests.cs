@@ -132,7 +132,7 @@ public sealed class V3ConformanceTests
             extraConfig: BuildExtraConfig(dbFile, otherFile));
         Reseed(dbFile);
         Reseed(otherFile);
-        _ = await Task.CompletedTask;
+        await Task.CompletedTask;
         return new ConformanceHarness { Factory = factory, Client = factory.CreateClient() };
     }
 

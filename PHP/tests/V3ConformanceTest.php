@@ -212,9 +212,9 @@ final class V3ConformanceTest extends TestCase
         if (isset($headers['X-Conformance-Auth'])) {
             $_SERVER['HTTP_X_CONF_AUTH'] = (string) $headers['X-Conformance-Auth'];
         }
-        $previousDeny = $_SERVER['HTTP_X_CONF_DENY_STEP'] ?? null;
+        $previousDeny = $_SERVER['HTTP_X_CONFORMANCE_DENY_STEP'] ?? null;
         if (isset($headers['X-Conformance-Deny-Step'])) {
-            $_SERVER['HTTP_X_CONF_DENY_STEP'] = (string) $headers['X-Conformance-Deny-Step'];
+            $_SERVER['HTTP_X_CONFORMANCE_DENY_STEP'] = (string) $headers['X-Conformance-Deny-Step'];
         }
         try {
             $versionHeaders = [];
@@ -251,9 +251,9 @@ final class V3ConformanceTest extends TestCase
                 $_SERVER['HTTP_X_CONF_AUTH'] = $previousHeaders;
             }
             if ($previousDeny === null) {
-                unset($_SERVER['HTTP_X_CONF_DENY_STEP']);
+                unset($_SERVER['HTTP_X_CONFORMANCE_DENY_STEP']);
             } else {
-                $_SERVER['HTTP_X_CONF_DENY_STEP'] = $previousDeny;
+                $_SERVER['HTTP_X_CONFORMANCE_DENY_STEP'] = $previousDeny;
             }
         }
     }
