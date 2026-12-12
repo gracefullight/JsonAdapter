@@ -69,7 +69,9 @@
         //      (default: defaultHost).
         // sql: fixed SQL with :name placeholders; {filters} marks the read
         //      filter position.
-        // params: allowed parameter names (each must be sent).
+        // params: allowed client parameter names (each must be sent).
+        // server_params: optional; names whose values come only from the
+        // auth hook (JsonAdapterServerParams), never from the client.
         // filters: allowed filter columns (read queries only).
         "v3GetUser": {
           "kind": "read",

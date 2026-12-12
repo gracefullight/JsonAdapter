@@ -116,6 +116,68 @@ public sealed class V3AuthTests
     }
 
     [Fact]
+    public async Task ServerParameterIsBoundFromTheHookForARead()
+    {
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth>(_ => new ServerParamsAuth { Params = new Dictionary<string, object?> { ["userId"] = 2 } }));
+        var (status, body) = await V3Http.GetAsync(harness.Client, ("name", "v3GetOwnUser"));
+
+        Assert.Equal(200, status);
+        var row = (JsonObject)((JsonArray)body["data"]!)[0]!;
+        Assert.Equal(2, (int?)row["id"]);
+        Assert.Equal("bob", (string?)row["name"]);
+    }
+
+    [Fact]
+    public async Task ServerParameterIsBoundFromTheHookForAWrite()
+    {
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth>(_ => new ServerParamsAuth { Params = new Dictionary<string, object?> { ["userId"] = 2 } }));
+        var (status, body) = await V3Http.PostAsync(harness.Client, new JsonObject
+        {
+            ["name"] = "v3RenameOwnUser",
+            ["params"] = new JsonObject { ["name"] = "robert" },
+        });
+
+        Assert.Equal(200, status);
+        Assert.Equal(1, (int?)body["affected"]);
+        var (_, read) = await V3Http.GetAsync(harness.Client, ("name", "v3GetUser"), ("params", """{"id":2}"""));
+        Assert.Equal("robert", (string?)((JsonObject)((JsonArray)read["data"]!)[0]!)["name"]);
+    }
+
+    [Fact]
+    public async Task ClientSentServerParameterIsA400Problem()
+    {
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth>(_ => new ServerParamsAuth { Params = new Dictionary<string, object?> { ["userId"] = 2 } }));
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
+            "/json_adapter?" + TestHttp.Query(("name", "v3GetOwnUser"), ("params", """{"userId":1}""")));
+        await V3Http.AssertProblemAsync(response, 400, "bad_request");
+    }
+
+    [Fact]
+    public async Task MissingServerParameterIsA403ProblemAndNeverRuns()
+    {
+        using var harness = new AdapterHarness(configureServices: _ => { });
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
+            "/json_adapter?" + TestHttp.Query(("name", "v3GetOwnUser")));
+        var body = await V3Http.AssertProblemAsync(response, 403, "forbidden");
+        Assert.Null(body["data"]);
+    }
+
+    [Fact]
+    public async Task OldStyleHookStillWorksAndSuppliesNothing()
+    {
+        // The v2 boolean hook (via the default AuthorizeV3Async) still runs a
+        // query without server parameters...
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());
+        var (status, _) = await V3Http.GetAsync(harness.Client, ("name", "v3GetUser"), ("params", """{"id":1}"""));
+        Assert.Equal(200, status);
+
+        // ...and supplies nothing, so a server-parameter query is refused.
+        using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
+            "/json_adapter?" + TestHttp.Query(("name", "v3GetOwnUser")));
+        await V3Http.AssertProblemAsync(response, 403, "forbidden");
+    }
+
+    [Fact]
     public async Task TheHookStillGetsTheV2ContextOnV2Requests()
     {
         using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth, AllowAllAuth>());

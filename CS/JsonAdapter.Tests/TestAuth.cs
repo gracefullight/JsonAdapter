@@ -47,6 +47,33 @@ public sealed class V3ResultAuth : IJsonAdapterAuth
     }
 }
 
+/// <summary>
+/// v3 hook that allows and supplies server parameters; its AuthorizeAsync
+/// (v2) stays a plain allow, so old-style boolean hooks keep working.
+/// </summary>
+public sealed class ServerParamsAuth : IJsonAdapterAuth
+{
+    public Dictionary<string, object?> Params { get; set; } = [];
+
+    public JsonAdapterAuthContext? LastContext { get; private set; }
+
+    public Task<bool> AuthorizeAsync(JsonAdapterAuthContext context, CancellationToken cancellationToken = default)
+    {
+        LastContext = context;
+        return Task.FromResult(true);
+    }
+
+    public Task<JsonAdapterAuthOutcome> AuthorizeV3OutcomeAsync(JsonAdapterAuthContext context, CancellationToken cancellationToken = default)
+    {
+        LastContext = context;
+        return Task.FromResult(new JsonAdapterAuthOutcome
+        {
+            Result = JsonAdapterAuthResult.Allow,
+            ServerParams = Params,
+        });
+    }
+}
+
 /// <summary>Auth hook whose AuthorizeAsync throws; v2 maps it to 500, v3 to 403.</summary>
 public sealed class ThrowingAuth : IJsonAdapterAuth
 {

@@ -79,7 +79,8 @@ cfg.Add "queries", queries3
 | `kind` | `read` (GET) or `write` (POST JSON body) |
 | `connection` | name in `cfg("connections")`; or put `connection_string` on the query |
 | `sql` | fixed SQL with `:name` placeholders only |
-| `params` | allowed parameter names; each must be sent, unknown names are refused |
+| `params` | allowed client parameter names; each must be sent, unknown names are refused |
+| `server_params` | optional: names whose values come only from the auth hook, never from the client; declared by wrapping the definition in `JaV3ServerParams(def, Array("userId"))` |
 | `filters` | allowed filter columns (reads); the SQL needs one `{filters}` marker after `WHERE` |
 
 `cfg("connections")` maps names to ADO connection strings. `cfg("paging")`
@@ -142,6 +143,17 @@ When no hook is configured, v3 writes and uploads are refused with `403`
 (logged) and reads run, as in v2. v2 requests keep the old behavior: the hook's
 return is compared to `True`.
 
+To supply server parameter values (contract B.4) alongside an allow, return
+`JaAuthAllowWithParams(values)` instead of `True`, where `values` is a
+Dictionary of name -> scalar (e.g. `"userId" -> 7`). The adapter binds them to
+the query's declared `server_params` through the same named-parameter path as
+client values, for reads and writes. A plain `True`/`False`/`Null` hook
+supplies nothing and keeps working unchanged; a declared server parameter it
+did not supply (or a query with no hook configured) is refused with
+`403 forbidden` and the query never runs. A client that sends a server
+parameter name is refused with `400 bad_request`; server values never appear
+in responses or problem details when debug is off.
+
 ## Security notes
 
 - Queries run only by name from the server-side allowlist in `config.asp`. The client never supplies SQL.
@@ -174,6 +186,9 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 - [ ] Write is refused when auth hook denies.
 - [ ] Write runs when auth hook allows (`affected` returned; `insert_id` when available).
 - [ ] Auth hook denial blocks reads too when auth is enabled.
+- [ ] Server parameter bound from the hook: a query declaring `server_params` (via `JaV3ServerParams`) reads/writes with the hook-supplied value (`JaAuthAllowWithParams`), never the client's.
+- [ ] Client-sent server parameter name is refused with `400 bad_request`.
+- [ ] Declared server parameter the hook did not supply (or no hook configured) is refused with `403 forbidden` and the query never runs; an old-style `True` hook still works for queries without server parameters.
 - [ ] Auth hook receives request context (method/is_write/server/headers) as expected.
 - [ ] GET cannot run a write type / write-marked query.
 - [ ] POST/PUT/DELETE cannot run a read query.

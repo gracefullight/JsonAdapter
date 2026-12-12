@@ -39,7 +39,11 @@ Function JaConfig()
     '   v3: three-value convention - True = allow, False = deny (403),
     '       Null = unauthenticated (401). A hook that raises is treated as
     '       deny (403) and logged. Return Null when the caller has no
-    '       authenticated identity.
+    '       authenticated identity. To supply server parameter values
+    '       (JaV3QueryDef's server_params) alongside an allow, return
+    '       JaAuthAllowWithParams(values) instead of True; a plain True
+    '       supplies nothing, so a query declaring server parameters is
+    '       refused with 403 until the hook supplies them.
     '
     ' While "enabled" is False the adapter refuses every write and every
     ' upload; reads still run, unauthenticated - configure the hook if a query
@@ -105,9 +109,13 @@ Function JaConfig()
     ' v3 query allowlist: name -> JaV3QueryDef(kind, connection, sql, params, filters).
     '   kind     : "read" (GET) or "write" (POST JSON body)
     '   sql      : fixed SQL with :name placeholders only
-    '   params   : allowed parameter names; each must be sent exactly once
+    '   params   : allowed client parameter names; each must be sent exactly once
     '   filters  : allowed filter columns for reads; SQL needs one {filters}
     '              marker directly after WHERE (Empty when no filters)
+    ' Server parameters (values only from the auth hook, via
+    ' JaAuthAllowWithParams; a client sending one is refused 400 and a declared
+    ' one the hook did not supply is refused 403) are declared by wrapping the
+    ' definition in JaV3ServerParams(def, Array("userId")) - see getOwnUserV3.
     Set queries3 = Server.CreateObject("Scripting.Dictionary")
 
     ' Read query without filters: GET ?name=getUserV3&params={"id":7}
@@ -134,6 +142,14 @@ Function JaConfig()
         "write", "main", _
         "INSERT INTO users (name, age) VALUES (:name, :age)", _
         Array("name", "age"), Empty)
+
+    ' Read whose owner id comes only from the auth hook: JaV3ServerParams
+    ' declares the server parameters; the client sends no userId, and the hook
+    ' supplies it via JaAuthAllowWithParams.
+    queries3.Add "getOwnUserV3", JaV3ServerParams(JaV3QueryDef( _
+        "read", "main", _
+        "SELECT id, name, age FROM users WHERE id = :userId AND {filters}", _
+        Array(), Empty), Array("userId"))
 
     cfg.Add "queries", queries3
 
@@ -195,7 +211,21 @@ Function JaV3QueryDef(kind, connection, sql, params, filterColumns)
     q.Add "sql", sql
     q.Add "params", params
     q.Add "filters", filterColumns
+    q.Add "server_params", Empty
     Set JaV3QueryDef = q
+End Function
+
+' Declares the server parameters of a v3 query (contract B.4): names whose
+' values come only from the auth hook (JaAuthAllowWithParams), never from the
+' client. Chains onto a JaV3QueryDef result and returns it, so existing
+' five-argument JaV3QueryDef calls keep working unchanged:
+'   queries.Add "getOwnUserV3", JaV3ServerParams(JaV3QueryDef(...), Array("userId"))
+Function JaV3ServerParams(queryDef, serverParams)
+    If JaIsDict(queryDef) Then
+        If queryDef.Exists("server_params") Then queryDef.Remove "server_params"
+        queryDef.Add "server_params", serverParams
+    End If
+    Set JaV3ServerParams = queryDef
 End Function
 
 ' Example auth hook. Copy into config.asp and set auth("enabled") = True when

@@ -23,6 +23,12 @@ info:
       query kind and connection from server-side configuration.
     - Writes: POST application/json body {name, params}. No client filters.
     - Named params are bound by name; unknown/missing declared params are 400.
+    - Server params (server_params in a query definition; ServerParams /
+      server_params / JaV3ServerParams per adapter) come only from the
+      auth hook on allow, never from the client: a client sending one is 400
+      bad_request; a declared one the hook did not supply (or a non-scalar
+      supplied value) is 403 forbidden and the query never runs. Server param
+      values never appear in responses or problem details when debug is off.
     - Filters use canonical op values (eq, ne, lt, lte, gt, gte, in, notin,
       between, like) and only allowlisted columns.
     - Paging: page/size must be integers; page<1, non-integer page/size, or
@@ -32,9 +38,14 @@ info:
     - Success: read {data} or {data,page}; write {affected, insertId?}; upload 201.
     - Errors: RFC 9457 application/problem+json with stable code.
     - Auth hook returns allow/deny/unauthenticated (PHP true/false/null;
-      .NET/Java/ASP equivalent three-value result or nullable boolean). deny -> 403,
+      .NET/Java/ASP equivalent three-value result or nullable boolean) and, on
+      allow, may supply server param values alongside the decision (PHP
+      ['allow' => true, 'params' => [...]]; .NET JsonAdapterAuthOutcome
+      ServerParams; JSP JsonAdapterServerParams after ALLOW; ASP
+      JaAuthAllowWithParams). Existing decision-only hooks keep working. deny -> 403,
       unauthenticated -> 401, hook throws -> 403 (logged). No hook configured:
-      writes/uploads -> 403 (logged), reads run as in v2.
+      writes/uploads -> 403 (logged), reads run as in v2 unless the query
+      declares server params, which then refuse with 403 forbidden.
     - Every response includes X-Content-Type-Options: nosniff and Cache-Control: no-store.
 
   contact:
@@ -96,7 +107,7 @@ paths:
         - name: params
           in: query
           required: false
-          description: URL-encoded JSON object of named parameter values (keys match declared :name placeholders).
+          description: URL-encoded JSON object of named client parameter values (keys match the query's declared client params; server params are never sent by the client — sending one is 400 bad_request).
           schema:
             type: string
           example: '{"id":7}'
@@ -323,8 +334,9 @@ components:
                 code: unauthenticated
     V3Forbidden:
       description: |
-        Forbidden (403). Auth hook returned deny, hook threw (logged), or no hook
-        is configured for a write/upload (logged).
+        Forbidden (403). Auth hook returned deny, hook threw (logged), no hook
+        is configured for a write/upload (logged), or a declared server param
+        has no hook-supplied scalar value (the query never runs).
       content:
         application/problem+json:
           schema:
@@ -487,7 +499,7 @@ components:
           description: Write query name from the server allowlist.
         params:
           type: object
-          description: Named parameter values bound to :name placeholders.
+          description: Named client parameter values bound to :name placeholders. Server params declared by the query come only from the auth hook and must not be sent here.
           additionalProperties:
             oneOf:
               - type: string

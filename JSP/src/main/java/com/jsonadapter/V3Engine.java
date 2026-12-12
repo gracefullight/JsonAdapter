@@ -73,13 +73,13 @@ public final class V3Engine {
         }
 
         String name = textField(input.get("name"), "name");
-        authorize(request, "read", name, false);
+        Map<String, Object> serverParams = authorize(request, "read", name, false);
         AdapterConfig.QueryConfig query = lookup(name);
         if (!query.isV3Read()) {
             throw problem(405, "wrong_method", "Wrong method", "query " + name + " is not a read query");
         }
 
-        Map<String, Object> params = parseParams(input.get("params"), query.params, "params");
+        Map<String, Object> params = parseParams(input.get("params"), query.params, query.serverParams, "params", serverParams);
         FilterBuild filters = parseFilters(input.get("filter"), query);
 
         String pageRaw = stringField(input.get("page"), "page");
@@ -112,7 +112,7 @@ public final class V3Engine {
             throw problem(400, "bad_request", "Bad request", "write body must be a JSON object");
         }
         String name = textField(body.has("name") ? body.get("name") : null, "name");
-        authorize(request, "write", name, true);
+        Map<String, Object> serverParams = authorize(request, "write", name, true);
         AdapterConfig.QueryConfig query = lookup(name);
         if (!query.isV3Write()) {
             throw problem(405, "wrong_method", "Wrong method", "query " + name + " is not a write query");
@@ -124,7 +124,7 @@ public final class V3Engine {
             throw problem(500, "server_error", "Server error", "write query " + name + " must not contain a {filters} marker");
         }
 
-        Map<String, Object> params = parseParams(body.get("params"), query.params, "params");
+        Map<String, Object> params = parseParams(body.get("params"), query.params, query.serverParams, "params", serverParams);
         SqlBinds sql = buildSql(query, name, params, new FilterBuild("1 = 1", new ArrayList<>()));
         try (Connection conn = openConnection(connectionFor(query))) {
             return runWrite(conn, sql.sql, sql.bindings);
@@ -164,13 +164,13 @@ public final class V3Engine {
 
     // --- auth ----------------------------------------------------------------
 
-    private void authorize(HttpServletRequest request, String operation, String name, boolean write) {
+    private Map<String, Object> authorize(HttpServletRequest request, String operation, String name, boolean write) {
         if (auth == null) {
             if (write) {
                 HttpSupport.log(config, "auth hook is not configured; v3 " + operation + " is refused", "query " + name);
                 throw problem(403, "forbidden", "Forbidden", "auth hook is not configured");
             }
-            return;
+            return Map.of();
         }
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("method", request.getMethod());
@@ -190,7 +190,20 @@ public final class V3Engine {
             throw problem(403, "forbidden", "Forbidden", "auth hook threw: " + e.getMessage());
         }
         if (result == AuthResult.ALLOW) {
-            return;
+            // A hook that also implements JsonAdapterServerParams supplies
+            // server parameter values alongside the allow decision (B.8);
+            // every other hook supplies nothing and keeps working unchanged.
+            if (auth instanceof JsonAdapterServerParams supplier) {
+                Map<String, Object> supplied;
+                try {
+                    supplied = supplier.serverParams(context, request);
+                } catch (RuntimeException e) {
+                    HttpSupport.log(config, "auth hook server params failed for v3 " + operation, e.getMessage());
+                    throw problem(403, "forbidden", "Forbidden", "auth hook threw: " + e.getMessage());
+                }
+                return supplied == null ? Map.of() : supplied;
+            }
+            return Map.of();
         }
         if (result == AuthResult.UNAUTHENTICATED) {
             throw problem(401, "unauthenticated", "Unauthenticated", "auth hook reported no identity");
@@ -200,12 +213,24 @@ public final class V3Engine {
 
     // --- parameters ----------------------------------------------------------
 
-    private Map<String, Object> parseParams(Object raw, List<String> declared, String label) {
+    private Map<String, Object> parseParams(Object raw, List<String> declared, List<String> serverDeclared, String label, Map<String, Object> serverValues) {
+        for (String serverName : serverDeclared) {
+            if (declared.contains(serverName)) {
+                throw problem(500, "server_error", "Server error", "server parameter " + serverName + " is also declared as a client parameter");
+            }
+        }
         if (raw == null) {
             if (!declared.isEmpty()) {
                 throw problem(400, "bad_request", "Bad request", "missing declared parameter: " + declared.get(0));
             }
-            return new LinkedHashMap<>();
+            Map<String, Object> empty = new LinkedHashMap<>();
+            for (String name : serverDeclared) {
+                if (!serverValues.containsKey(name) || !isServerScalar(serverValues.get(name))) {
+                    throw problem(403, "forbidden", "Forbidden", "missing server parameter: " + name);
+                }
+                empty.put(name, serverValues.get(name));
+            }
+            return empty;
         }
         JsonNode node;
         if (raw instanceof JsonNode jsonNode) {
@@ -229,13 +254,20 @@ public final class V3Engine {
         } else {
             throw problem(400, "bad_request", "Bad request", label + " must be a JSON object");
         }
-        return validateParams(node, declared, label);
+        return validateParams(node, declared, serverDeclared, label, serverValues);
     }
 
-    private Map<String, Object> validateParams(JsonNode node, List<String> declared, String label) {
+    private Map<String, Object> validateParams(JsonNode node, List<String> declared, List<String> serverDeclared, String label, Map<String, Object> serverValues) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             if (declared.isEmpty()) {
-                return new LinkedHashMap<>();
+                Map<String, Object> empty = new LinkedHashMap<>();
+                for (String name : serverDeclared) {
+                    if (!serverValues.containsKey(name) || !isServerScalar(serverValues.get(name))) {
+                        throw problem(403, "forbidden", "Forbidden", "missing server parameter: " + name);
+                    }
+                    empty.put(name, serverValues.get(name));
+                }
+                return empty;
             }
             throw problem(400, "bad_request", "Bad request", "missing declared parameter: " + declared.get(0));
         }
@@ -248,6 +280,9 @@ public final class V3Engine {
             Map.Entry<String, JsonNode> entry = fields.next();
             String key = entry.getKey();
             JsonNode value = entry.getValue();
+            if (serverDeclared.contains(key)) {
+                throw problem(400, "bad_request", "Bad request", "server-supplied parameter must not be sent: " + key);
+            }
             if (!declared.contains(key)) {
                 throw problem(400, "bad_request", "Bad request", "unknown parameter: " + key);
             }
@@ -261,7 +296,19 @@ public final class V3Engine {
                 throw problem(400, "bad_request", "Bad request", "missing declared parameter: " + name);
             }
         }
+        // Server parameters bind only from the hook's supplied scalars; a
+        // declared name with none (or a non-scalar) never runs the query.
+        for (String name : serverDeclared) {
+            if (!serverValues.containsKey(name) || !isServerScalar(serverValues.get(name))) {
+                throw problem(403, "forbidden", "Forbidden", "missing server parameter: " + name);
+            }
+            values.put(name, serverValues.get(name));
+        }
         return values;
+    }
+
+    private static boolean isServerScalar(Object value) {
+        return value == null || value instanceof String || value instanceof Number || value instanceof Boolean;
     }
 
     // --- filters -------------------------------------------------------------

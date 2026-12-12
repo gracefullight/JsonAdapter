@@ -70,6 +70,8 @@ Two hook interfaces are supported:
 
 Use the boolean `JsonAdapterAuth` for a simple allow/deny decision; use `JsonAdapterAuthorizer` when the adapter must distinguish "not logged in" (401) from "logged in but forbidden" (403). If a configured class implements both, the authorizer wins.
 
+A hook may additionally implement `JsonAdapterServerParams` (`Map<String, Object> serverParams(context, request)`) to supply server parameter values (contract B.4) alongside an `ALLOW` decision: the adapter calls it only after `ALLOW` and binds the returned scalars to the query's declared `server_params` through the same named-parameter path as client values, for reads and writes. Hooks that do not implement it supply nothing and keep working unchanged; a declared server parameter with no supplied scalar is refused with `403 forbidden` and the query never runs. A client that sends a server parameter name is refused with `400 bad_request`; server values never appear in responses or problem details when debug is off.
+
 A hook that throws is treated as `DENY` (logged server-side; the message only reaches the client when `debug` is on). When no hook is configured, v3 and v2 reads run and writes/uploads are refused.
 
 The hook receives a context map with `method`, `operation` (`read` / `write` / `upload`), `name` (query name, absent for uploads), `headers`, and the v2 compatibility fields `isWrite`/`is_write` and `server`, plus the `HttpServletRequest`.
@@ -145,7 +147,8 @@ A v3 query is a normal entry in `hosts.<name>.queries` that declares `kind`:
 | `kind` | `read` (GET) or `write` (POST JSON body) |
 | `connection` | host name whose connection source (`jndiDataSource` pool or `dsn`) is used; defaults to `defaultHost` |
 | `sql` | fixed SQL with `:name` placeholders (`{filters}` marks the filter position in reads) |
-| `params` | allowed parameter names; every declared name must be sent |
+| `params` | allowed client parameter names; every declared name must be sent |
+| `server_params` | optional: server parameter names whose values come only from the auth hook (`JsonAdapterServerParams`), never from the client (sending one is `400`; a declared one the hook did not supply is `403`) |
 | `filters` | allowed filter columns (read queries only) |
 
 ```json

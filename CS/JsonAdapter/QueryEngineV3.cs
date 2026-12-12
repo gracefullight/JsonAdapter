@@ -156,7 +156,9 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
 
         // Auth runs before connection and parameter work so refusals leak
         // nothing. Without a hook, v3 writes are refused (logged) and reads
-        // run, as in v2.
+        // run, as in v2. On allow, the hook may supply server parameter
+        // values alongside the decision (contract B.4/B.8).
+        IReadOnlyDictionary<string, object?> serverParams = new Dictionary<string, object?>();
         if (auth is null)
         {
             if (kind == "write")
@@ -166,10 +168,10 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
         else
         {
-            JsonAdapterAuthResult result;
+            JsonAdapterAuthOutcome outcome;
             try
             {
-                result = await auth.AuthorizeV3Async(new JsonAdapterAuthContext
+                outcome = await auth.AuthorizeV3OutcomeAsync(new JsonAdapterAuthContext
                 {
                     Method = method,
                     IsWrite = kind == "write",
@@ -183,14 +185,15 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 // A throwing hook is a refusal; the exception stays server-side.
                 throw new JaError("forbidden", $"auth hook failed: {e.GetType().Name}: {e.Message}", 403, "forbidden");
             }
-            if (result == JsonAdapterAuthResult.Unauthenticated)
+            if (outcome.Result == JsonAdapterAuthResult.Unauthenticated)
             {
                 throw new JaError("unauthenticated", "auth hook reports no authenticated identity", 401, "unauthenticated");
             }
-            if (result == JsonAdapterAuthResult.Deny)
+            if (outcome.Result == JsonAdapterAuthResult.Deny)
             {
                 throw new JaError("forbidden", "auth hook denied the request", 403, "forbidden");
             }
+            serverParams = outcome.ServerParams ?? new Dictionary<string, object?>();
         }
 
         if (!config.V3.Connections.TryGetValue(queryDef.Connection, out var connectionOptions))
@@ -200,8 +203,20 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         await using var connection = JaDatabase.OpenConnection(connectionOptions.Provider, connectionOptions.ConnectionString);
 
         var declared = queryDef.Params ?? [];
+        var serverDeclared = queryDef.ServerParams ?? [];
+        foreach (var serverName in serverDeclared)
+        {
+            if (declared.Contains(serverName))
+            {
+                throw new JaError("server error", $"query {name} declares server parameter {serverName} also as a client parameter", 500, "server_error");
+            }
+        }
         foreach (var key in requestParams.Keys)
         {
+            if (serverDeclared.Contains(key))
+            {
+                throw new JaError("bad request", $"server-supplied parameter must not be sent: {key}", 400, "bad_request");
+            }
             if (!declared.Contains(key))
             {
                 throw new JaError("bad request", $"unknown parameter {key}", 400, "bad_request");
@@ -226,7 +241,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         var tokens = NamedParameterPattern().Matches(sql).Select(match => match.Value[1..]).Distinct().ToList();
         foreach (var token in tokens)
         {
-            if (!declared.Contains(token))
+            if (!declared.Contains(token) && !serverDeclared.Contains(token))
             {
                 throw new JaError("server error", $"query {name} uses undeclared parameter :{token}", 500, "server_error");
             }
@@ -244,6 +259,20 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
 
         var fragment = "1 = 1";
         var bindings = new Dictionary<string, object?>(requestParams);
+        // Server parameters bind through the same named path as client ones,
+        // but only from the hook. A declared name with no hook-supplied
+        // scalar is refused before the query runs; a supplied value for an
+        // undeclared name is ignored, and one for a client parameter is
+        // never bound (the client's own value already won above).
+        foreach (var serverName in serverDeclared)
+        {
+            if (!serverParams.TryGetValue(serverName, out var serverValue)
+                || serverValue is not (null or string or long or double or bool or int or float or decimal or short))
+            {
+                throw new JaError("forbidden", $"missing server parameter {serverName}", 403, "forbidden");
+            }
+            bindings[serverName] = serverValue;
+        }
         if (kind == "read" && rawFilters is { Count: > 0 })
         {
             if (queryDef.Filters is not { Count: > 0 } allowed || !sql.Contains("{filters}", StringComparison.Ordinal))

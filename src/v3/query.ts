@@ -9,7 +9,11 @@ import type {
   QueryOptions,
 } from './types';
 
-/** Named parameter values bound to :name placeholders. */
+/**
+ * Named client parameter values bound to :name placeholders. A query may also
+ * declare server parameters whose values come only from the server-side auth
+ * hook; those are never sent by the client (sending one is refused).
+ */
 export type QueryParams = Record<string, unknown>;
 
 /** where builds one filter object for options.filter. */

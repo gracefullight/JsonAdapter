@@ -67,6 +67,12 @@ public class V3ServletTest {
         host.queries.put("noFilterUsers", v3Query("read", "SELECT id, name FROM users", List.of(), List.of()));
         host.queries.put("insertUser", v3Query("write", "INSERT INTO users (name, age) VALUES (:name, :age)", List.of("name", "age"), List.of()));
         host.queries.put("renameUser", v3Query("write", "UPDATE users SET name = :name WHERE id = :id", List.of("name", "id"), List.of()));
+        AdapterConfig.QueryConfig own = v3Query("read", "SELECT id, name, age FROM users WHERE id = :userId", List.of(), List.of());
+        own.serverParams.add("userId");
+        host.queries.put("getOwnUser", own);
+        AdapterConfig.QueryConfig renameOwn = v3Query("write", "UPDATE users SET name = :name WHERE id = :userId", List.of("name"), List.of());
+        renameOwn.serverParams.add("userId");
+        host.queries.put("renameOwnUser", renameOwn);
 
         AdapterConfig.QueryConfig v2User = new AdapterConfig.QueryConfig();
         v2User.sql = "SELECT id, name, age FROM users WHERE id = ?";
@@ -512,6 +518,65 @@ public class V3ServletTest {
         servlet.initForTest(config, null);
         JsonNode body = invoke("POST", null, "{\"name\":\"insertUser\",\"params\":{\"name\":\"x\",\"age\":1}}");
         assertProblem(body, 403, "forbidden");
+    }
+
+    // --- server parameters (contract B.4/B.8) -------------------------------
+
+    private static final class SupplyingAuth implements JsonAdapterAuthorizer, JsonAdapterServerParams {
+        private final Map<String, Object> params;
+
+        SupplyingAuth(Map<String, Object> params) {
+            this.params = params;
+        }
+
+        @Override
+        public AuthResult authorize(Map<String, Object> context, jakarta.servlet.http.HttpServletRequest request) {
+            return AuthResult.ALLOW;
+        }
+
+        @Override
+        public Map<String, Object> serverParams(Map<String, Object> context, jakarta.servlet.http.HttpServletRequest request) {
+            return params;
+        }
+    }
+
+    @Test
+    void serverParameterIsBoundFromTheHookForARead() throws Exception {
+        servlet.initForTestAuthorizer(config, new SupplyingAuth(Map.of("userId", 2)));
+        JsonNode body = invoke("GET", "name=getOwnUser&params=" + paramsJson("{}"), null);
+        assertEquals(1, body.get("data").size());
+        assertEquals("bob", field(body.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void serverParameterIsBoundFromTheHookForAWrite() throws Exception {
+        servlet.initForTestAuthorizer(config, new SupplyingAuth(Map.of("userId", 2)));
+        JsonNode body = invoke("POST", null, "{\"name\":\"renameOwnUser\",\"params\":{\"name\":\"robert\"}}");
+        assertEquals(1, body.get("affected").asInt());
+        JsonNode after = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":2}"), null);
+        assertEquals("robert", field(after.get("data").get(0), "name").asText());
+    }
+
+    @Test
+    void clientSentServerParameterIs400() throws Exception {
+        servlet.initForTestAuthorizer(config, new SupplyingAuth(Map.of("userId", 2)));
+        JsonNode body = invoke("GET", "name=getOwnUser&params=" + paramsJson("{\"userId\":1}"), null);
+        assertProblem(body, 400, "bad_request");
+    }
+
+    @Test
+    void missingServerParameterIs403AndNeverRuns() throws Exception {
+        JsonNode body = invoke("GET", "name=getOwnUser&params=" + paramsJson("{}"), null);
+        assertProblem(body, 403, "forbidden");
+    }
+
+    @Test
+    void oldStyleHookStillWorksAndSuppliesNothing() throws Exception {
+        servlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.ALLOW);
+        JsonNode allowed = invoke("GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null);
+        assertEquals("alice", field(allowed.get("data").get(0), "name").asText());
+        JsonNode refused = invoke("GET", "name=getOwnUser&params=" + paramsJson("{}"), null);
+        assertProblem(refused, 403, "forbidden");
     }
 
     // --- v3 uploads ----------------------------------------------------------

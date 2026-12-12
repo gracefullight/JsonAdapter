@@ -46,7 +46,7 @@ End Function
 ' Runs a v3 read (B.2.1). Returns the success body Dictionary, or a problem
 ' Dictionary (it carries a "status" key).
 Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText)
-    Dim queryDef, authRes, sql, bindRes, filterRes
+    Dim queryDef, authRes, sql, bindRes, filterRes, serverParams
     Dim pageApplied, sizeApplied, wantsPaging
 
     Set queryDef = JaV3FindQuery(config, name)
@@ -65,8 +65,13 @@ Function JaV3RunRead(config, name, paramsObj, filterObj, pageText, sizeText)
         Exit Function
     End If
 
+    Set serverParams = authRes("params")
     sql = JaRTrimSemicolon(CStr(JaDictGet(queryDef, "sql", "")))
-    Set bindRes = JaV3BindParams(config, queryDef, paramsObj, sql)
+    Set bindRes = JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
+    If bindRes("status") <> 0 Then
+        Set JaV3RunRead = JaProblemBody(config, bindRes("status"), bindRes("code"), bindRes("title"), bindRes("error"))
+        Exit Function
+    End If
     If bindRes("error") <> "" Then
         Set JaV3RunRead = JaProblemBody(config, 400, "bad_request", "Bad request", bindRes("error"))
         Exit Function
@@ -152,7 +157,7 @@ End Function
 
 ' Runs a v3 write (B.2.2). Returns the success body or a problem Dictionary.
 Function JaV3RunWrite(config, name, paramsObj)
-    Dim queryDef, authRes, sql, bindRes, conn, execRes
+    Dim queryDef, authRes, sql, bindRes, conn, execRes, serverParams
 
     Set queryDef = JaV3FindQuery(config, name)
     If queryDef Is Nothing Then
@@ -179,8 +184,13 @@ Function JaV3RunWrite(config, name, paramsObj)
         Exit Function
     End If
 
+    Set serverParams = authRes("params")
     sql = JaRTrimSemicolon(CStr(JaDictGet(queryDef, "sql", "")))
-    Set bindRes = JaV3BindParams(config, queryDef, paramsObj, sql)
+    Set bindRes = JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
+    If bindRes("status") <> 0 Then
+        Set JaV3RunWrite = JaProblemBody(config, bindRes("status"), bindRes("code"), bindRes("title"), bindRes("error"))
+        Exit Function
+    End If
     If bindRes("error") <> "" Then
         Set JaV3RunWrite = JaProblemBody(config, 400, "bad_request", "Bad request", bindRes("error"))
         Exit Function
@@ -211,17 +221,40 @@ Function JaV3RunWrite(config, name, paramsObj)
     Set JaV3RunWrite = execRes("body")
 End Function
 
-' Validates and binds named parameters (B.4). Declared names come from the
-' query's "params" list; every declared name must be present, and unknown keys
-' are refused. Returns { error, bindings } where bindings maps ":name" -> value.
-Function JaV3BindParams(config, queryDef, paramsObj, sql)
-    Dim res, declared, supplied, i, keyName, valueRaw, bindings, placeholderNames
+' Validates and binds named parameters (B.4). Client names come from the
+' query's "params" list and the request; server names come from the query's
+' "server_params" list and the auth hook's supplied values only. A client-sent
+' server name is refused (400); a declared server name the hook did not supply
+' (or supplied as a non-scalar) is refused (403, the query never runs); an
+' overlap between the two declarations is a configuration error (500). Every
+' declared client name must be present, and unknown keys are refused.
+' Returns { error, status, code, title, bindings } where bindings maps
+' ":name" -> value; status/code/title are set only for the 403/500 refusals.
+Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
+    Dim res, declared, serverDeclared, supplied, i, keyName, valueRaw, bindings, placeholderNames
     Set res = Server.CreateObject("Scripting.Dictionary")
     res.Add "error", ""
+    res.Add "status", 0
+    res.Add "code", "bad_request"
+    res.Add "title", "Bad request"
     Set bindings = Server.CreateObject("Scripting.Dictionary")
 
     declared = JaDictGet(queryDef, "params", Empty)
     If Not IsArray(declared) Then declared = Array()
+    serverDeclared = JaDictGet(queryDef, "server_params", Empty)
+    If Not IsArray(serverDeclared) Then serverDeclared = Array()
+
+    For i = 0 To UBound(serverDeclared)
+        If JaV3NameInList(CStr(serverDeclared(i)), declared) Then
+            res("error") = "server parameter " & CStr(serverDeclared(i)) & " is also declared as a client parameter"
+            res("status") = 500
+            res("code") = "server_error"
+            res("title") = "Server error"
+            res.Add "bindings", bindings
+            Set JaV3BindParams = res
+            Exit Function
+        End If
+    Next
 
     If paramsObj Is Nothing Then
         Set supplied = Server.CreateObject("Scripting.Dictionary")
@@ -236,6 +269,12 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql)
 
     Dim k
     For Each k In supplied.Keys
+        If JaV3NameInList(CStr(k), serverDeclared) Then
+            res("error") = "server-supplied parameter must not be sent: " & CStr(k)
+            res.Add "bindings", bindings
+            Set JaV3BindParams = res
+            Exit Function
+        End If
         If Not JaV3NameInList(CStr(k), declared) Then
             res("error") = "unknown parameter: " & CStr(k)
             res.Add "bindings", bindings
@@ -262,10 +301,56 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql)
         End If
     Next
 
+    ' Server parameters bind only from the hook: a declared name with no
+    ' supplied scalar never runs the query (403 forbidden).
+    For i = 0 To UBound(serverDeclared)
+        keyName = CStr(serverDeclared(i))
+        ' Nested Ifs: VBScript does not short-circuit Or, and JaIsDict on a
+        ' non-object value must never be evaluated.
+        If serverParams Is Nothing Then
+            res("error") = "missing server parameter: " & keyName
+            res("status") = 403
+            res("code") = "forbidden"
+            res("title") = "Forbidden"
+            res.Add "bindings", bindings
+            Set JaV3BindParams = res
+            Exit Function
+        End If
+        If Not JaIsDict(serverParams) Then
+            res("error") = "missing server parameter: " & keyName
+            res("status") = 403
+            res("code") = "forbidden"
+            res("title") = "Forbidden"
+            res.Add "bindings", bindings
+            Set JaV3BindParams = res
+            Exit Function
+        End If
+        If Not serverParams.Exists(keyName) Then
+            res("error") = "missing server parameter: " & keyName
+            res("status") = 403
+            res("code") = "forbidden"
+            res("title") = "Forbidden"
+            res.Add "bindings", bindings
+            Set JaV3BindParams = res
+            Exit Function
+        End If
+        JaAssign valueRaw, serverParams(keyName)
+        If Not JaIsScalar(valueRaw) Then
+            res("error") = "server parameter " & keyName & " must be a scalar"
+            res("status") = 403
+            res("code") = "forbidden"
+            res("title") = "Forbidden"
+            res.Add "bindings", bindings
+            Set JaV3BindParams = res
+            Exit Function
+        End If
+        bindings.Add ":" & keyName, valueRaw
+    Next
+
     Set placeholderNames = JaV3SqlPlaceholders(sql)
     For i = 0 To CInt(placeholderNames("__count")) - 1
         keyName = CStr(placeholderNames(CStr(i)))
-        If Not JaV3NameInList(keyName, declared) Then
+        If Not JaV3NameInList(keyName, declared) And Not JaV3NameInList(keyName, serverDeclared) Then
             res("error") = "sql placeholder :" & keyName & " is not a declared parameter"
             res.Add "bindings", bindings
             Set JaV3BindParams = res

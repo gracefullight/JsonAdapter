@@ -1,6 +1,25 @@
 namespace JsonAdapter;
 
 /// <summary>
+/// The v3 auth-hook outcome with server parameters (contract B.4/B.8): Result
+/// carries the three-value decision, ServerParams the scalar values the adapter
+/// binds to the query's declared server parameters (empty by default). Hooks may
+/// keep returning the bare <see cref="JsonAdapterAuthResult"/> enum, which
+/// supplies nothing; old-style boolean hooks are unchanged.
+/// </summary>
+public sealed class JsonAdapterAuthOutcome
+{
+    /// <summary>Allow runs (binding ServerParams); Deny answers 403; Unauthenticated answers 401.</summary>
+    public required JsonAdapterAuthResult Result { get; init; }
+
+    /// <summary>Scalar values keyed by server parameter name; ignored unless the query declares them.</summary>
+    public IReadOnlyDictionary<string, object?> ServerParams { get; init; } = new Dictionary<string, object?>();
+
+    public static implicit operator JsonAdapterAuthOutcome(JsonAdapterAuthResult result) =>
+        new() { Result = result };
+}
+
+/// <summary>
 /// The three v3 auth-hook outcomes of contract B.8; the .NET form is this
 /// enum (the contract equally allows a nullable boolean). Allow proceeds,
 /// Deny answers 403 forbidden, Unauthenticated answers 401 unauthenticated.
@@ -36,9 +55,23 @@ public interface IJsonAdapterAuth
     /// default maps the v2 boolean result — true is Allow, false is Deny (a
     /// boolean cannot say "no identity"); implementations that separate 401
     /// from 403 override this method. A throwing hook is a 403 either way.
+    /// Override <see cref="AuthorizeV3OutcomeAsync"/> to also supply server
+    /// parameter values on Allow (contract B.4).
     /// </summary>
     async Task<JsonAdapterAuthResult> AuthorizeV3Async(JsonAdapterAuthContext context, CancellationToken cancellationToken = default)
         => await AuthorizeAsync(context, cancellationToken) ? JsonAdapterAuthResult.Allow : JsonAdapterAuthResult.Deny;
+
+    /// <summary>
+    /// The v3 outcome, including server parameter values. The default wraps
+    /// <see cref="AuthorizeV3Async"/> (and so the v2 boolean below it) and
+    /// supplies nothing, so existing hooks keep working unchanged. Override
+    /// this method to bind values to a query's declared server parameters:
+    /// return an Allow outcome whose ServerParams holds the scalars keyed by
+    /// parameter name. (Overriding only <see cref="AuthorizeV3Async"/> keeps
+    /// working and supplies nothing.)
+    /// </summary>
+    async Task<JsonAdapterAuthOutcome> AuthorizeV3OutcomeAsync(JsonAdapterAuthContext context, CancellationToken cancellationToken = default)
+        => new() { Result = await AuthorizeV3Async(context, cancellationToken) };
 }
 
 /// <summary>
