@@ -314,10 +314,13 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
             var paths = new List<string>();
             await using (var select = connection.CreateCommand())
             {
-                select.CommandText = $"SELECT path FROM {tracking.Table} WHERE claimed = 0 AND created_at < @ja_cutoff ORDER BY created_at ASC LIMIT 100";
+                select.CommandText = $"SELECT path FROM {tracking.Table} WHERE claimed = 0 AND created_at < @ja_cutoff ORDER BY created_at ASC";
                 AddTrackingParameter(select, "ja_cutoff", cutoff);
                 await using var reader = await select.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
+                // Cap the rows read here, in the reader loop, instead of a
+                // SQL LIMIT: LIMIT is a syntax error on SQL Server, where the
+                // sweep's SELECT would fail every time and delete nothing.
+                while (paths.Count < 100 && await reader.ReadAsync(cancellationToken))
                 {
                     paths.Add(reader.IsDBNull(0) ? "" : reader.GetString(0));
                 }

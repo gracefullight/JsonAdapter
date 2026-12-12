@@ -178,9 +178,9 @@ allow the header in `Access-Control-Allow-Headers` wherever
 Upload tracking (contract B.9) is opt-in: set `tracking_connection`,
 `tracking_table` (and optionally `tracking_ttl_hours`) on the uploads
 dictionary (or a `tracking` sub-dictionary with `connection`, `table`,
-`ttl_hours`) — the site creates the table (path primary key, claimed flag,
-created-at; see contract B.9.1 for the CREATE TABLE examples) and the
-adapter never creates it. A tracked v3 upload inserts its row before
+`ttl_hours`) — the site creates the table (path primary key, `claimed` as
+an integer 0/1 flag, created-at; see contract B.9.1 for the CREATE TABLE
+examples) and the adapter never creates it. A tracked v3 upload inserts its row before
 answering `201` (a failed insert deletes the file and answers `500`) and
 the body gains `path` (`<folder>/<file>`); a write or batch body
 `"uploads": ["<path>", ...]` (1 to 50) claims those rows inside its

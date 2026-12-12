@@ -194,13 +194,13 @@ function matches(expected, actual) {
       );
     }
     if (expected.$matcher === 'falsy') {
-      // claimed reads back as 0 on SQLite/.NET and false on H2 BOOLEAN;
-      // only falsiness is checked (contract B.9).
+      // claimed is an integer-like 0/1 column on every database
+      // (contract B.9.1); only falsiness is checked.
       return actual === 0 || actual === false || actual === '0';
     }
     if (expected.$matcher === 'truthy') {
-      // claimed reads back as 1 on SQLite/.NET and true on H2 BOOLEAN;
-      // only truthiness is checked (contract B.9).
+      // claimed is an integer-like 0/1 column on every database
+      // (contract B.9.1); only truthiness is checked.
       return actual === 1 || actual === true || actual === '1';
     }
     if (expected.$matcher === 'anyTimestamp') {

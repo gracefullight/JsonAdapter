@@ -64,6 +64,18 @@
   and the shared cases 89–97 (plus the two new manual checks in
   `ASP/README.md`) cover it on IIS.
 
+### Fixed
+
+* Upload tracking portability (contract B.9): no tracking statement carries a
+  SQL row limit any more — the sweep reads at most 100 rows in client code
+  (a PDO fetch loop, a DbDataReader loop, JDBC `setMaxRows`, the Classic ASP
+  recordset counter), so it no longer fails on SQL Server and Oracle, which
+  reject `LIMIT`; and `claimed` is an integer-like 0/1 column on every
+  database (TINYINT on MySQL, SMALLINT on PostgreSQL, BIT on SQL Server,
+  INTEGER on SQLite), with every adapter statement using only the literals
+  `0` and `1` — the JSP sweeps and claims no longer compare against
+  `FALSE`/`TRUE`, which failed on integer and BIT columns.
+
 ### Tests
 
 * Shared v3 upload conformance cases (conformance/cases 70–88) in every

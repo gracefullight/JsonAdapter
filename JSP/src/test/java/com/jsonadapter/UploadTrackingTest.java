@@ -81,7 +81,7 @@ public class UploadTrackingTest {
             st.execute("DROP TABLE IF EXISTS ja_uploads");
             st.execute("CREATE TABLE users (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL, age INT)");
             st.execute("CREATE TABLE ja_idempotency_keys (idempotency_key VARCHAR(128) PRIMARY KEY, fingerprint VARCHAR(2000) NOT NULL, response_body CLOB NULL, created_at TIMESTAMP NOT NULL)");
-            st.execute("CREATE TABLE ja_uploads (path VARCHAR(512) PRIMARY KEY, claimed BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL)");
+            st.execute("CREATE TABLE ja_uploads (path VARCHAR(512) PRIMARY KEY, claimed INT NOT NULL DEFAULT 0, created_at TIMESTAMP NOT NULL)");
             st.execute("INSERT INTO users (name, age) VALUES ('alice', 30)");
         }
     }
@@ -91,7 +91,7 @@ public class UploadTrackingTest {
              PreparedStatement stmt = conn.prepareStatement(
                      "INSERT INTO ja_uploads (path, claimed, created_at) VALUES (?, ?, ?)")) {
             stmt.setString(1, path);
-            stmt.setBoolean(2, claimed);
+            stmt.setInt(2, claimed ? 1 : 0);
             stmt.setTimestamp(3, Timestamp.valueOf(createdAt != null ? createdAt : "2026-12-12 00:00:00"));
             stmt.executeUpdate();
         }
@@ -138,7 +138,7 @@ public class UploadTrackingTest {
         String name = body.get("file").asText();
         assertEquals("doc/" + name, body.get("path").asText());
         assertTrue(Files.exists(uploadDir.resolve(name)));
-        assertEquals(1, countRows("SELECT COUNT(*) FROM ja_uploads WHERE path = 'doc/" + name + "' AND claimed = FALSE"));
+        assertEquals(1, countRows("SELECT COUNT(*) FROM ja_uploads WHERE path = 'doc/" + name + "' AND claimed = 0"));
     }
 
     @Test
@@ -173,7 +173,7 @@ public class UploadTrackingTest {
                 "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22},"
                         + "\"uploads\":[\"doc/seeded.txt\"]}");
         assertEquals(200, resp.getStatus());
-        assertEquals(1, countRows("SELECT COUNT(*) FROM ja_uploads WHERE path = 'doc/seeded.txt' AND claimed = TRUE"));
+        assertEquals(1, countRows("SELECT COUNT(*) FROM ja_uploads WHERE path = 'doc/seeded.txt' AND claimed = 1"));
         assertEquals(2, countRows("SELECT COUNT(*) FROM users"));
     }
 
@@ -224,7 +224,7 @@ public class UploadTrackingTest {
         seedUploadRow("doc/../escape.txt", false, "2020-01-01 00:00:00");
         FakeServletSupport.FakeResponse resp = upload("trigger.txt", "hello".getBytes());
         assertEquals(201, resp.getStatus());
-        assertEquals(3, countRows("SELECT COUNT(*) FROM ja_uploads WHERE claimed = FALSE"));
+        assertEquals(3, countRows("SELECT COUNT(*) FROM ja_uploads WHERE claimed = 0"));
     }
 
     @Test

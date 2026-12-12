@@ -284,13 +284,20 @@ function ja_v3_sweep_uploads(array $config, array $tracking): void
         $pdo = ja_open_database($host);
         $cutoff = gmdate('Y-m-d H:i:s', time() - $tracking['ttl_hours'] * 3600);
         $statement = $pdo->prepare(
-            "SELECT path FROM {$tracking['table']} WHERE claimed = 0 AND created_at < :ja_cutoff ORDER BY created_at ASC LIMIT 100"
+            "SELECT path FROM {$tracking['table']} WHERE claimed = 0 AND created_at < :ja_cutoff ORDER BY created_at ASC"
         );
         $statement->bindValue(':ja_cutoff', $cutoff, PDO::PARAM_STR);
         $statement->execute();
-        $paths = $statement->fetchAll(PDO::FETCH_COLUMN);
-        if (!is_array($paths)) {
-            return;
+        // Cap the rows read here, in PHP, instead of a SQL LIMIT: LIMIT is a
+        // syntax error on SQL Server and Oracle, where the sweep's SELECT
+        // would fail every time and delete nothing.
+        $paths = [];
+        while (count($paths) < 100) {
+            $path = $statement->fetchColumn();
+            if ($path === false || !is_string($path)) {
+                break;
+            }
+            $paths[] = $path;
         }
         foreach ($paths as $path) {
             if (!is_string($path)) {

@@ -1582,7 +1582,7 @@ The table (the site creates it; column names are fixed by this contract):
 | Column | Meaning |
 | --- | --- |
 | `path` | the stored path (`<folder>/<file>`, the upload response's `path` value); the primary key |
-| `claimed` | `0` while unclaimed, `1` once a write has claimed it |
+| `claimed` | `0` while unclaimed, `1` once a write has claimed it — an integer-like 0/1 column on every database (never a native boolean), and every tracking statement uses only the literals `0` and `1` |
 | `created_at` | when the upload was recorded (UTC) |
 
 ```sql
@@ -1596,7 +1596,7 @@ CREATE TABLE ja_uploads (
 -- PostgreSQL
 CREATE TABLE ja_uploads (
   path VARCHAR(512) PRIMARY KEY,
-  claimed BOOLEAN NOT NULL DEFAULT false,
+  claimed SMALLINT NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL
 );
 
@@ -1680,7 +1680,9 @@ the time-to-live. The sweep is opportunistic and bounded:
   simply does not run that time.
 - At most **100 files per sweep** (fixed by this contract; no setting). The
   adapter selects unclaimed rows older than `ttl_hours` (oldest first, at
-  most the bound), deletes each file, then deletes its row.
+  most the bound), deletes each file, then deletes its row. No tracking
+  statement uses a SQL row limit (`LIMIT` is a syntax error on SQL Server
+  and Oracle): the sweep reads at most 100 rows in client code.
 - Deleting stays inside the configured upload folders: the row's `path` is
   `<folder>/<file>`; the adapter resolves the folder name against the
   configured folders and the file name against the folder directory (a

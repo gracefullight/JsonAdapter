@@ -266,7 +266,7 @@ public class V3ConformanceTest {
                          "INSERT INTO ja_uploads (path, claimed, created_at) VALUES (?, ?, ?)")) {
                 for (JsonNode row : rows) {
                     stmt.setString(1, row.path("path").asText(""));
-                    stmt.setBoolean(2, row.path("claimed").asInt(0) != 0);
+                    stmt.setInt(2, row.path("claimed").asInt(0));
                     String createdAt = row.hasNonNull("created_at")
                             ? row.get("created_at").asText()
                             : java.time.LocalDateTime.now().toString().replace('T', ' ').substring(0, 19);
@@ -592,8 +592,8 @@ public class V3ConformanceTest {
                         && tail.substring(dot + 1).equals(extension);
             }
             if ("falsy".equals(matcher)) {
-                // claimed reads back as 0 on SQLite/.NET and false on H2
-                // BOOLEAN; only falsiness is checked (contract B.9).
+                // claimed is an integer-like 0/1 column on every database
+                // (contract B.9.1); only falsiness is checked.
                 if (actual == null) return false;
                 if (actual.isBoolean()) return !actual.asBoolean();
                 if (actual.isNumber()) return actual.longValue() == 0;
@@ -601,8 +601,8 @@ public class V3ConformanceTest {
                 return false;
             }
             if ("truthy".equals(matcher)) {
-                // claimed reads back as 1 on SQLite/.NET and true on H2
-                // BOOLEAN; only truthiness is checked (contract B.9).
+                // claimed is an integer-like 0/1 column on every database
+                // (contract B.9.1); only truthiness is checked.
                 if (actual == null) return false;
                 if (actual.isBoolean()) return actual.asBoolean();
                 if (actual.isNumber()) return actual.longValue() == 1;

@@ -1,7 +1,9 @@
 -- Shared conformance schema + seed for H2 (the JSP adapter's test database).
 -- Same tables and seed rows as conformance-schema.sql; H2's identity syntax
--- differs, and the idempotency table uses CLOB/TIMESTAMP like the suites
--- elsewhere. Run on a fresh (or emptied) database before each case.
+-- differs, the idempotency table uses CLOB/TIMESTAMP like the suites
+-- elsewhere, and ja_uploads.claimed is INT (contract B.9.1: the flag is an
+-- integer-like 0/1 column on every database). Run on a fresh (or emptied)
+-- database before each case.
 DROP TABLE IF EXISTS users;
 DROP TABLE IF EXISTS ja_idempotency_keys;
 DROP TABLE IF EXISTS ja_uploads;
@@ -20,7 +22,7 @@ CREATE TABLE ja_idempotency_keys (
 );
 CREATE TABLE ja_uploads (
   path VARCHAR(512) PRIMARY KEY,
-  claimed BOOLEAN NOT NULL DEFAULT FALSE,
+  claimed INT NOT NULL DEFAULT 0,
   created_at TIMESTAMP NOT NULL
 );
 CREATE TABLE users_with_photo (

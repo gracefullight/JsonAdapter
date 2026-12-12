@@ -581,8 +581,8 @@ public sealed class V3ConformanceTests
             }
             if (matcher == "falsy")
             {
-                // claimed reads back as 0 on SQLite/.NET and false on H2
-                // BOOLEAN; only falsiness is checked (contract B.9).
+                // claimed is an integer-like 0/1 column on every database
+                // (contract B.9.1); only falsiness is checked.
                 return actual is JsonValue falsyValue
                     && (falsyValue.TryGetValue(out bool flag) && !flag
                         || falsyValue.TryGetValue(out long number) && number == 0
@@ -590,8 +590,8 @@ public sealed class V3ConformanceTests
             }
             if (matcher == "truthy")
             {
-                // claimed reads back as 1 on SQLite/.NET and true on H2
-                // BOOLEAN; only truthiness is checked (contract B.9).
+                // claimed is an integer-like 0/1 column on every database
+                // (contract B.9.1); only truthiness is checked.
                 return actual is JsonValue truthyValue
                     && (truthyValue.TryGetValue(out bool flag) && flag
                         || truthyValue.TryGetValue(out long number) && number == 1

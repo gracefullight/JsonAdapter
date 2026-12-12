@@ -232,8 +232,12 @@ public final class UploadHandler {
             List<String> paths = new ArrayList<>();
             try (Connection conn = ConnectionSources.open(host);
                  PreparedStatement stmt = conn.prepareStatement(
-                         "SELECT path FROM " + table + " WHERE claimed = FALSE AND created_at < ? ORDER BY created_at ASC LIMIT 100")) {
+                         "SELECT path FROM " + table + " WHERE claimed = 0 AND created_at < ? ORDER BY created_at ASC")) {
                 stmt.setTimestamp(1, new Timestamp(cutoff));
+                // Cap the rows read here instead of a SQL LIMIT: LIMIT is a
+                // syntax error on SQL Server and Oracle, where the sweep's
+                // SELECT would fail every time and delete nothing.
+                stmt.setMaxRows(100);
                 try (ResultSet rs = stmt.executeQuery()) {
                     while (rs.next()) {
                         paths.add(rs.getString(1));
@@ -254,7 +258,7 @@ public final class UploadHandler {
                 }
                 try (Connection conn = ConnectionSources.open(host);
                      PreparedStatement stmt = conn.prepareStatement(
-                             "DELETE FROM " + table + " WHERE path = ? AND claimed = FALSE")) {
+                             "DELETE FROM " + table + " WHERE path = ? AND claimed = 0")) {
                     stmt.setString(1, trackedPath);
                     stmt.executeUpdate();
                 }

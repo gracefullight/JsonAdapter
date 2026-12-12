@@ -318,7 +318,9 @@ for base, _, names in os.walk(ROOT):
                 if "RollbackTrans" not in body:
                     BAD.append(path + ": " + match.group(1) + " calls BeginTrans without RollbackTrans in the same function")
 
-batch_match = re.search(r"Function JaV3RunBatch\(config, batchValue\).*?End Function", v3_text, re.S)
+# The "(" pins the exact name (JaV3RunBatchReads must not shadow it) and the
+# full signature is the claiming one from B.9.
+batch_match = re.search(r"Function JaV3RunBatch\(config, batchValue, uploadsPresent, uploadsPaths, uploadsCount\).*?End Function", v3_text, re.S)
 if not batch_match:
     BAD.append(v3_path + ": JaV3RunBatch not found")
 else:
@@ -876,7 +878,9 @@ else:
 # inside the configured folders before deleting. Each guard pins one rule
 # so it cannot silently return.
 for fn in ("JaV3RunWrite", "JaV3RunBatch"):
-    match = re.search(r"(?:Function|Sub) " + fn + r".*?End (?:Function|Sub)", v3_text, re.S)
+    # The "(" pins the exact name: JaV3RunBatchReads (B.2.6) must not shadow
+    # JaV3RunBatch here.
+    match = re.search(r"(?:Function|Sub) " + fn + r"\s*\(.*?End (?:Function|Sub)", v3_text, re.S)
     if not match:
         BAD.append(v3_path + ": " + fn + " not found")
     else:
@@ -1001,7 +1005,36 @@ for needle, why in (
     if needle not in generator_text:
         BAD.append(generator_path + ": " + why + ": " + needle)
 
+# Portability across every adapter (contract B.9): the tracking statements
+# must stay portable — no LIMIT anywhere in a tracking SELECT (a syntax
+# error on SQL Server and Oracle, where the sweep would fail and delete
+# nothing; the 100-row bound is applied in client code), and `claimed` is
+# compared and written only with the integer literals 0 and 1 (TRUE/FALSE
+# fail against an integer or BIT column on PostgreSQL and SQL Server, and
+# 0/1 fail against a PostgreSQL BOOLEAN column). Paging LIMITs elsewhere in
+# the engines are dialect-gated and out of scope here.
+REPO_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+tracking_sources = (
+    os.path.join(REPO_ROOT, "PHP", "src", "upload_handler.php"),
+    os.path.join(REPO_ROOT, "PHP", "src", "query_v3.php"),
+    os.path.join(REPO_ROOT, "CS", "JsonAdapter", "UploadHandler.cs"),
+    os.path.join(REPO_ROOT, "CS", "JsonAdapter", "QueryEngineV3.cs"),
+    os.path.join(REPO_ROOT, "JSP", "src", "main", "java", "com", "jsonadapter", "UploadHandler.java"),
+    os.path.join(REPO_ROOT, "JSP", "src", "main", "java", "com", "jsonadapter", "UploadTracking.java"),
+    os.path.join(REPO_ROOT, "ASP", "inc", "ja_upload_v3.asp"),
+    os.path.join(REPO_ROOT, "ASP", "inc", "ja_v3_db.asp"),
+)
+for tracking_path in tracking_sources:
+    tracking_text = read_text(tracking_path)
+    if re.search(r"claimed\s*=\s*(?:TRUE|FALSE)", tracking_text, re.I):
+        BAD.append(tracking_path + ": tracking statements must use the integer literals 0/1 for claimed, never TRUE/FALSE")
+    # Each tracking statement sits on one source line in these files; a
+    # LIMIT on a line that names claimed or ja_uploads is a tracking LIMIT.
+    for line in tracking_text.splitlines():
+        if re.search(r"claimed|ja_uploads", line) and re.search(r"\bLIMIT\b", line, re.I):
+            BAD.append(tracking_path + ": tracking statements must not carry a SQL LIMIT (unsupported on SQL Server/Oracle; the sweep bound is applied in client code)")
+
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; body reads run through the shared read core with method POST and JSON-typed paging (page/size integers, total boolean), batch reads hold 1 to 20 independent entries with no transaction across them, and read shapes classify before the Idempotency-Key gate; upload cases: the ASP config generator carries the fixture upload policy and an unknown upload type is 415 unsupported_type; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; body reads run through the shared read core with method POST and JSON-typed paging (page/size integers, total boolean), batch reads hold 1 to 20 independent entries with no transaction across them, and read shapes classify before the Idempotency-Key gate; tracking statements in every adapter stay portable (integer 0/1 claimed, no SQL LIMIT); upload cases: the ASP config generator carries the fixture upload policy and an unknown upload type is 415 unsupported_type; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops")

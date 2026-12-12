@@ -204,8 +204,9 @@ The v3 wire format is specified in
   wherever `X-JA-Version` is allowed. See contract B.2.4.
 - Upload tracking (contract B.9) is opt-in: set `Uploads.Tracking`
   (`Connection`, `Table`, optional `TtlHours`) — the site creates the table
-  (path primary key, claimed flag, created-at; see contract B.9.1 for the
-  CREATE TABLE examples) and the adapter never creates it. A tracked v3
+  (path primary key, `claimed` as an integer 0/1 flag, created-at; see
+  contract B.9.1 for the CREATE TABLE examples) and the adapter never
+  creates it. A tracked v3
   upload inserts its row before answering `201` (a failed insert deletes
   the file and answers `500`) and the body gains `path`
   (`<folder>/<file>`); a write or batch body `"uploads": ["<path>", ...]`
