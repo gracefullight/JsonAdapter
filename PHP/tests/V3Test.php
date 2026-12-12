@@ -560,7 +560,7 @@ final class V3Test extends TestCase
         JaV3TestRecordingStatement::reset();
         $config = $this->config();
         $config['hosts']['main']['options'] = [
-            PDO::ATTR_STATEMENT_CLASS => [JaV3TestRecordingStatement::class, []],
+            PDO::ATTR_STATEMENT_CLASS => JaV3TestRecordingStatement::class,
         ];
         [$status, $body] = $this->read($config, ['name' => 'listUsers', 'page' => '1', 'size' => '2', 'total' => $totalValue]);
         self::assertSame(200, $status);
