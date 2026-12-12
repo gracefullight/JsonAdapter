@@ -714,12 +714,7 @@ interface StepResult {
   insertId?: number;
 }
 
-function runWrite(
-  state: State,
-  name: unknown,
-  params: Params,
-  snap: string,
-): StepResult {
+function runWrite(state: State, name: unknown, params: Params): StepResult {
   if (typeof name !== 'string' || name === '') {
     throw badRequest();
   }
@@ -811,7 +806,7 @@ function handleBatch(
         restore(state, snap);
         throw badRequest(index);
       }
-      const result = runWrite(state, step.name, params, snap);
+      const result = runWrite(state, step.name, params);
       if (
         step.expect !== undefined &&
         (step.expect as { affected: number }).affected !== result.affected
@@ -1204,7 +1199,7 @@ export function createSimulatedBackend(): SimulatedBackend {
           throw badRequest();
         }
         try {
-          const result = runWrite(state, payload.name, params, snap);
+          const result = runWrite(state, payload.name, params);
           claimUploads(state, payload.uploads, snap);
           resultBody = { ...result };
         } catch (error) {

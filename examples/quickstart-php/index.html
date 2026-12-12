@@ -116,10 +116,15 @@
         }
         var result = await db.query('listUsers', {}, options);
         var body = document.getElementById('rows');
+        var i;
+        var row;
+        var tr;
+        var cell;
+        var edit;
         body.innerHTML = '';
-        for (var i = 0; i < result.data.length; i++) {
-          var row = result.data[i];
-          var tr = document.createElement('tr');
+        for (i = 0; i < result.data.length; i++) {
+          row = result.data[i];
+          tr = document.createElement('tr');
           tr.innerHTML =
             '<td>' +
             esc(row.id) +
@@ -130,9 +135,9 @@
             '</td><td>' +
             esc(row.status) +
             '</td>';
-          var cell = document.createElement('td');
+          cell = document.createElement('td');
           cell.className = 'row-actions';
-          var edit = document.createElement('button');
+          edit = document.createElement('button');
           edit.type = 'button';
           edit.textContent = 'Edit';
           edit.addEventListener('click', (function (current) {
