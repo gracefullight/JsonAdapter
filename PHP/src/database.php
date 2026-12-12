@@ -330,10 +330,17 @@ function ja_open_database(array $host): PDO
     if (!isset($options[PDO::ATTR_EMULATE_PREPARES])) {
         $options[PDO::ATTR_EMULATE_PREPARES] = false;
     }
-    if ($countingPdo && class_exists('JaV3TestCountingPdo')) {
-        $options[PDO::ATTR_CLASS] = ['JaV3TestCountingPdo'];
-    }
     try {
+        if ($countingPdo && class_exists('JaV3TestCountingPdo')) {
+            // PDO has no ATTR_CLASS constant; construct the subclass directly
+            // from the same DSN/options so the test can observe statements.
+            return new JaV3TestCountingPdo(
+                $dsn,
+                is_string($host['user'] ?? null) ? $host['user'] : null,
+                is_string($host['password'] ?? null) ? $host['password'] : null,
+                $options,
+            );
+        }
         return new PDO($dsn, $host['user'] ?? null, $host['password'] ?? null, $options);
     } catch (PDOException $e) {
         throw new JaError('server error', 'database connection failed: ' . $e->getMessage(), 500);

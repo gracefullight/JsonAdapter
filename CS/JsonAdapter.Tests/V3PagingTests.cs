@@ -202,7 +202,7 @@ public sealed class V3PagingTests
             Assert.Single(RecordingProvider.BegunTransactions);
             Assert.Single(RecordingProvider.CommittedTransactions);
             Assert.Empty(RecordingProvider.RolledBackTransactions);
-            var transaction = RecordingProvider.BegunTransactions[0];
+            var transaction = RecordingProvider.BegunTransactions.Single();
             Assert.Contains(RecordingProvider.Statements,
                 sql => sql.Contains("COUNT(*)") && RecordingProvider.StatementTransactions[sql] == transaction);
             Assert.Contains(RecordingProvider.Statements,

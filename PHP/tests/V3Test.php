@@ -1549,9 +1549,9 @@ final class JaV3TestCountingPdo extends PDO
     private array $log = [];
 
     /**
-     * PDO::ATTR_CLASS instantiates this subclass with the connection
-     * arguments (dsn, user, password, options); accept and forward them so
-     * the subclass can be constructed at all.
+     * ja_open_database constructs this subclass directly from the host's
+     * DSN/options when a test config carries the marker; accept and forward
+     * the connection arguments.
      */
     public function __construct(string $dsn, ?string $user = null, ?string $pass = null, ?array $options = null)
     {
