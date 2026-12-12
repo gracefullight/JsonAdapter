@@ -40,6 +40,18 @@ Sub JaSendProblem(statusCode, body)
     Response.Write JaJsonStringify(body)
 End Sub
 
+' Idempotency replay answer (contract B.2.4): the stored success body with
+' the Idempotency-Replayed header. Used by the v3 write paths.
+Sub JaSendReplay(body)
+    Response.Status = "200"
+    Response.ContentType = "application/json; charset=utf-8"
+    Response.Charset = "utf-8"
+    Response.AddHeader "X-Content-Type-Options", "nosniff"
+    Response.AddHeader "Cache-Control", "no-store"
+    Response.AddHeader "Idempotency-Replayed", "true"
+    Response.Write JaJsonStringify(body)
+End Sub
+
 Function JaErrorBody(config, message, detail)
     Dim body
     Set body = Server.CreateObject("Scripting.Dictionary")
@@ -88,6 +100,40 @@ Function JaRequestVersion()
         v = CStr(Request.ServerVariables("HTTP_X_JA_VERSION"))
     End If
     JaRequestVersion = Trim(v)
+End Function
+
+' The Idempotency-Key request header (contract B.2.4), verbatim. Empty when
+' absent; callers distinguish "absent" from "present but malformed" with
+' JaIdempotencyKeyPresent.
+Function JaIdempotencyKey()
+    Dim v
+    v = ""
+    If Not IsEmpty(Request.ServerVariables("HTTP_IDEMPOTENCY_KEY")) Then
+        v = CStr(Request.ServerVariables("HTTP_IDEMPOTENCY_KEY"))
+    End If
+    JaIdempotencyKey = v
+End Function
+
+' True when the request carries an Idempotency-Key header at all (even an
+' empty one, which the shape check then refuses as malformed).
+Function JaIdempotencyKeyPresent()
+    JaIdempotencyKeyPresent = Not IsEmpty(Request.ServerVariables("HTTP_IDEMPOTENCY_KEY"))
+End Function
+
+' True when the key is 1 to 128 visible ASCII characters (bytes 0x21-0x7E),
+' the contract B.2.4 shape. Anything else is refused with 400 bad_request.
+Function JaIdempotencyKeyValid(keyValue)
+    Dim s, i, code
+    JaIdempotencyKeyValid = False
+    s = CStr(keyValue)
+    If Len(s) < 1 Then Exit Function
+    If Len(s) > 128 Then Exit Function
+    For i = 1 To Len(s)
+        code = AscW(Mid(s, i, 1))
+        If code < 33 Then Exit Function
+        If code > 126 Then Exit Function
+    Next
+    JaIdempotencyKeyValid = True
 End Function
 
 ' True for the v3 protocol: the header is missing or "3". "2" selects v2.
@@ -220,6 +266,7 @@ Function JaRequestHeaders()
     JaAddHeader headers, "X-Ja-Callfrom", Request.ServerVariables("HTTP_X_JA_CALLFROM")
     JaAddHeader headers, "X-Ja-Calltime", Request.ServerVariables("HTTP_X_JA_CALLTIME")
     JaAddHeader headers, "X-JA-Version", Request.ServerVariables("HTTP_X_JA_VERSION")
+    JaAddHeader headers, "Idempotency-Key", Request.ServerVariables("HTTP_IDEMPOTENCY_KEY")
     Set JaRequestHeaders = headers
 End Function
 
@@ -227,6 +274,20 @@ Sub JaAddHeader(dict, name, value)
     If CStr(value) <> "" Then
         If dict.Exists(name) Then dict.Remove name
         dict.Add name, CStr(value)
+    End If
+End Sub
+
+' Assigns a value into a Dictionary, creating the key when absent.
+' JaAssign cannot do this: it takes its target ByRef, and a Dictionary item
+' access (dict("key")) is a property read, so the Sub would receive a
+' temporary copy and its assignment would be lost (the read only
+' auto-creates the key with Empty). Objects need Set; everything else is
+' assigned directly.
+Sub JaDictSet(dict, key, value)
+    If IsObject(value) Then
+        Set dict(key) = value
+    Else
+        dict(key) = value
     End If
 End Sub
 

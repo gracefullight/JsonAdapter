@@ -142,8 +142,13 @@ public class JsonAdapterServlet extends HttpServlet {
 
     private void serviceV3(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         try {
-            Map<String, Object> body = v3Engine.handle(req);
-            HttpSupport.writeJson(resp, 200, body);
+            V3Engine.Result result = v3Engine.handleResult(req);
+            if (result.replayed()) {
+                // Idempotency replay (contract B.2.4): the stored body is
+                // answered without running the write again.
+                resp.setHeader("Idempotency-Replayed", "true");
+            }
+            HttpSupport.writeJson(resp, 200, result.body());
         } catch (JaException e) {
             writeV3Error(req, resp, e);
         } catch (Exception e) {

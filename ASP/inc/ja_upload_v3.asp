@@ -19,6 +19,14 @@ Function JaHandleUploadV3(config)
 
     Set result = Server.CreateObject("Scripting.Dictionary")
 
+    ' Idempotency is supported for writes and batches only (contract B.2.4):
+    ' an upload carrying the header is refused before auth runs.
+    If JaIdempotencyKeyPresent() Then
+        JaV3Result config, result, 400, "bad_request", "Bad request", "Idempotency-Key is not supported for uploads"
+        Set JaHandleUploadV3 = result
+        Exit Function
+    End If
+
     If UCase(CStr(Request.ServerVariables("REQUEST_METHOD"))) <> "POST" Then
         JaV3Result config, result, 405, "wrong_method", "Wrong method", "upload requires POST"
         Set JaHandleUploadV3 = result

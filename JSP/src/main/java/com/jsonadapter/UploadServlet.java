@@ -48,6 +48,13 @@ public class UploadServlet extends HttpServlet {
             return;
         }
         boolean v3 = JsonAdapterServlet.isV3(req);
+        // Idempotency is supported for writes and batches only (contract
+        // B.2.4): a v3 upload carrying the header is refused before auth runs.
+        if (v3 && req.getHeader("Idempotency-Key") != null) {
+            HttpSupport.writeProblem(resp, 400, "bad_request", "Bad request",
+                    debugDetail("Idempotency-Key is not supported for uploads"));
+            return;
+        }
         try {
             Map<String, Object> body = handler.handle(req, v3);
             if (v3) {

@@ -10,6 +10,16 @@ import {
 /** Every v3 request carries this header. */
 export const VERSION_HEADER = { 'X-JA-Version': '3' };
 
+/**
+ * sendWithReplay result: the parsed body plus whether the response was an
+ * idempotency replay (the `Idempotency-Replayed: true` response header,
+ * contract B.2.4).
+ */
+export interface SendResult<T> {
+  body: T;
+  replayed: boolean;
+}
+
 interface TransportOptions {
   method: 'GET' | 'POST';
   url: string;
@@ -27,6 +37,18 @@ interface TransportOptions {
  * problem details, transport failures use status 0.
  */
 export async function send<T>(options: TransportOptions): Promise<T> {
+  const { body } = await sendWithReplay<T>(options);
+  return body;
+}
+
+/**
+ * sendWithReplay is send plus the replay flag: it resolves with the parsed
+ * body and whether the response carried `Idempotency-Replayed: true`
+ * (contract B.2.4), for callers that pass an idempotencyKey.
+ */
+export async function sendWithReplay<T>(
+  options: TransportOptions,
+): Promise<SendResult<T>> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...VERSION_HEADER,
@@ -114,8 +136,9 @@ export async function send<T>(options: TransportOptions): Promise<T> {
     throw problemError(response, problem);
   }
 
+  const replayed = response.headers?.get('Idempotency-Replayed') === 'true';
   try {
-    return (await response.json()) as T;
+    return { body: (await response.json()) as T, replayed };
   } catch (error) {
     if (timedOut) {
       throw timeoutError(error);

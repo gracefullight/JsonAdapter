@@ -40,6 +40,11 @@ public class V3ServletTest {
                 st.execute("INSERT INTO users(name, age, created_at) VALUES ('bob', 40, '2026-02-01')");
                 st.execute("INSERT INTO users(name, age, created_at) VALUES ('carol', 20, '2026-03-01')");
                 st.execute("INSERT INTO users(name, age, created_at) VALUES ('dave', 50, '2026-04-01')");
+                // The idempotency table a site creates and names in the
+                // connection config (contract B.2.4); the adapter never
+                // creates it.
+                st.execute("DROP TABLE IF EXISTS ja_idempotency_keys");
+                st.execute("CREATE TABLE ja_idempotency_keys (idempotency_key VARCHAR(128) PRIMARY KEY, fingerprint VARCHAR(2000) NOT NULL, response_body CLOB NULL, created_at TIMESTAMP NOT NULL)");
             }
         }
         config = baseConfig();
@@ -61,6 +66,7 @@ public class V3ServletTest {
         host.dsn = "jdbc:h2:mem:v3test;DB_CLOSE_DELAY=-1";
         host.user = "sa";
         host.password = "";
+        host.idempotencyTable = "ja_idempotency_keys";
 
         host.queries.put("getUser", v3Query("read", "SELECT id, name, age FROM users WHERE id = :id", List.of("id"), List.of()));
         AdapterConfig.QueryConfig byIds = v3Query("read", "SELECT id, name, age FROM users WHERE id IN (:ids) ORDER BY id", List.of("ids"), List.of());
@@ -554,6 +560,218 @@ public class V3ServletTest {
     private int userCount() throws Exception {
         JsonNode body = invoke("GET", "name=listUsers&params=" + paramsJson("{}"), null);
         return body.get("data").size();
+    }
+
+    // --- idempotency keys (contract B.2.4) -----------------------------------
+
+    private FakeServletSupport.FakeResponse keyedPost(String body, String key) throws Exception {
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, body)
+                .header("X-JA-Version", "3")
+                .header("Idempotency-Key", key);
+        req.contentType("application/json; charset=UTF-8");
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        servlet.service(req, resp);
+        return resp;
+    }
+
+    private int keyCount() throws Exception {
+        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:v3test;DB_CLOSE_DELAY=-1", "sa", "");
+             Statement st = conn.createStatement();
+             var rs = st.executeQuery("SELECT COUNT(*) FROM ja_idempotency_keys")) {
+            rs.next();
+            return rs.getInt(1);
+        }
+    }
+
+    @Test
+    void firstKeyedWriteStoresAndReturnsNormally() throws Exception {
+        FakeServletSupport.FakeResponse resp = keyedPost(
+                "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}", "order-1001");
+        assertEquals(200, resp.getStatus());
+        assertNull(resp.getHeader("Idempotency-Replayed"));
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertEquals(1, body.get("affected").asInt());
+        assertTrue(body.get("insertId").isNumber());
+        assertEquals(5, userCount());
+        assertEquals(1, keyCount());
+    }
+
+    @Test
+    void repeatWithSameKeyReplaysStoredBodyAndInsertsNoSecondRow() throws Exception {
+        String payload = "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}";
+        FakeServletSupport.FakeResponse first = keyedPost(payload, "order-1002");
+        String firstBody = first.body();
+
+        FakeServletSupport.FakeResponse repeat = keyedPost(payload, "order-1002");
+
+        assertEquals(200, repeat.getStatus());
+        assertEquals("true", repeat.getHeader("Idempotency-Replayed"));
+        assertEquals(firstBody, repeat.body());
+        assertEquals(5, userCount());
+        assertEquals(1, keyCount());
+    }
+
+    @Test
+    void sameKeyWithDifferentParamsIs409Mismatch() throws Exception {
+        keyedPost("{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}", "order-1003");
+
+        FakeServletSupport.FakeResponse repeat = keyedPost(
+                "{\"name\":\"insertUser\",\"params\":{\"name\":\"frank\",\"age\":23}}", "order-1003");
+        JsonNode body = MAPPER.readTree(repeat.body());
+        assertEquals(409, repeat.getStatus());
+        assertProblem(body, 409, "idempotency_mismatch");
+        assertFalse(body.has("affected"));
+        assertEquals(5, userCount());
+    }
+
+    @Test
+    void failedKeyedWriteLeavesNoKeyBehind() throws Exception {
+        // Step 1 (index 1) violates the primary key at the database; the
+        // keyed batch must roll back and leave no key behind.
+        FakeServletSupport.FakeResponse failed = keyedPost(
+                "{\"batch\":["
+                        + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                        + "{\"name\":\"insertUserWithId\",\"params\":{\"id\":1,\"name\":\"frank\",\"age\":23}}"
+                        + "]}", "order-1004");
+        assertEquals(500, failed.getStatus());
+        assertEquals(0, keyCount());
+        assertEquals(4, userCount());
+
+        // The same key may be retried: the failed attempt stored nothing.
+        FakeServletSupport.FakeResponse retry = keyedPost(
+                "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}", "order-1004");
+        assertEquals(200, retry.getStatus());
+        assertEquals(1, keyCount());
+        assertEquals(5, userCount());
+    }
+
+    @Test
+    void headerWithoutAConfiguredTableIs400AndNothingRuns() throws Exception {
+        config.hosts.get("main").idempotencyTable = null;
+        FakeServletSupport.FakeResponse resp = keyedPost(
+                "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}", "order-1005");
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertEquals(400, resp.getStatus());
+        assertProblem(body, 400, "bad_request");
+        assertEquals(4, userCount());
+    }
+
+    @Test
+    void invalidTableIdentifierIs500() throws Exception {
+        config.hosts.get("main").idempotencyTable = "keys; DROP TABLE users";
+        FakeServletSupport.FakeResponse resp = keyedPost(
+                "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}", "order-1006");
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertEquals(500, resp.getStatus());
+        assertProblem(body, 500, "server_error");
+        assertEquals(4, userCount());
+    }
+
+    @Test
+    void batchWithAKeyReplaysTheWholeResultsArray() throws Exception {
+        String payload = "{\"batch\":["
+                + "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}},"
+                + "{\"name\":\"insertUser\",\"params\":{\"name\":\"frank\",\"age\":23}}"
+                + "]}";
+        FakeServletSupport.FakeResponse first = keyedPost(payload, "batch-2001");
+        String firstBody = first.body();
+
+        FakeServletSupport.FakeResponse repeat = keyedPost(payload, "batch-2001");
+
+        assertEquals(200, repeat.getStatus());
+        assertEquals("true", repeat.getHeader("Idempotency-Replayed"));
+        assertEquals(firstBody, repeat.body());
+        JsonNode body = MAPPER.readTree(repeat.body());
+        assertEquals(2, body.get("results").size());
+        assertEquals(6, userCount());
+        assertEquals(1, keyCount());
+    }
+
+    @Test
+    void deniedCallerGets403EvenForAStoredKey() throws Exception {
+        String payload = "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}";
+        assertEquals(200, keyedPost(payload, "order-1007").getStatus());
+
+        servlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.DENY);
+        FakeServletSupport.FakeResponse denied = keyedPost(payload, "order-1007");
+        JsonNode body = MAPPER.readTree(denied.body());
+        assertEquals(403, denied.getStatus());
+        assertProblem(body, 403, "forbidden");
+        // Restore the allow hook so the count below reads through it.
+        servlet.initForTestAuthorizer(config, (ctx, req) -> AuthResult.ALLOW);
+        assertEquals(5, userCount());
+    }
+
+    @Test
+    void malformedKeyIs400() throws Exception {
+        for (String bad : List.of("", "has space", "a".repeat(129))) {
+            FakeServletSupport.FakeResponse resp = keyedPost(
+                    "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}", bad);
+            assertEquals(400, resp.getStatus(), "key: " + bad);
+            assertProblem(MAPPER.readTree(resp.body()), 400, "bad_request");
+        }
+        assertEquals(4, userCount());
+    }
+
+    @Test
+    void inProgressKeyIs409() throws Exception {
+        // A committed row with no body yet is a request still running
+        // (contract B.2.4). Seed it with this write's fingerprint by running
+        // the canonical encoding the engine stores: replay the same write
+        // once to learn the fingerprint, then clear the body.
+        String payload = "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}";
+        assertEquals(200, keyedPost(payload, "order-1008").getStatus());
+        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:v3test;DB_CLOSE_DELAY=-1", "sa", "");
+             Statement st = conn.createStatement()) {
+            st.execute("UPDATE ja_idempotency_keys SET response_body = NULL WHERE idempotency_key = 'order-1008'");
+            st.execute("DELETE FROM users WHERE name = 'eve'");
+        }
+        FakeServletSupport.FakeResponse resp = keyedPost(payload, "order-1008");
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertEquals(409, resp.getStatus());
+        assertProblem(body, 409, "idempotency_in_progress");
+        assertEquals(4, userCount());
+    }
+
+    @Test
+    void serverParamsArePartOfTheFingerprint() throws Exception {
+        String payload = "{\"name\":\"renameOwnUser\",\"params\":{\"name\":\"robert\"}}";
+        servlet.initForTestAuthorizer(config, new SupplyingAuth(Map.of("userId", 2)));
+        assertEquals(200, keyedPost(payload, "own-3001").getStatus());
+
+        servlet.initForTestAuthorizer(config, new SupplyingAuth(Map.of("userId", 3)));
+        FakeServletSupport.FakeResponse repeat = keyedPost(payload, "own-3001");
+        JsonNode body = MAPPER.readTree(repeat.body());
+        assertEquals(409, repeat.getStatus());
+        assertProblem(body, 409, "idempotency_mismatch");
+    }
+
+    @Test
+    void readIgnoresTheHeader() throws Exception {
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest(
+                "GET", "name=getUser&params=" + paramsJson("{\"id\":1}"), null)
+                .header("X-JA-Version", "3")
+                .header("Idempotency-Key", "not a valid key");
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        servlet.service(req, resp);
+        assertEquals(200, resp.getStatus());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertEquals("alice", field(body.get("data").get(0), "name").asText());
+        assertEquals(0, keyCount());
+    }
+
+    @Test
+    void uploadWithTheHeaderIs400() throws Exception {
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("POST", null, null)
+                .header("X-JA-Version", "3")
+                .header("Idempotency-Key", "order-1009");
+        req.param("folder", "doc");
+        req.param("type", "document");
+        req.part("file", new FakeServletSupport.FakePart("notes.txt", "hello".getBytes(), "text/plain"));
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        uploadServlet.doPost(req, resp);
+        assertEquals(400, resp.getStatus());
+        assertProblem(MAPPER.readTree(resp.body()), 400, "bad_request");
     }
 
     @Test

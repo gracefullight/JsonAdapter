@@ -202,6 +202,23 @@ tied to one step carries its zero-based index in the problem body's `step`
 field. Statements that commit implicitly (for example MySQL DDL) cannot be
 rolled back. See contract B.2.3.
 
+A write or batch `POST` may carry an `Idempotency-Key: <key>` header
+(1 to 128 visible ASCII characters; anything else is `400 bad_request`).
+Name the connection's idempotency table in the host config
+(`'idempotency_table' => 'ja_idempotency_keys'`) — the site creates the
+table (key primary key, request fingerprint, stored response body,
+created-at; see contract B.2.4 for the CREATE TABLE examples and a cleanup
+statement to schedule), and the adapter never creates or cleans it. The key
+row commits or rolls back with the write on the same connection: a repeat
+with the same fingerprint answers the stored body with
+`Idempotency-Replayed: true` and runs nothing (auth still runs first), a
+different fingerprint is `409 idempotency_mismatch`, a key whose first
+request is still running is `409 idempotency_in_progress`, and a keyed
+request whose connection names no table is `400 bad_request`. Reads ignore
+the header; uploads carrying it are `400 bad_request`. Cross-origin, allow
+the header in `Access-Control-Allow-Headers` wherever `X-JA-Version` is
+allowed. See contract B.2.4.
+
 ### Errors
 
 v3 errors are RFC 9457 problem details: `Content-Type:

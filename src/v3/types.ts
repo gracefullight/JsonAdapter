@@ -37,6 +37,12 @@ export interface Paged<T> {
 export interface MutateResult {
   affected: number;
   insertId?: number | string;
+  /**
+   * True when this result came from a stored idempotency replay: the write
+   * did not run again. Present only when the call carried an
+   * `idempotencyKey` (contract B.2.4).
+   */
+  replayed?: boolean;
 }
 
 /** The upload result. */
@@ -92,7 +98,15 @@ export interface QueryOptions extends RequestOptions {
 }
 
 /** Options for a write. */
-export type MutateOptions = RequestOptions;
+export interface MutateOptions extends RequestOptions {
+  /**
+   * Idempotency key sent as the `Idempotency-Key` header (contract B.2.4):
+   * 1 to 128 visible ASCII characters. Retrying with the same key and the
+   * same parameters answers the stored response instead of running the
+   * write twice. No automatic retries happen.
+   */
+  idempotencyKey?: string;
+}
 
 /** Options for an upload. */
 export interface UploadOptions {

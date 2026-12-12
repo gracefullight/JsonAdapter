@@ -59,6 +59,9 @@ If JaIsV3Request() Then
     On Error GoTo 0
     If CInt(result("status")) >= 400 Then
         JaSendProblem CInt(result("status")), result("body")
+    ElseIf result.Exists("replayed") Then
+        ' Idempotency replay (contract B.2.4).
+        JaSendReplay result("body")
     Else
         JaSendJson CInt(result("status")), result("body")
     End If

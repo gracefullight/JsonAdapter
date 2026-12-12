@@ -139,6 +139,11 @@ const [order, line] = await db.batch([
   },
 ]);
 
+// 멱등 쓰기: 같은 키로 재시도하면 두 번째 행을 만들지 않고 저장된 결과를 받습니다
+// (결과에 `replayed`가 붙습니다)
+const key = db.createIdempotencyKey();
+const created = await db.mutate('insertOrder', { customer: 'Ada' }, { idempotencyKey: key });
+
 // File, Blob 또는 <input type="file"> 요소 업로드
 const stored = await db.upload(fileInput, {
   folder: 'images',
@@ -160,8 +165,9 @@ try {
 | --- | --- |
 | `db.configure(options)` | 설정을 병합하고 현재 값을 반환: `endpoint`, `uploadEndpoint`, `headers`(객체 또는 요청마다 실행되는 함수), `credentials`, `timeout`, `logLevel`, `fetch` |
 | `db.query<T>(name, params?, options?)` | 조회; `options`: `filter`, `page`, `size`, `signal`, `timeout` |
-| `db.mutate(name, params?, options?)` | 쓰기; `options`: `signal`, `timeout` |
-| `db.batch(steps, options?)` | 1–50개의 쓰기 단계를 하나의 트랜잭션으로 실행; 단계별 결과 배열로 resolve. 단계: `{ name, params?, expect? }`; 파라미터 값은 `{ $insertId: k }` 가능 |
+| `db.mutate(name, params?, options?)` | 쓰기; `options`: `signal`, `timeout`, `idempotencyKey` |
+| `db.batch(steps, options?)` | 1–50개의 쓰기 단계를 하나의 트랜잭션으로 실행; 단계별 결과 배열로 resolve. 단계: `{ name, params?, expect? }`; 파라미터 값은 `{ $insertId: k }` 가능. `options`에 같은 `idempotencyKey` 가능 |
+| `db.createIdempotencyKey()` | `options.idempotencyKey`용 새 난수 멱등 키(`crypto.randomUUID()`에 fallback 포함) |
 | `db.upload(file, { folder, type?, signal?, onProgress? })` | multipart 업로드 |
 | `db.where(column, op, value)` | filter 객체 하나를 만듭니다 |
 | `db.JsonAdapterError` | 모든 v3 호출의 rejection 타입 |
@@ -175,6 +181,14 @@ try {
 non-2xx 응답이면 RFC 9457 problem details 본문에서 이 값들을 채우고, 전송 실패는
 `status` `0`에 `network_error`, `timeout`, `aborted`, `bad_response` 중 하나의
 `code`를 사용합니다.
+
+`mutate`/`batch`의 `idempotencyKey` 옵션은 `Idempotency-Key` 헤더를 보냅니다:
+서버가 이미 커밋한 뒤 클라이언트가 시간 초과로 실패했다면, 호출자가 같은 키로
+재시도해 두 번째 삽입 대신 저장된 결과를 받습니다(결과에 `replayed: true`가
+붙습니다). 서버 쪽에서는 쓰기 연결에 멱등 테이블이 설정되어 있어야 하며
+(계약 B.2.4 참고), 클라이언트는 자동으로 재시도하지 않습니다. 다른 origin인
+경우 `Idempotency-Key`도 `X-JA-Version`과 함께
+`Access-Control-Allow-Headers`에 허용해야 합니다.
 
 ## 2.x에서 옮기기
 
@@ -695,7 +709,9 @@ npm 패키지에는 `dist/`, legacy `json_adapter.js`, `README.md`,
    만들거나 legacy 파일을 유지하세요.
 
 6. `x-ja-callfrom`, `x-ja-calltime` header 때문에 어댑터가 다른 origin에 있으면
-   `Access-Control-Allow-Headers`에 허용되어 있어야 합니다.
+   `Access-Control-Allow-Headers`에 허용되어 있어야 합니다. v3 요청의
+   `X-JA-Version`도 마찬가지이며, 다른 origin으로 보내는 키가 있는 쓰기의
+   `Idempotency-Key`도 마찬가지입니다.
 
 7. IE11은 지원하지 않습니다.
 

@@ -1,5 +1,5 @@
 import { queryEndpoint } from './settings';
-import { send } from './transport';
+import { send, sendWithReplay } from './transport';
 import type {
   Filter,
   FilterOp,
@@ -95,8 +95,55 @@ export async function query<T = Record<string, unknown>>(
 }
 
 /**
+ * createIdempotencyKey makes a fresh random idempotency key (contract
+ * B.2.4): a UUID from `crypto.randomUUID()` when available, with a random
+ * fallback for environments without it. Pass the same key when retrying a
+ * write whose outcome you do not know; the client never retries on its own.
+ */
+export function createIdempotencyKey(): string {
+  const cryptoObject = (
+    globalThis as { crypto?: { randomUUID?: () => string } }
+  ).crypto;
+  if (cryptoObject && typeof cryptoObject.randomUUID === 'function') {
+    return cryptoObject.randomUUID();
+  }
+  const hex = '0123456789abcdef';
+  let key = '';
+  for (let i = 0; i < 16; i++) {
+    const byte = Math.floor(Math.random() * 256);
+    key += hex[(byte >> 4) & 0xf] + hex[byte & 0xf];
+  }
+  return (
+    key.slice(0, 8) +
+    '-' +
+    key.slice(8, 12) +
+    '-4' +
+    key.slice(12, 15) +
+    '-' +
+    hex[(8 + Math.floor(Math.random() * 4)) & 0xf] +
+    key.slice(15, 18) +
+    '-' +
+    key.slice(18, 32)
+  );
+}
+
+/**
+ * The Idempotency-Key header for a keyed write, or undefined when the call
+ * carries no key. A key is 1 to 128 visible ASCII characters (contract
+ * B.2.4); anything else is refused by the server with 400 bad_request.
+ */
+function idempotencyHeaders(
+  key: string | undefined,
+): Record<string, string> | undefined {
+  return key === undefined ? undefined : { 'Idempotency-Key': key };
+}
+
+/**
  * mutate runs a write query and resolves with the affected row count
- * (and the insert identity when the database reports one).
+ * (and the insert identity when the database reports one). With
+ * `options.idempotencyKey` the request carries an Idempotency-Key header
+ * and the result gains `replayed` — true when the server answered the
+ * stored response instead of running the write again (contract B.2.4).
  */
 export async function mutate(
   name: string,
@@ -104,14 +151,19 @@ export async function mutate(
   options?: MutateOptions,
 ): Promise<MutateResult> {
   const opts = options || {};
-  return send<MutateResult>({
+  const { body, replayed } = await sendWithReplay<MutateResult>({
     method: 'POST',
     url: queryEndpoint(),
     body: JSON.stringify({ name, params: params || {} }),
     contentType: 'application/json; charset=utf-8',
     signal: opts.signal,
     timeout: opts.timeout,
+    headers: idempotencyHeaders(opts.idempotencyKey),
   });
+  if (opts.idempotencyKey !== undefined) {
+    return { ...body, replayed };
+  }
+  return body;
 }
 
 /**
@@ -163,13 +215,17 @@ export async function batch(
   options?: BatchOptions,
 ): Promise<MutateResult[]> {
   const opts = options || {};
-  const body = await send<{ results: MutateResult[] }>({
+  const { body, replayed } = await sendWithReplay<{ results: MutateResult[] }>({
     method: 'POST',
     url: queryEndpoint(),
     body: JSON.stringify({ batch: steps }),
     contentType: 'application/json; charset=utf-8',
     signal: opts.signal,
     timeout: opts.timeout,
+    headers: idempotencyHeaders(opts.idempotencyKey),
   });
+  if (opts.idempotencyKey !== undefined) {
+    return body.results.map((result) => ({ ...result, replayed }));
+  }
   return body.results;
 }

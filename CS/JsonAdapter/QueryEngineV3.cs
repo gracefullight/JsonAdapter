@@ -1,5 +1,8 @@
 using System.Data.Common;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace JsonAdapter;
@@ -44,6 +47,21 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// <summary>The page number never exceeds this even when the client asks for more (contract B.6, the v2 bound).</summary>
     public const int MaxPage = 10000;
 
+    /// <summary>
+    /// A valid Idempotency-Key (contract B.2.4): 1 to 128 visible ASCII
+    /// characters. Anything else is 400 bad_request before anything runs.
+    /// </summary>
+    [GeneratedRegex(@"^[!-~]{1,128}$")]
+    private static partial Regex IdempotencyKeyPattern();
+
+    /// <summary>
+    /// The configured idempotency table name (contract B.2.4): a plain or
+    /// schema-qualified identifier, interpolated into the key SQL only after
+    /// this check. Anything else is a 500 configuration error.
+    /// </summary>
+    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")]
+    private static partial Regex IdempotencyTablePattern();
+
     public async Task<JaV3Response> HandleAsync(HttpContext http, string method, CancellationToken cancellationToken)
     {
         var ip = http.Connection.RemoteIpAddress?.ToString();
@@ -70,6 +88,19 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         if (method is not ("GET" or "POST"))
         {
             throw new JaError("wrong method", $"method {method}", 405, "wrong_method");
+        }
+
+        // Idempotency keys (contract B.2.4) apply to writes and batches only;
+        // reads ignore the header entirely. A malformed key is refused before
+        // anything runs.
+        string? idempotencyKey = null;
+        if (method == "POST" && http.Request.Headers.TryGetValue("Idempotency-Key", out var keyValues))
+        {
+            idempotencyKey = keyValues.ToString();
+            if (!IdempotencyKeyPattern().IsMatch(idempotencyKey))
+            {
+                throw new JaError("bad request", "Idempotency-Key must be 1 to 128 visible ASCII characters", 400, "bad_request");
+            }
         }
 
         string name;
@@ -131,7 +162,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                         throw new JaError("bad request", $"unexpected body field {key}", 400, "bad_request");
                     }
                 }
-                return await RunBatchAsync(http, method, body["batch"], cancellationToken);
+                return await RunBatchAsync(http, method, body["batch"], idempotencyKey, cancellationToken);
             }
             foreach (var key in body.Keys)
             {
@@ -219,7 +250,29 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
 
         if (kind == "write")
         {
-            return await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken);
+            if (idempotencyKey is null)
+            {
+                return await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken);
+            }
+            // Keyed write (contract B.2.4): auth and validation already ran
+            // above, so a replay reaches here only for an allowed caller. The
+            // key row and the write commit or roll back together.
+            var table = IdempotencyTableFor(connectionOptions);
+            var fingerprint = Fingerprint([new Dictionary<string, object?>
+            {
+                ["name"] = name,
+                ["params"] = requestParams,
+                ["server"] = BoundServerValues(queryDef, serverParams),
+            }]);
+            var body = await RunIdempotentAsync(
+                connection, table, idempotencyKey, fingerprint,
+                async transaction =>
+                {
+                    var response = await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken, transaction);
+                    return response.Body;
+                },
+                cancellationToken);
+            return body;
         }
         if (pageText is not null)
         {
@@ -318,15 +371,15 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         return values;
     }
 
-    private static async Task<JaV3Response> ExecuteWriteAsync(DbConnection connection, string sql, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, CancellationToken cancellationToken)
+    private static async Task<JaV3Response> ExecuteWriteAsync(DbConnection connection, string sql, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, CancellationToken cancellationToken, DbTransaction? transaction = null)
     {
-        await using var command = Prepare(connection, sql, bindings, arrayValues);
+        await using var command = Prepare(connection, sql, bindings, arrayValues, transaction);
         var affected = await command.ExecuteNonQueryAsync(cancellationToken);
         var body = new Dictionary<string, object?>
         {
             ["affected"] = affected,
         };
-        var insertId = await JaDatabase.GetInsertIdAsync(connection, cancellationToken);
+        var insertId = await JaDatabase.GetInsertIdAsync(connection, cancellationToken, transaction);
         if (insertId is not null)
         {
             body["insertId"] = insertId.Value;
@@ -747,7 +800,10 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         Dictionary<string, object?> Bindings,
         Dictionary<string, List<object?>> ArrayValues,
         Dictionary<string, int> InsertIdRefs,
-        long? ExpectedAffected);
+        long? ExpectedAffected,
+        // Fingerprint input only (contract B.2.4): the client's own step
+        // shape, with $insertId references as sent.
+        Dictionary<string, object?> FingerprintStep);
 
     /// <summary>
     /// Batch write (contract B.2.3): 1 to 50 write steps in one database
@@ -757,7 +813,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// failed expect.affected, or a missing referenced insert id rolls the
     /// whole batch back; refusals carry the failing step index.
     /// </summary>
-    private async Task<JaV3Response> RunBatchAsync(HttpContext http, string method, object? batchValue, CancellationToken cancellationToken)
+    private async Task<JaV3Response> RunBatchAsync(HttpContext http, string method, object? batchValue, string? idempotencyKey, CancellationToken cancellationToken)
     {
         if (batchValue is not List<object?> steps)
         {
@@ -789,13 +845,38 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
 
         // Phase 2: one transaction on the shared connection. Every failure
-        // rolls back; the transaction never stays open.
+        // rolls back; the transaction never stays open. A keyed batch inserts
+        // its key row inside this same transaction (contract B.2.4).
+        string? idempotencyTable = null;
+        string? fingerprint = null;
+        if (idempotencyKey is not null)
+        {
+            idempotencyTable = IdempotencyTableFor(connectionOptions!);
+            fingerprint = Fingerprint(prepared.Select(step => step.FingerprintStep).ToList());
+        }
         await using var connection = JaDatabase.OpenConnection(connectionOptions!.Provider, connectionOptions.ConnectionString);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var results = new List<Dictionary<string, object?>>(prepared.Count);
         var committed = false;
+        var idempotencyRolledBack = false;
         try
         {
+            if (idempotencyKey is not null)
+            {
+                // First touch of the key inside the batch transaction. A
+                // duplicate rolls back and is resolved by lookup (contract
+                // B.2.4), never by driver error codes alone.
+                try
+                {
+                    await InsertIdempotencyKeyAsync(connection, transaction, idempotencyTable!, idempotencyKey, fingerprint!, cancellationToken);
+                }
+                catch (Exception insertFailure)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    idempotencyRolledBack = true;
+                    return await ResolveIdempotencyConflictAsync(connection, idempotencyTable!, idempotencyKey, fingerprint!, insertFailure, cancellationToken);
+                }
+            }
             for (var index = 0; index < prepared.Count; index++)
             {
                 var step = prepared[index];
@@ -843,12 +924,17 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 }
                 results.Add(result);
             }
+            if (idempotencyKey is not null)
+            {
+                await StoreIdempotencyBodyAsync(connection, transaction, idempotencyTable!, idempotencyKey,
+                    new Dictionary<string, object?> { ["results"] = results }, cancellationToken);
+            }
             await transaction.CommitAsync(cancellationToken);
             committed = true;
         }
         catch
         {
-            if (!committed)
+            if (!committed && !idempotencyRolledBack)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
             }
@@ -942,7 +1028,226 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
 
         var validated = ValidateParameters(name, queryDef, requestParams, serverParams, index);
-        var preparedStep = new PreparedBatchStep(queryDef.Sql, validated.Bindings, validated.ArrayValues, validated.InsertIdRefs, expectedAffected);
+        var fingerprintStep = new Dictionary<string, object?>
+        {
+            ["name"] = name,
+            ["params"] = requestParams,
+            ["expect"] = step.TryGetValue("expect", out var expectForFingerprint) ? expectForFingerprint : null,
+            ["server"] = BoundServerValues(queryDef, serverParams),
+        };
+        var preparedStep = new PreparedBatchStep(queryDef.Sql, validated.Bindings, validated.ArrayValues, validated.InsertIdRefs, expectedAffected, fingerprintStep);
         return (preparedStep, connectionName, connectionOptions);
+    }
+
+    // --- idempotency keys (contract B.2.4) -----------------------------------
+
+    /// <summary>
+    /// The configured idempotency table of a connection: the site creates it
+    /// and names it as IdempotencyTable on the V3 connection. No table
+    /// configured means a keyed request is refused (400) before the write
+    /// runs; a name that is not a plain or schema-qualified identifier is a
+    /// configuration error (500).
+    /// </summary>
+    private static string IdempotencyTableFor(JsonAdapterConnectionOptions connectionOptions)
+    {
+        var table = connectionOptions.IdempotencyTable;
+        if (string.IsNullOrEmpty(table))
+        {
+            throw new JaError("bad request", "Idempotency-Key sent but no idempotency table is configured for this connection", 400, "bad_request");
+        }
+        if (!IdempotencyTablePattern().IsMatch(table))
+        {
+            throw new JaError("server error", "configured idempotency table name is not a valid identifier", 500, "server_error");
+        }
+        return table;
+    }
+
+    /// <summary>The server parameter values actually bound for one query, so the fingerprint covers them.</summary>
+    private static Dictionary<string, object?> BoundServerValues(JsonAdapterV3QueryOptions queryDef, IReadOnlyDictionary<string, object?> serverParams)
+    {
+        var values = new Dictionary<string, object?>();
+        foreach (var name in queryDef.ServerParams ?? [])
+        {
+            if (serverParams.TryGetValue(name, out var value))
+            {
+                values[name] = value;
+            }
+        }
+        return values;
+    }
+
+    /// <summary>
+    /// The opaque request fingerprint: a SHA-256 hash of the canonical JSON
+    /// (object keys sorted, values tagged by type) of the query name(s),
+    /// client parameter values, expectations and bound server values, in
+    /// order. Adapter-defined and opaque (contract B.2.4).
+    /// </summary>
+    private static string Fingerprint(List<Dictionary<string, object?>> steps)
+    {
+        var canonical = steps.Select(step => Canonicalize(step)).ToList();
+        var json = JsonSerializer.Serialize(canonical);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
+    }
+
+    private static object? Canonicalize(object? value) => value switch
+    {
+        null => new Dictionary<string, object?> { ["t"] = "null" },
+        string text => new Dictionary<string, object?> { ["t"] = "s", ["v"] = text },
+        bool flag => new Dictionary<string, object?> { ["t"] = "b", ["v"] = flag },
+        long integer => new Dictionary<string, object?> { ["t"] = "i", ["v"] = integer.ToString(CultureInfo.InvariantCulture) },
+        int integer => new Dictionary<string, object?> { ["t"] = "i", ["v"] = integer.ToString(CultureInfo.InvariantCulture) },
+        double floating => new Dictionary<string, object?> { ["t"] = "d", ["v"] = floating.ToString("R", CultureInfo.InvariantCulture) },
+        float floating => new Dictionary<string, object?> { ["t"] = "d", ["v"] = floating.ToString("R", CultureInfo.InvariantCulture) },
+        decimal number => new Dictionary<string, object?> { ["t"] = "d", ["v"] = number.ToString(CultureInfo.InvariantCulture) },
+        Dictionary<string, object?> map => SortedCanonicalMap(map),
+        List<object?> list => list.Select(Canonicalize).ToList(),
+        _ => new Dictionary<string, object?> { ["t"] = "s", ["v"] = Convert.ToString(value, CultureInfo.InvariantCulture) },
+    };
+
+    /// <summary>Test seam: the fingerprint a keyed write with these steps produces.</summary>
+    internal static string ComputeFingerprintForTest(List<Dictionary<string, object?>> steps) => Fingerprint(steps);
+
+    private static Dictionary<string, object?> SortedCanonicalMap(Dictionary<string, object?> map)
+    {
+        var sorted = new Dictionary<string, object?>();
+        foreach (var key in map.Keys.OrderBy(key => key, StringComparer.Ordinal))
+        {
+            sorted[key] = Canonicalize(map[key]);
+        }
+        return sorted;
+    }
+
+    private static DbCommand IdempotencyCommand(DbConnection connection, DbTransaction transaction, string sql)
+    {
+        var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        return command;
+    }
+
+    private static void AddParameter(DbCommand command, string name, object? value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = ParameterPrefix + name;
+        parameter.Value = value ?? DBNull.Value;
+        command.Parameters.Add(parameter);
+    }
+
+    private static async Task InsertIdempotencyKeyAsync(DbConnection connection, DbTransaction transaction, string table, string key, string fingerprint, CancellationToken cancellationToken)
+    {
+        await using var command = IdempotencyCommand(connection, transaction,
+            $"INSERT INTO {table} (idempotency_key, fingerprint, response_body, created_at) VALUES (@ja_key, @ja_fingerprint, NULL, @ja_created_at)");
+        AddParameter(command, "ja_key", key);
+        AddParameter(command, "ja_fingerprint", fingerprint);
+        AddParameter(command, "ja_created_at", DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task StoreIdempotencyBodyAsync(DbConnection connection, DbTransaction transaction, string table, string key, Dictionary<string, object?> body, CancellationToken cancellationToken)
+    {
+        await using var command = IdempotencyCommand(connection, transaction,
+            $"UPDATE {table} SET response_body = @ja_body WHERE idempotency_key = @ja_key");
+        AddParameter(command, "ja_body", JsonSerializer.Serialize(body));
+        AddParameter(command, "ja_key", key);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads the stored row for a key after the surrounding transaction has
+    /// rolled back, or null when there is none. The read runs outside any
+    /// transaction on the same connection.
+    /// </summary>
+    private static async Task<(string Fingerprint, string? Body)?> LookupIdempotencyAsync(DbConnection connection, string table, string key, CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT fingerprint, response_body FROM {table} WHERE idempotency_key = @ja_key";
+        AddParameter(command, "ja_key", key);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+        var storedFingerprint = reader.IsDBNull(0) ? "" : reader.GetString(0);
+        var storedBody = reader.IsDBNull(1) ? null : reader.GetString(1);
+        return (storedFingerprint, storedBody);
+    }
+
+    /// <summary>
+    /// Resolves a keyed request whose key insert failed, by looking the key
+    /// up (contract B.2.4): same fingerprint with a body is a replay, a
+    /// different fingerprint a mismatch, a body-less row a request still
+    /// running. No row (or an unreadable table) answers the original error.
+    /// The caller has already rolled its transaction back.
+    /// </summary>
+    private static async Task<JaV3Response> ResolveIdempotencyConflictAsync(DbConnection connection, string table, string key, string fingerprint, Exception failure, CancellationToken cancellationToken)
+    {
+        (string Fingerprint, string? Body)? row;
+        try
+        {
+            row = await LookupIdempotencyAsync(connection, table, key, cancellationToken);
+        }
+        catch (Exception)
+        {
+            row = null;
+        }
+        if (row is not null)
+        {
+            if (!string.Equals(row.Value.Fingerprint, fingerprint, StringComparison.Ordinal))
+            {
+                throw new JaError("idempotency mismatch", "Idempotency-Key was already used for a different request", 409, "idempotency_mismatch", 409);
+            }
+            if (!string.IsNullOrEmpty(row.Value.Body)
+                && JsonSerializer.Deserialize<Dictionary<string, object?>>(row.Value.Body!) is { } storedBody)
+            {
+                return new JaV3Response(200, storedBody, IsProblem: false) { Replayed = true };
+            }
+            throw new JaError("idempotency in progress", "another request with this Idempotency-Key is still running", 409, "idempotency_in_progress", 409);
+        }
+        throw new JaError("server error", $"database error: {failure.GetType().Name}: {failure.Message}", 500, "server_error");
+    }
+
+    /// <summary>
+    /// Runs one keyed single write in a transaction with its key row
+    /// (contract B.2.4): insert the key, run the write, store the success
+    /// body, commit. Any failure rolls back, so a failed request leaves no
+    /// key behind. A failed key insert rolls back and is resolved by lookup.
+    /// </summary>
+    private static async Task<JaV3Response> RunIdempotentAsync(
+        DbConnection connection,
+        string table,
+        string key,
+        string fingerprint,
+        Func<DbTransaction, Task<Dictionary<string, object?>>> run,
+        CancellationToken cancellationToken)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var committed = false;
+        var rolledBack = false;
+        try
+        {
+            try
+            {
+                await InsertIdempotencyKeyAsync(connection, transaction, table, key, fingerprint, cancellationToken);
+            }
+            catch (Exception insertFailure)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                rolledBack = true;
+                return await ResolveIdempotencyConflictAsync(connection, table, key, fingerprint, insertFailure, cancellationToken);
+            }
+            var body = await run(transaction);
+            await StoreIdempotencyBodyAsync(connection, transaction, table, key, body, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            committed = true;
+            return new JaV3Response(200, body, IsProblem: false);
+        }
+        catch
+        {
+            if (!committed && !rolledBack)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+            throw;
+        }
     }
 }

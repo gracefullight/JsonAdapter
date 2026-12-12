@@ -618,6 +618,127 @@ cannot be rolled back: a batch containing one can commit its earlier steps even
 when a later step fails. Sites MUST NOT put implicitly-committing statements in
 a batch when atomicity matters.
 
+#### B.2.4 Idempotency keys for writes
+
+A v3 write or batch `POST` MAY carry the request header
+`Idempotency-Key: <key>`. The key lets a caller that timed out after the server
+already committed safely retry the same request: the adapter recognises the
+repeat and answers with the stored response instead of running the write a
+second time. Requests without the header behave exactly as before. Reads ignore
+the header entirely. An upload carrying the header is refused with
+`400 bad_request` (idempotency is not supported for uploads).
+
+- The key MUST be 1 to 128 visible ASCII characters (bytes `0x21`–`0x7E`).
+  Anything else (empty, longer, spaces, control or non-ASCII characters) is
+  `400 bad_request`, and nothing runs.
+- The site creates an idempotency table in the application database and names
+  it in the adapter configuration **for that connection** (B.3) — one config
+  idiom per adapter, the same concept: PHP `hosts.<connection>.idempotency_table`,
+  .NET `V3.Connections.<name>.IdempotencyTable`, JSP
+  `hosts.<name>.idempotency_table`, Classic ASP a `JaV3ConnectionDef(connStr,
+  table)` connections entry (a query may instead carry its own
+  `idempotency_table`). The table name MUST match
+  `^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$` (a plain or
+  schema-qualified identifier); a configured name that does not match is
+  `500 server_error` when a keyed request arrives for that connection. The
+  adapter never creates the table and never cleans it.
+- A keyed request whose connection has **no** idempotency table configured is
+  refused with `400 bad_request` and the write does not run: the caller asked
+  for a guarantee the server cannot give.
+- The key row lives in the application database on the **same connection** as
+  the write, so the key and the write commit or roll back together.
+
+The table (the site creates it; column names are fixed by this contract):
+
+| Column | Meaning |
+| --- | --- |
+| `idempotency_key` | the client key; the primary key |
+| `fingerprint` | opaque adapter-defined hash/text of the request (below) |
+| `response_body` | the stored success response body (JSON text), `NULL` until the write has run |
+| `created_at` | when the key was first seen (UTC) |
+
+```sql
+-- MySQL
+CREATE TABLE ja_idempotency_keys (
+  idempotency_key VARCHAR(128) NOT NULL PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  response_body MEDIUMTEXT NULL,
+  created_at TIMESTAMP NOT NULL
+);
+
+-- PostgreSQL
+CREATE TABLE ja_idempotency_keys (
+  idempotency_key VARCHAR(128) PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  response_body TEXT NULL,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+-- SQL Server
+CREATE TABLE ja_idempotency_keys (
+  idempotency_key NVARCHAR(128) NOT NULL PRIMARY KEY,
+  fingerprint NVARCHAR(MAX) NOT NULL,
+  response_body NVARCHAR(MAX) NULL,
+  created_at DATETIME2 NOT NULL
+);
+
+-- SQLite
+CREATE TABLE ja_idempotency_keys (
+  idempotency_key TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  response_body TEXT NULL,
+  created_at TEXT NOT NULL
+);
+```
+
+Cleanup is the site's job: schedule a periodic delete of old rows, for example
+`DELETE FROM ja_idempotency_keys WHERE created_at < <cutoff>;` with the cutoff
+written in the database's own syntax (e.g. MySQL
+`created_at < UTC_TIMESTAMP() - INTERVAL 7 DAY`, PostgreSQL
+`created_at < now() - interval '7 days'`, SQL Server
+`created_at < DATEADD(day, -7, SYSDATETIME())`, SQLite
+`created_at < datetime('now', '-7 days')`). Keep keys at least as long as the
+longest realistic client retry window.
+
+Flow for a keyed request:
+
+1. The auth hook runs first, exactly as for an unkeyed request — per step for a
+   batch — including on replays: a stored response is only ever answered to a
+   caller the hook allows (B.8).
+2. Parameters are validated exactly as for an unkeyed request (a batch
+   validates every step first, B.2.3), and the adapter computes a request
+   **fingerprint** covering: the query name or the ordered batch step names,
+   the client parameter values (batch `$insertId` references and `expect`
+   values included), and the **server-supplied parameter values** bound for
+   this request — so one user can never replay another user's stored response.
+   The fingerprint is adapter-defined and opaque (a hash of a canonical
+   encoding in PHP/.NET/JSP; Classic ASP MAY store the canonical text itself
+   when no hash function is reliably available).
+3. The adapter opens a transaction on the write's connection (a batch keeps
+   its single transaction), inserts the key row with the fingerprint and a
+   `NULL` response body, then runs the write (or the batch steps), stores the
+   success response body in the row, and commits. Any failure rolls back, so a
+   failed request leaves no key behind and may be retried with the same key.
+4. A repeat of a stored key with the **same** fingerprint runs nothing and
+   answers `200` with the stored body and the response header
+   `Idempotency-Replayed: true`. A repeat with a **different** fingerprint
+   answers `409 idempotency_mismatch` (title `Idempotency mismatch`) and never
+   returns the stored body.
+5. If inserting the key row fails, the adapter rolls back and looks the key
+   up to decide, rather than relying on driver-specific duplicate-key error
+   codes: a stored row with the same fingerprint and a body is a replay
+   (step 4), a different fingerprint is `409 idempotency_mismatch`, and a row
+   whose body is not yet stored belongs to a request still running — that is
+   `409 idempotency_in_progress` (title `Idempotency in progress`), and the
+   client SHOULD retry later. If no row is found, the insert failed for
+   another reason and the adapter answers that original error.
+
+Only success bodies are stored: a refused or failed request (validation,
+authorization, database error, failed batch expectation) stores nothing and
+may be retried. Reads ignore the header, so a key used on a read reserves
+nothing. The client library does not retry automatically (B.2.4 is a server
+contract); a caller that chooses to retry reuses the same key.
+
 ### B.3. Query configuration
 
 Each v3 query is defined in server-side configuration. The client supplies only
@@ -634,6 +755,10 @@ A v3 query definition MUST declare:
 | `array_params` | optional: the subset of `params` that are array parameters (B.4) — spelled `ArrayParams` in .NET configuration and declared with `JaV3ArrayParams(def, names)` wrapping a `JaV3QueryDef` in Classic ASP; PHP and JSP use `array_params` |
 | `server_params` | optional: the server parameter names for this query — values come only from the auth hook (B.8), never from the client |
 | `filters` | for read queries that accept filters: the allowlisted column names |
+
+The connection a query names MAY declare an idempotency table for keyed writes
+(B.2.4) — the name of a table the site created in that connection's database,
+in the adapter's config idiom for that connection.
 
 Rules:
 
@@ -886,6 +1011,8 @@ Error mapping:
 | 404 | `unknown_query` | query name is not in the server allowlist |
 | 405 | `wrong_method` | read query called with POST, or write query called with GET; also unsupported HTTP methods for the endpoint |
 | 409 | `batch_failed` | a batch step's `expect.affected` differed from the actual affected count, or a step referenced the insert id of a step that reported none; the whole transaction was rolled back (B.2.3) |
+| 409 | `idempotency_mismatch` | the `Idempotency-Key` was already used with a different request fingerprint; the stored body is never returned (B.2.4) |
+| 409 | `idempotency_in_progress` | another request with the same `Idempotency-Key` is still running and has not committed yet; the client should retry later (B.2.4) |
 | 413 | `too_large` | upload exceeds configured size limit |
 | 415 | `unsupported_type` | non-JSON `Content-Type` for a v3 write body, or upload content type/extension not allowed / content sniffing rejects the file |
 | 500 | `server_error` | unexpected/internal failure |
@@ -1102,7 +1229,10 @@ For v2 compatibility, adapters MAY also provide the v2 context fields
 CSRF defence for browser-based callers:
 
 - The custom `X-JA-Version` header makes v3 requests non-simple for CORS,
-  forcing a browser preflight for cross-origin calls.
+  forcing a browser preflight for cross-origin calls. A cross-origin site that
+  sends `Idempotency-Key` MUST also allow that header in
+  `Access-Control-Allow-Headers`, and MAY expose `Idempotency-Replayed` through
+  `Access-Control-Expose-Headers` so browser code can read it (B.2.4).
 - The auth hook SHOULD enforce an origin allowlist by comparing the `Origin`
   header (or the origin derived from `Referer` as a fallback) with strict
   equality against configured allowed origins.
@@ -1148,6 +1278,8 @@ Rules (same as v2, restated):
   oversize file. A file that claims to be an image but does not decode stays
   `415 unsupported_type`. Every adapter (PHP, .NET, JSP and ASP) follows this
   mapping.
+- An `Idempotency-Key` header on an upload is refused with `400 bad_request`:
+  idempotency is supported for writes and batches only (B.2.4).
 
 Success response (HTTP `201 Created`):
 
@@ -1228,3 +1360,4 @@ Cache-Control: no-store
 9. Apply v2-equivalent upload safety rules and return the v3 upload success/error shapes.
 10. Emit `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response.
 11. Batch writes (B.2.3): accept `{ "batch": [...] }` with 1–50 steps and no top-level `name`/`params`; every step must be a `kind: write` query on one shared connection; run the auth hook per step and validate every step's parameters (server/array parameters and `$insertId` references included) before the transaction starts; then run all steps in order in one transaction, bind each `$insertId` reference to the earlier step's insert id, roll back on any database error, failed `expect.affected`, or missing referenced insert id, and commit or roll back on every path — never leaving a transaction open. Failed expectations answer `409 batch_failed`; every batch failure tied to one step carries its zero-based `step` index.
+12. Idempotency keys (B.2.4): a v3 write/batch `POST` may carry `Idempotency-Key` (1–128 visible ASCII, else `400 bad_request`); reads ignore it and uploads refuse it with `400`. The connection's configured idempotency table (identifier pattern, else `500 server_error` when a keyed request arrives; absent, `400 bad_request` and nothing runs) stores the key with a fingerprint covering the query/step names, client parameters (with batch `$insertId` references and `expect` values) and the bound server-supplied values. Run the auth hook first on every request, replays included. In one transaction on the write's connection: insert the key row, run the write/batch, store the success body, commit — any failure rolls back and leaves no key. A repeat with the same fingerprint answers the stored body with `Idempotency-Replayed: true` and runs nothing; a different fingerprint answers `409 idempotency_mismatch` and never the stored body. When the key insert fails, roll back and look the key up to decide replay / mismatch / `409 idempotency_in_progress` instead of trusting driver duplicate-key codes; no row found means answer the original error. The adapter never creates or cleans the table.

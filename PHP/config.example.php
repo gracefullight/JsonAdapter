@@ -91,6 +91,19 @@ return [
             'password' => 'change-me',
             // Extra PDO options (optional).
             'options' => [],
+            // Idempotency table for v3 keyed writes (contract B.2.4): the
+            // site creates this table in THIS connection's database and names
+            // it here; the adapter never creates or cleans it. A v3 write or
+            // batch carrying an Idempotency-Key header is refused with 400
+            // while this is unset, and an invalid identifier here is 500.
+            //     CREATE TABLE ja_idempotency_keys (
+            //       idempotency_key VARCHAR(128) NOT NULL PRIMARY KEY,
+            //       fingerprint TEXT NOT NULL,
+            //       response_body MEDIUMTEXT NULL,
+            //       created_at TIMESTAMP NOT NULL
+            //     );
+            // ('idempotency_table' => 'ja_idempotency_keys',)
+            'idempotency_table' => null,
             'queries' => [
                 // read (getDBFunc): one positional parameter
                 'getUser' => [

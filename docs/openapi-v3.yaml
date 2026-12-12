@@ -37,6 +37,28 @@ info:
       failure tied to one step carries its zero-based step index in the
       problem body's step field. Statements that
       commit implicitly (e.g. MySQL DDL) cannot be rolled back.
+    - Idempotency keys (B.2.4): a write or batch POST may carry
+      `Idempotency-Key` (1 to 128 visible ASCII characters; anything else is
+      400 bad_request). The site creates an idempotency table in the
+      connection's database and names it in that connection's adapter config
+      (PHP hosts.<connection>.idempotency_table; .NET
+      V3.Connections.<name>.IdempotencyTable; JSP hosts.<name>.idempotency_table;
+      Classic ASP JaV3ConnectionDef(connStr, table)); the name must match an
+      identifier pattern or a keyed request is 500 server_error. A keyed
+      request whose connection has no such table is 400 bad_request and the
+      write never runs. The key row (key primary key, request fingerprint,
+      stored response body, created-at) is written in the same transaction as
+      the write on the same connection, so a failure leaves no key behind.
+      The fingerprint covers the query name or ordered step names, the client
+      parameter values (batch $insertId references and expect values included)
+      and the server-supplied parameter values. A repeat with the same
+      fingerprint answers 200 with the stored body and
+      `Idempotency-Replayed: true` without running anything; a different
+      fingerprint answers 409 idempotency_mismatch and never the stored body;
+      a key whose first request is still running answers 409
+      idempotency_in_progress (retry later). Authorization runs first on
+      every request, replays included. Reads ignore the header; uploads with
+      it are 400 bad_request. The adapter never creates or cleans the table.
     - Named params are bound by name; unknown/missing declared params are 400.
     - A query may declare array params (array_params / ArrayParams /
       JaV3ArrayParams per adapter): the client sends a JSON array of scalars
@@ -207,8 +229,19 @@ paths:
         expect.affected or a missing referenced insert id rolls the whole batch
         back with 409 batch_failed. Every batch failure tied to one step carries
         its zero-based step index in the problem body's step field.
+
+        With an `Idempotency-Key` header (docs/backend-contract.md B.2.4) the
+        write runs in one transaction with its key row: a repeat of the same
+        key and fingerprint answers 200 with the stored body and
+        `Idempotency-Replayed: true` without running anything; the same key
+        with a different fingerprint answers 409 idempotency_mismatch; a key
+        whose first request is still running answers 409
+        idempotency_in_progress. A malformed key, or a key when the write's
+        connection has no idempotency table configured, is 400 bad_request and
+        nothing runs.
       parameters:
         - $ref: "#/components/parameters/XJaVersionOptional"
+        - $ref: "#/components/parameters/IdempotencyKeyOptional"
       requestBody:
         required: true
         content:
@@ -242,7 +275,34 @@ paths:
         "405":
           $ref: "#/components/responses/V3WrongMethod"
         "409":
-          $ref: "#/components/responses/V3BatchFailed"
+          description: |
+            Conflict (409): batch_failed for a failed batch step, or the
+            idempotency codes below when the request carried an
+            Idempotency-Key. The problem body's `code` decides.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/V3ProblemDetails"
+              examples:
+                batchFailed:
+                  value:
+                    type: about:blank
+                    title: Batch failed
+                    status: 409
+                    code: batch_failed
+                    step: 1
+                idempotencyMismatch:
+                  value:
+                    type: about:blank
+                    title: Idempotency mismatch
+                    status: 409
+                    code: idempotency_mismatch
+                idempotencyInProgress:
+                  value:
+                    type: about:blank
+                    title: Idempotency in progress
+                    status: 409
+                    code: idempotency_in_progress
         "415":
           $ref: "#/components/responses/V3UnsupportedType"
         "500":
@@ -264,8 +324,11 @@ paths:
         (folder map, type rules, content sniffing, server-generated names, auth hook required).
         The header is optional: absent or `3` is v3, `2` is the legacy v2 upload, any other value is 400 bad_request.
         Success returns HTTP 201; errors return RFC 9457 problem details.
+        An `Idempotency-Key` header is refused with 400 bad_request:
+        idempotency is supported for writes and batches only (B.2.4).
       parameters:
         - $ref: "#/components/parameters/XJaVersionOptional"
+        - $ref: "#/components/parameters/IdempotencyKeyOptional"
       requestBody:
         required: true
         content:
@@ -325,6 +388,22 @@ components:
         enum:
           - "2"
           - "3"
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Optional idempotency key for a v3 write or batch POST
+        (docs/backend-contract.md B.2.4). 1 to 128 visible ASCII characters;
+        anything else is 400 bad_request. Reads ignore the header; an upload
+        carrying it is 400 bad_request. Cross-origin browser calls must allow
+        this header in Access-Control-Allow-Headers wherever X-JA-Version is
+        allowed.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: "^[!-~]+$"
 
   headers:
     XContentTypeOptions:
@@ -339,6 +418,15 @@ components:
         type: string
         enum:
           - no-store
+    IdempotencyReplayed:
+      description: |
+        Set to `true` on a write or batch response answered from the stored
+        idempotency record (docs/backend-contract.md B.2.4): the write did
+        not run again. Absent on first-time responses.
+      schema:
+        type: string
+        enum:
+          - "true"
   responses:
     V3BadRequest:
       description: |
@@ -494,6 +582,8 @@ components:
             - unknown_query
             - wrong_method
             - batch_failed
+            - idempotency_mismatch
+            - idempotency_in_progress
             - too_large
             - unsupported_type
             - server_error

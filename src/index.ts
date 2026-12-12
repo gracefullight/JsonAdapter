@@ -41,7 +41,7 @@ export type {
   InsertIdRef,
   QueryParams,
 } from './v3/query';
-export { batch, mutate, query, where } from './v3/query';
+export { batch, createIdempotencyKey, mutate, query, where } from './v3/query';
 export { configure } from './v3/settings';
 export type {
   Filter,

@@ -9,7 +9,7 @@ export type {
   QueryParams,
   QueryParamValue,
 } from './query';
-export { batch, mutate, query, where } from './query';
+export { batch, createIdempotencyKey, mutate, query, where } from './query';
 export { configure } from './settings';
 export type {
   Filter,
