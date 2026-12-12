@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>JsonAdapter quickstart (local example)</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 1rem auto;
+        max-width: 44rem;
+        padding: 0 1rem;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+      }
+      th,
+      td {
+        border: 1px solid #888;
+        padding: 0.35rem 0.5rem;
+        text-align: left;
+      }
+      button,
+      input {
+        font: inherit;
+      }
+      .row-actions button {
+        margin-right: 0.25rem;
+      }
+      pre {
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>JsonAdapter quickstart</h1>
+    <p>
+      A local example page. It talks to the PHP adapter in this folder
+      through the real client library. It is for trying things on your own
+      machine only — see the README's safety note before you copy any of it
+      to a real site.
+    </p>
+
+    <form id="add-form">
+      <label
+        >Name <input id="new-name" name="name" required /></label
+      >
+      <label>Age <input id="new-age" name="age" type="number" required /></label>
+      <button type="submit">Add user</button>
+    </form>
+
+    <p>
+      <label
+        >Filter by status
+        <select id="status-filter">
+          <option value="">all</option>
+          <option value="active" selected>active</option>
+          <option value="inactive">inactive</option>
+        </select>
+      </label>
+      <button id="refresh" type="button">Refresh</button>
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>id</th>
+          <th>name</th>
+          <th>age</th>
+          <th>status</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+
+    <p id="pager">
+      <button id="prev" type="button">Previous</button>
+      <span id="page-info"></span>
+      <button id="next" type="button">Next</button>
+    </p>
+
+    <pre id="log" aria-live="polite"></pre>
+
+    <!--
+      The client library, built from src/. Build it once with
+      `npm run build` in the repository root; the IIFE build exposes the
+      global `db`. To point this same page at another adapter, start its
+      server instead and change the endpoint in configure() below — the
+      .NET adapter serves /json_adapter, JSP serves json_adapter.jsp and
+      Classic ASP serves json_adapter.asp, with the same client calls.
+    -->
+    <script src="../../dist/json-adapter.js"></script>
+    <script>
+      db.configure({ endpoint: 'endpoint.php' });
+
+      var page = 1;
+
+      function show(message) {
+        document.getElementById('log').textContent = message;
+      }
+
+      function esc(value) {
+        return String(value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      }
+
+      async function load() {
+        var status = document.getElementById('status-filter').value;
+        var options = { page: page, size: 5 };
+        if (status) {
+          options.filter = [db.where('status', 'eq', status)];
+        }
+        var result = await db.query('listUsers', {}, options);
+        var body = document.getElementById('rows');
+        body.innerHTML = '';
+        for (var i = 0; i < result.data.length; i++) {
+          var row = result.data[i];
+          var tr = document.createElement('tr');
+          tr.innerHTML =
+            '<td>' +
+            esc(row.id) +
+            '</td><td>' +
+            esc(row.name) +
+            '</td><td>' +
+            esc(row.age) +
+            '</td><td>' +
+            esc(row.status) +
+            '</td>';
+          var cell = document.createElement('td');
+          cell.className = 'row-actions';
+          var edit = document.createElement('button');
+          edit.type = 'button';
+          edit.textContent = 'Edit';
+          edit.addEventListener('click', (function (current) {
+            return async function () {
+              var name = window.prompt('Name', current.name);
+              if (name === null) {
+                return;
+              }
+              var age = window.prompt('Age', String(current.age));
+              if (age === null) {
+                return;
+              }
+              await db.mutate('updateUser', {
+                id: current.id,
+                name: name,
+                age: Number(age),
+              });
+              load();
+            };
+          })(row));
+          cell.appendChild(edit);
+          tr.appendChild(cell);
+          body.appendChild(tr);
+        }
+        var pages = Math.max(1, Math.ceil(result.page.total / result.page.size));
+        document.getElementById('page-info').textContent =
+          'Page ' + result.page.page + ' of ' + pages;
+        document.getElementById('prev').disabled = result.page.page <= 1;
+        document.getElementById('next').disabled =
+          result.page.page >= pages;
+        show(JSON.stringify(result, null, 2));
+      }
+
+      document
+        .getElementById('refresh')
+        .addEventListener('click', function () {
+          page = 1;
+          load();
+        });
+      document
+        .getElementById('status-filter')
+        .addEventListener('change', function () {
+          page = 1;
+          load();
+        });
+      document.getElementById('prev').addEventListener('click', function () {
+        if (page > 1) {
+          page -= 1;
+          load();
+        }
+      });
+      document.getElementById('next').addEventListener('click', function () {
+        page += 1;
+        load();
+      });
+      document
+        .getElementById('add-form')
+        .addEventListener('submit', async function (event) {
+          event.preventDefault();
+          var name = document.getElementById('new-name').value;
+          var age = Number(document.getElementById('new-age').value);
+          var created = await db.mutate('insertUser', { name: name, age: age });
+          show(
+            'Inserted: ' + JSON.stringify(created) +
+              '\n\n' + JSON.stringify(created, null, 2),
+          );
+          page = 1;
+          load();
+        });
+
+      load();
+    </script>
+  </body>
+</html>

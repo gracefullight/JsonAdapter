@@ -5,6 +5,12 @@
 Query your database from the frontend with a single JavaScript file. One client,
 one wire format, and backend adapters for PHP, Classic ASP, JSP and .NET.
 
+- **Demo site:** <https://gracefullight.github.io/json-adapter/> — every
+  client call on runnable, editable examples against a clearly labelled
+  simulated backend (no real database behind it). Source in [`site/`](site/).
+- **Quickstart:** [`examples/quickstart-php/`](examples/quickstart-php/) —
+  a minimal PHP + SQLite site you can run in two commands.
+
 - [Install](#install)
 - [3.0 API](#30-api)
 - [Migrating from 2.x](#migrating-from-2x)
@@ -767,6 +773,8 @@ only needed to work on this repository (see [Development](#development)).
 | `src/adapters/asp/` | Classic ASP (VBScript) backend adapter for IIS (**unverified**: no automated CI/runtime test in this repo; see `src/adapters/asp/README.md`) |
 | `src/adapters/jsp/` | Jakarta Servlet 6 / Java 21 adapter (`JsonAdapterServlet`, `UploadServlet`, tests) |
 | `src/adapters/cs/` | .NET backend adapter (`JsonAdapter` project, xUnit tests) |
+| `examples/quickstart-php/` | runnable PHP + SQLite quickstart (two commands, no database server) |
+| `site/` | demo site source (GitHub Pages; simulated backend, not shipped in the package) |
 | `docs/backend-contract.md` | the wire-format and security contract the adapters implement |
 | `docs/openapi.yaml` | the OpenAPI 3.1 description of the backend adapter API, shared by every adapter |
 | `CHANGELOG.md` | release notes |
