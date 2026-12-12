@@ -69,7 +69,8 @@ public class V3ConformanceTest {
                              Statement st = conn.createStatement();
                              var rs = st.executeQuery("SELECT idempotency_key, fingerprint, response_body FROM ja_idempotency_keys")) {
                             while (rs.next()) {
-                                failures.add("DIAG60 key=" + rs.getString(1) + " fp=" + rs.getString(2) + " body=" + rs.getString(3));
+                                failures.add("DIAG60 key=" + rs.getString(1) + " fp=" + rs.getString(2) + " body=" + rs.getString(3)
+                                        + " repeatBody=" + kase.get("repeat").get("body"));
                             }
                         }
                     }
