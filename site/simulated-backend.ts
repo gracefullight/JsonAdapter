@@ -341,9 +341,7 @@ function applyFilters(
         case 'in':
           return (value as unknown[]).some((item) => valuesEqual(cell, item));
         case 'notin':
-          return !(value as unknown[]).some((item) =>
-            valuesEqual(cell, item),
-          );
+          return !(value as unknown[]).some((item) => valuesEqual(cell, item));
         case 'between': {
           const pair = value as unknown[];
           return (
@@ -534,9 +532,7 @@ const QUERIES: Record<string, QueryDef> = {
     params: [],
     filters: USER_FILTER_COLUMNS,
     readRows: (state) =>
-      [...state.users]
-        .sort((a, b) => a.id - b.id)
-        .map((row) => ({ ...row })),
+      [...state.users].sort((a, b) => a.id - b.id).map((row) => ({ ...row })),
   },
   listUsersKeyset: {
     kind: 'read',
@@ -549,9 +545,7 @@ const QUERIES: Record<string, QueryDef> = {
     kind: 'read',
     params: [],
     readRows: (state) =>
-      [...state.orders]
-        .sort((a, b) => a.id - b.id)
-        .map((row) => ({ ...row })),
+      [...state.orders].sort((a, b) => a.id - b.id).map((row) => ({ ...row })),
   },
   insertUser: {
     kind: 'write',
@@ -644,7 +638,11 @@ function handleRead(state: State, input: ReadInput): Record<string, unknown> {
   if (input.hasAfter && input.total !== undefined) {
     throw badRequest();
   }
-  const rows = applyFilters(def.readRows(state, params), input.filter, def.filters);
+  const rows = applyFilters(
+    def.readRows(state, params),
+    input.filter,
+    def.filters,
+  );
   if (input.hasAfter) {
     if (!def.keyset) {
       throw badRequest();
@@ -790,7 +788,9 @@ function handleBatch(
   for (let index = 0; index < batch.length; index++) {
     const step = batch[index] as Record<string, unknown>;
     try {
-      const rawParams = (step.params === undefined ? {} : step.params) as Params;
+      const rawParams = (
+        step.params === undefined ? {} : step.params
+      ) as Params;
       const params: Params = {};
       for (const [key, value] of Object.entries(rawParams)) {
         if (isPlainObject(value)) {
@@ -805,7 +805,8 @@ function handleBatch(
           params[key] = value;
         }
       }
-      const def = typeof step.name === 'string' ? QUERIES[step.name] : undefined;
+      const def =
+        typeof step.name === 'string' ? QUERIES[step.name] : undefined;
       if (def && def.kind !== 'write') {
         restore(state, snap);
         throw badRequest(index);
@@ -911,11 +912,6 @@ function validIdempotencyKey(key: string): boolean {
 
 function validRequestId(value: string): boolean {
   return /^[A-Za-z0-9._-]{1,64}$/.test(value);
-}
-
-interface SimResponseLike {
-  headers: Record<string, string>;
-  bodyText: string;
 }
 
 function makeResponseLike(
@@ -1064,9 +1060,7 @@ export function createSimulatedBackend(): SimulatedBackend {
     const url = String(input);
     const method = (init?.method || 'GET').toUpperCase();
     const headers: Record<string, string> = {};
-    const rawHeaders = init?.headers as
-      | Record<string, string>
-      | undefined;
+    const rawHeaders = init?.headers as Record<string, string> | undefined;
     if (rawHeaders && typeof rawHeaders === 'object') {
       for (const key of Object.keys(rawHeaders)) {
         headers[key] = String(rawHeaders[key]);
@@ -1198,10 +1192,11 @@ export function createSimulatedBackend(): SimulatedBackend {
           unknown
         >;
       } else if ('batch' in payload) {
-        resultBody = handleBatch(state, payload.batch, payload.uploads) as unknown as Record<
-          string,
-          unknown
-        >;
+        resultBody = handleBatch(
+          state,
+          payload.batch,
+          payload.uploads,
+        ) as unknown as Record<string, unknown>;
       } else {
         const snap = snapshot(state);
         const params = payload.params === undefined ? {} : payload.params;

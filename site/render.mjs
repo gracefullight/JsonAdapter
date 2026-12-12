@@ -117,11 +117,7 @@ function exampleBlock(localeContent, key) {
 function serverSideBlocks(localeContent) {
   const side = localeContent.serverSide;
   const block = (title, code) =>
-    '<h3>' +
-    esc(title) +
-    '</h3>\n<pre><code>' +
-    esc(code) +
-    '</code></pre>';
+    '<h3>' + esc(title) + '</h3>\n<pre><code>' + esc(code) + '</code></pre>';
   return (
     block('PHP — src/adapters/php', side.php) +
     '\n' +

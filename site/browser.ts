@@ -1,4 +1,4 @@
-import { runSnippet, type ExampleOutput } from './examples/runner';
+import { type ExampleOutput, runSnippet } from './examples/runner';
 import type { SimulatedExchange } from './simulated-backend';
 
 function prettyBody(text: string): string {
@@ -96,7 +96,8 @@ async function runExample(section: HTMLElement): Promise<void> {
 function init(): void {
   const sections = document.querySelectorAll<HTMLElement>('section.example');
   sections.forEach((section) => {
-    const textarea = section.querySelector<HTMLTextAreaElement>('textarea.code');
+    const textarea =
+      section.querySelector<HTMLTextAreaElement>('textarea.code');
     const runButton = section.querySelector<HTMLButtonElement>('.run');
     const resetButton = section.querySelector<HTMLButtonElement>('.reset-code');
     if (!textarea || !runButton) {

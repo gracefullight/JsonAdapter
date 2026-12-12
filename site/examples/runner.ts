@@ -27,8 +27,14 @@ export async function runSnippet(code: string): Promise<ExampleOutput> {
   const backend = createSimulatedBackend();
   const db = dbModule as unknown as Record<string, unknown>;
   db.configure({ endpoint: ENDPOINT, fetch: backend.fetch });
-  const fn = new Function('db', 'show', '"use strict"; return (async () => {\n' + code + '\n})();');
-  const result = await fn(db, (value: unknown) => JSON.stringify(value, null, 2));
+  const fn = new Function(
+    'db',
+    'show',
+    '"use strict"; return (async () => {\n' + code + '\n})();',
+  );
+  const result = await fn(db, (value: unknown) =>
+    JSON.stringify(value, null, 2),
+  );
   return {
     output: JSON.stringify(result, null, 2),
     exchanges: backend.exchanges,

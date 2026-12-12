@@ -16,7 +16,10 @@ describe('site examples', () => {
     it(`runs every ${locale.name} snippet without throwing`, async () => {
       for (const [key, code] of Object.entries(locale.content.examples)) {
         const result = await runSnippet(code);
-        expect(result.exchanges.length, `${locale.name}:${key}`).toBeGreaterThan(0);
+        expect(
+          result.exchanges.length,
+          `${locale.name}:${key}`,
+        ).toBeGreaterThan(0);
         expect(typeof result.output, `${locale.name}:${key}`).toBe('string');
       }
     });
@@ -49,7 +52,9 @@ describe('site examples', () => {
     const result = await runSnippet(requestIdsSnippet);
     const output = JSON.parse(result.output) as { requestId?: string };
     expect(output.requestId).toBe('demo-1');
-    expect(result.exchanges[0]?.response.headers['x-request-id']).toBe('demo-1');
+    expect(result.exchanges[0]?.response.headers['x-request-id']).toBe(
+      'demo-1',
+    );
   });
 
   it('walks keyset pages in order', async () => {
