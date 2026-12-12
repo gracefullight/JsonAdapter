@@ -325,7 +325,15 @@ internal sealed class RecordingProvider : DbProviderFactory
         public override void Open() => inner.Open();
         public override void Close() => inner.Close();
         public override void ChangeDatabase(string databaseName) => inner.ChangeDatabase(databaseName);
-        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => new RecordingTransaction(inner.BeginTransaction(isolationLevel));
+        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel)
+        {
+            var transaction = new RecordingTransaction(inner.BeginTransaction(isolationLevel));
+            if (RecordingEnabled)
+            {
+                BegunTransactions.Add(transaction);
+            }
+            return transaction;
+        }
         protected override DbCommand CreateDbCommand() => new RecordingCommand(inner.CreateCommand());
         protected override void Dispose(bool disposing)
         {
