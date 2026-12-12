@@ -2572,7 +2572,7 @@ End Function
 ' Executes a v3 write: { "affected": n } (+ "insertId" only for an
 ' INSERT/REPLACE whose id the database reported, contract B.2.2/B.2.3).
 Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
-    Dim res, cmd, affected, body, idVal, fv, extra, isSqlServer, rsWrite, finalSql, firstKeyword
+    Dim res, cmd, affected, body, idVal, fv, extra, isSqlServer, rsWrite, finalSql, firstKeyword, isInsert
     Set res = Server.CreateObject("Scripting.Dictionary")
     res.Add "error", ""
 
@@ -2591,6 +2591,9 @@ Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
     ' harmless for non-inserts (it returns Null there) and still feeds
     ' JaAffectedValue's -1 fallback, so only the insertId report is gated.
     firstKeyword = JaV3SqlFirstKeyword(sql)
+    isInsert = False
+    If firstKeyword = "insert" Then isInsert = True
+    If firstKeyword = "replace" Then isInsert = True
     finalSql = CStr(sql)
     If isSqlServer Then
         ' Same batch as the write: a separate SCOPE_IDENTITY() statement is
@@ -2621,14 +2624,37 @@ Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
     On Error GoTo 0
 
     idVal = Null
-    If firstKeyword = "insert" Then
-        ' INSERT: read the reported id below.
-    ElseIf firstKeyword = "replace" Then
-        ' REPLACE: read the reported id below.
+    If isInsert Then
+        If isSqlServer Then
+            On Error Resume Next
+            idVal = JaFindInsertId(rsWrite)
+            If Err.Number <> 0 Then Err.Clear
+            If Not rsWrite Is Nothing Then
+                If rsWrite.State <> 0 Then rsWrite.Close
+                Set rsWrite = Nothing
+            End If
+            On Error GoTo 0
+        Else
+            On Error Resume Next
+            Dim rsId
+            ' SQLite reads last_insert_rowid() here (@@IDENTITY is T-SQL only
+            ' and errors there); every other driver keeps @@IDENTITY.
+            Set rsId = conn.Execute(JaInsertIdSql(conn))
+            If Err.Number = 0 Then
+                If Not rsId.EOF Then
+                    idVal = rsId.Fields(0).Value
+                End If
+                rsId.Close
+                Set rsId = Nothing
+            Else
+                Err.Clear
+            End If
+            On Error GoTo 0
+        End If
     ElseIf isSqlServer Then
         ' Non-insert on SQL Server: still read the appended SCOPE_IDENTITY()
         ' resultset (it is Null for a non-insert) so JaAffectedValue keeps
-        ' its fallback; the insertId report is gated below.
+        ' its fallback; the insertId report below is gated on isInsert.
         On Error Resume Next
         idVal = JaFindInsertId(rsWrite)
         If Err.Number <> 0 Then Err.Clear
@@ -2637,55 +2663,13 @@ Function JaV3ExecuteWrite(conn, sql, paramBindings, config)
             Set rsWrite = Nothing
         End If
         On Error GoTo 0
-        GoTo InsertIdDone
-    Else
-        ' Non-insert elsewhere: skip the connection-scoped follow-up entirely
-        ' (no stale id, and no wasted round trip).
-        GoTo InsertIdDone
     End If
-    If isSqlServer Then
-        On Error Resume Next
-        idVal = JaFindInsertId(rsWrite)
-        If Err.Number <> 0 Then Err.Clear
-        If Not rsWrite Is Nothing Then
-            If rsWrite.State <> 0 Then rsWrite.Close
-            Set rsWrite = Nothing
-        End If
-        On Error GoTo 0
-    Else
-        On Error Resume Next
-        Dim rsId
-        ' SQLite reads last_insert_rowid() here (@@IDENTITY is T-SQL only
-        ' and errors there); every other driver keeps @@IDENTITY.
-        Set rsId = conn.Execute(JaInsertIdSql(conn))
-        If Err.Number = 0 Then
-            If Not rsId.EOF Then
-                idVal = rsId.Fields(0).Value
-            End If
-            rsId.Close
-            Set rsId = Nothing
-        Else
-            Err.Clear
-        End If
-        On Error GoTo 0
-    End If
+    ' Non-insert elsewhere: the connection-scoped follow-up is skipped
+    ' entirely (no stale id, and no wasted round trip).
 
-InsertIdDone:
     Set body = Server.CreateObject("Scripting.Dictionary")
     body.Add "affected", JaAffectedValue(affected, idVal, isSqlServer)
-    If firstKeyword = "insert" Then
-        If Not IsNull(idVal) And Not IsEmpty(idVal) Then
-            If CStr(idVal) <> "" And CStr(idVal) <> "0" Then
-                On Error Resume Next
-                body.Add "insertId", CLng(idVal)
-                If Err.Number <> 0 Then
-                    Err.Clear
-                    body.Add "insertId", CStr(idVal)
-                End If
-                On Error GoTo 0
-            End If
-        End If
-    ElseIf firstKeyword = "replace" Then
+    If isInsert Then
         If Not IsNull(idVal) And Not IsEmpty(idVal) Then
             If CStr(idVal) <> "" And CStr(idVal) <> "0" Then
                 On Error Resume Next

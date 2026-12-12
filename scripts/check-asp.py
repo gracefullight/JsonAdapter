@@ -370,8 +370,9 @@ else:
     write_body = write_match.group(0)
     for needle, why in (
         ("JaV3SqlFirstKeyword", "JaV3ExecuteWrite must judge the statement keyword before reading any insert id (B.2.2)"),
-        ('firstKeyword = "insert"', "JaV3ExecuteWrite must gate the insert id on the insert keyword"),
-        ('firstKeyword = "replace"', "JaV3ExecuteWrite must gate the insert id on the replace keyword"),
+        ('firstKeyword = "insert"', "JaV3ExecuteWrite must set the insert gate from the insert keyword"),
+        ('firstKeyword = "replace"', "JaV3ExecuteWrite must set the insert gate from the replace keyword"),
+        ("isInsert", "JaV3ExecuteWrite must drive the insert-id gate from one isInsert boolean"),
         ("JaInsertIdSql", "JaV3ExecuteWrite must keep the SQLite/@@IDENTITY follow-up for INSERT/REPLACE"),
         ("JaFindInsertId", "JaV3ExecuteWrite must keep reading SCOPE_IDENTITY() for SQL Server inserts"),
     ):
@@ -684,6 +685,52 @@ for base, _, names in os.walk(ROOT):
             if re.search(r"\[:[a-z]+:\]", code):
                 BAD.append(path + ":" + str(lineno) + ": POSIX character class in a VBScript RegExp pattern (unsupported; the pattern never matches as intended)")
 
+# (8) VBScript has no GoTo to a label and no line labels (a compile error
+# that fails the whole page, every include of the file included): the only
+# GoTo forms are "On Error GoTo 0" and "On Error Resume Next". A line that
+# is only an identifier followed by a colon is a label. Exit Do / Exit For
+# must sit inside a matching loop. All three guards run per file with a
+# small loop-depth scan over the code-only lines (strings blanked, comments
+# cut, so a colon or keyword inside a literal or a comment never trips it).
+for base, _, names in os.walk(ROOT):
+    for name in sorted(names):
+        if not name.endswith(".asp"):
+            continue
+        path = os.path.join(base, name)
+        do_depth = 0
+        for_depth = 0
+        for lineno, line in enumerate(read_text(path).splitlines(), 1):
+            code = re.sub(r'"(?:[^"]|"")*"', '""', line).split("'", 1)[0]
+            stripped = code.strip()
+            if not stripped:
+                continue
+            for m in re.finditer(r"\bGoTo\b", code, re.I):
+                tail = code[m.end():].strip()
+                if not re.match(r"0\b", tail):
+                    BAD.append(path + ":" + str(lineno) + ": GoTo to a label does not exist in VBScript (only On Error GoTo 0 / On Error Resume Next): " + stripped)
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*:\s*$", stripped):
+                BAD.append(path + ":" + str(lineno) + ": a line that is only an identifier and a colon is a label (VBScript has no line labels): " + stripped)
+            for token in re.finditer(r"\b(Do|Loop|For|Next|Exit\s+Do|Exit\s+For)\b", code, re.I):
+                word = re.sub(r"\s+", " ", token.group(1)).lower()
+                if word == "do":
+                    do_depth += 1
+                elif word == "loop":
+                    if do_depth > 0:
+                        do_depth -= 1
+                elif word == "for":
+                    for_depth += 1
+                elif word == "next":
+                    if for_depth > 0:
+                        for_depth -= 1
+                elif word == "exit do":
+                    if do_depth == 0:
+                        BAD.append(path + ":" + str(lineno) + ": Exit Do outside a Do loop (a compile error): " + stripped)
+                elif word == "exit for":
+                    if for_depth == 0:
+                        BAD.append(path + ":" + str(lineno) + ": Exit For outside a For loop (a compile error): " + stripped)
+        if do_depth != 0 or for_depth != 0:
+            BAD.append(path + ": unbalanced Do/Loop or For/Next depth at end of file (do=" + str(do_depth) + ", for=" + str(for_depth) + ")")
+
 # (7) The 415 title is fixed per problem code (contract B.7): the write
 # refusal and the upload refusals all say "Unsupported type". A third title
 # ("Unsupported media type") or the old upload title on the write path
@@ -703,4 +750,4 @@ if os.path.exists(upload_v3_path):
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only (last_insert_rowid() on SQLite); closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored); paged reads parse total, skip COUNT under total=false, run COUNT+page in one committed/rolled-back transaction, and request snapshot isolation only on MySQL/MariaDB/PostgreSQL/SQLite by DBMS Name; first-run guards: Exists-guarded __count reads, single-read recordset fields, __replayed stripped before sending, no Response.Charset/AddHeader Cache-Control, all HTTP_* headers enumerated for the hook, no POSIX RegExp classes, no GoTo/labels (On Error GoTo 0 only), Exit Do/For inside their loops")
