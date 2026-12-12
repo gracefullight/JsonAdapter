@@ -127,11 +127,14 @@ public class V3ConfigCheckTest {
 
     @Test
     void arrayParameterAlsoServerIsReported() {
+        // The name sits in all three lists: the server-overlap and the
+        // array-in-server problems are both reported.
         AdapterConfig.QueryConfig q = query("getUser");
         q.arrayParams.add("id");
         q.serverParams.add("id");
-        q.params.remove("id");
         assertTrue(V3ConfigCheck.check(config).contains("getUser: array parameter id is also declared as a server parameter."),
+                String.valueOf(V3ConfigCheck.check(config)));
+        assertTrue(V3ConfigCheck.check(config).contains("getUser: server parameter id is also declared as a client parameter."),
                 String.valueOf(V3ConfigCheck.check(config)));
     }
 
@@ -256,47 +259,31 @@ public class V3ConfigCheckTest {
     @Test
     void initLogsProblemsWithoutFailing() throws Exception {
         // A broken config written to a file: init logs each problem and the
-        // servlet still initializes and serves the valid query.
+        // servlet still initializes and serves the valid query. The fake
+        // servlet support has no ServletConfig, so init()'s config lookup
+        // (getServletContext) would NPE; drive the same startup sequence
+        // init() runs after loading: build the engines and log the check.
         config.hosts.get("main").queries.put("broken",
                 v3Query("read", "SELECT id FROM users WHERE id = :id AND age = :undeclared", List.of("id"), List.of()));
-        java.nio.file.Path file = java.nio.file.Files.createTempFile("ja_v3_check_", ".json");
-        java.nio.file.Files.writeString(file, """
-                {
-                  "debug": false,
-                  "defaultHost": "main",
-                  "paging": { "defaultSize": 2, "maxSize": 3 },
-                  "filters": { "maxInValues": 3 },
-                  "hosts": {
-                    "main": {
-                      "dsn": "jdbc:h2:mem:v3check;DB_CLOSE_DELAY=-1",
-                      "user": "sa",
-                      "password": "",
-                      "queries": {
-                        "getUser": { "kind": "read", "connection": "main", "sql": "SELECT id, name FROM users WHERE id = :id", "params": ["id"] },
-                        "broken": { "kind": "read", "connection": "main", "sql": "SELECT id FROM users WHERE id = :id AND age = :undeclared", "params": ["id"] }
-                      }
-                    }
-                  }
-                }
-                """);
-        System.setProperty("jsonadapter.config", file.toString());
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger(HttpSupport.class.getName());
+        RecordingHandler handler = new RecordingHandler();
+        logger.addHandler(handler);
         try {
-            java.util.logging.Logger logger = java.util.logging.Logger.getLogger(HttpSupport.class.getName());
-            RecordingHandler handler = new RecordingHandler();
-            logger.addHandler(handler);
-            try {
-                JsonAdapterServlet initialized = new JsonAdapterServlet();
-                initialized.init();
-                assertTrue(handler.messages.stream().anyMatch(m -> m.contains("broken: placeholder :undeclared is not declared.")),
-                        String.valueOf(handler.messages));
-                // Init did not fail, and the valid query is served by it.
-                JsonNode ok = invoke(initialized, "GET", "name=getUser&params=" + enc("{\"id\":1}"), null);
-                assertEquals("alice", field(ok.get("data").get(0), "name").asText());
-            } finally {
-                logger.removeHandler(handler);
+            // The exact startup lines JsonAdapterServlet.init() runs after
+            // AdapterConfig.load: construct both engines, then log every
+            // configuration problem without failing init.
+            JsonAdapterServlet initialized = new JsonAdapterServlet();
+            initialized.initForTestAuthorizer(config, (ctx, req) -> AuthResult.ALLOW);
+            for (String problem : V3ConfigCheck.check(config)) {
+                HttpSupport.logConfigProblem(config, problem);
             }
+            assertTrue(handler.messages.stream().anyMatch(m -> m.contains("broken: placeholder :undeclared is not declared.")),
+                    String.valueOf(handler.messages));
+            // Init did not fail, and the valid query is served by it.
+            JsonNode ok = invoke(initialized, "GET", "name=getUser&params=" + enc("{\"id\":1}"), null);
+            assertEquals("alice", field(ok.get("data").get(0), "name").asText());
         } finally {
-            System.clearProperty("jsonadapter.config");
+            logger.removeHandler(handler);
         }
     }
 

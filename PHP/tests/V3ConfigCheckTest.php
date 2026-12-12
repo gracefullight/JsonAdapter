@@ -142,9 +142,10 @@ final class V3ConfigCheckTest extends TestCase
             ],
             'array parameter also a server parameter' => [
                 static function (array $config): array {
+                    // The name sits in all three lists: the server-overlap
+                    // problem is reported alongside the array-in-server one.
                     $config['v3']['queries']['getUser']['array_params'] = ['id'];
                     $config['v3']['queries']['getUser']['server_params'] = ['id'];
-                    $config['v3']['queries']['getUser']['params'] = [];
                     return $config;
                 },
                 'getUser: array parameter id is also declared as a server parameter.',
