@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/http.php';
+require_once __DIR__ . '/query_v3.php';
 
 /**
  * The upload endpoint's policy. Every rule comes from server configuration;
@@ -46,7 +47,16 @@ function ja_handle_upload_v3(array $config, array $files, array $post, bool $rea
             throw new JaV3Problem('Bad request', 400, 'bad_request', 'Idempotency-Key is not supported for uploads');
         }
         ja_v3_authorize($config, 'upload', null);
-        return [201, ja_store_upload($config, $files, $post, $realUpload)];
+        $data = ja_store_upload($config, $files, $post, $realUpload);
+        // Upload tracking (contract B.9): a tracked upload records its row
+        // before answering, so a file never exists without its row. A sweep
+        // failure is logged and never fails the upload.
+        $tracking = ja_v3_upload_tracking($config);
+        if ($tracking !== null) {
+            ja_v3_record_upload($config, $tracking, $data, $post);
+            ja_v3_sweep_uploads($config, $tracking);
+        }
+        return [201, $data];
     } catch (JaV3Problem $e) {
         ja_log($config, 'v3 upload refused: ' . $e->errorCode, $e->getMessage());
         return [$e->status, ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage()), 'application/problem+json; charset=utf-8'];
@@ -209,4 +219,170 @@ function ja_store_upload(array $config, array $files, array $post, bool $realUpl
     }
 
     return $data;
+}
+
+/**
+ * Records one stored upload in the tracking table (contract B.9): insert
+ * (path, unclaimed, now) on the tracking connection before the upload
+ * answers. When the insert fails the file just stored is deleted and the
+ * upload answers 500 — a tracked file must never exist without its row.
+ * Also sets the response's `path` field (the claim value).
+ *
+ * @param array{connection: string, table: string, ttl_hours: int} $tracking
+ */
+function ja_v3_record_upload(array $config, array $tracking, array &$data, array $post): void
+{
+    $path = $data['folder'] . '/' . $data['file'];
+    $data['path'] = $path;
+    $host = $config['hosts'][$tracking['connection']] ?? null;
+    if (!is_array($host)) {
+        ja_v3_delete_stored_upload($config, $data, $post);
+        throw new JaV3Problem('Server error', 500, 'server_error', 'uploads tracking connection is not configured');
+    }
+    try {
+        $pdo = ja_open_database($host);
+        $statement = $pdo->prepare(
+            "INSERT INTO {$tracking['table']} (path, claimed, created_at) VALUES (:ja_path, 0, :ja_created_at)"
+        );
+        $statement->bindValue(':ja_path', $path, PDO::PARAM_STR);
+        $statement->bindValue(':ja_created_at', gmdate('Y-m-d H:i:s'), PDO::PARAM_STR);
+        $statement->execute();
+    } catch (Throwable $e) {
+        ja_v3_delete_stored_upload($config, $data, $post);
+        throw new JaV3Problem('Server error', 500, 'server_error', 'recording the upload failed: ' . $e->getMessage());
+    }
+}
+
+/** Deletes the file a stored upload just wrote (recording failed, B.9). */
+function ja_v3_delete_stored_upload(array $config, array $data, array $post): void
+{
+    $resolved = ja_v3_resolve_upload_path($config, $data['folder'] . '/' . $data['file']);
+    if ($resolved !== null && is_file($resolved)) {
+        @unlink($resolved);
+    }
+}
+
+/**
+ * The opportunistic unclaimed-file sweep (contract B.9.3): on a v3 upload,
+ * at most once per fixed 1-hour interval (a small stamp file beside the
+ * uploads in PHP), delete unclaimed files older than the time-to-live and
+ * their rows, at most 100 per sweep. Failures are logged and never fail the
+ * upload; one bad row does not stop the sweep.
+ *
+ * @param array{connection: string, table: string, ttl_hours: int} $tracking
+ */
+function ja_v3_sweep_uploads(array $config, array $tracking): void
+{
+    try {
+        if (!ja_v3_sweep_due($config)) {
+            return;
+        }
+        $host = $config['hosts'][$tracking['connection']] ?? null;
+        if (!is_array($host)) {
+            return;
+        }
+        $pdo = ja_open_database($host);
+        $cutoff = gmdate('Y-m-d H:i:s', time() - $tracking['ttl_hours'] * 3600);
+        $statement = $pdo->prepare(
+            "SELECT path FROM {$tracking['table']} WHERE claimed = 0 AND created_at < :ja_cutoff ORDER BY created_at ASC LIMIT 100"
+        );
+        $statement->bindValue(':ja_cutoff', $cutoff, PDO::PARAM_STR);
+        $statement->execute();
+        $paths = $statement->fetchAll(PDO::FETCH_COLUMN);
+        if (!is_array($paths)) {
+            return;
+        }
+        foreach ($paths as $path) {
+            if (!is_string($path)) {
+                continue;
+            }
+            $resolved = ja_v3_resolve_upload_path($config, $path);
+            if ($resolved === null) {
+                ja_log($config, 'v3 upload sweep skipped a path outside the upload folders', $path);
+                continue;
+            }
+            if (is_file($resolved) && !@unlink($resolved)) {
+                ja_log($config, 'v3 upload sweep could not delete a file', $path);
+                continue;
+            }
+            $delete = $pdo->prepare("DELETE FROM {$tracking['table']} WHERE path = :ja_path AND claimed = 0");
+            $delete->bindValue(':ja_path', $path, PDO::PARAM_STR);
+            $delete->execute();
+        }
+    } catch (Throwable $e) {
+        ja_log($config, 'v3 upload sweep failed', $e->getMessage());
+    }
+}
+
+/**
+ * Whether a sweep is due: at most once per fixed 1-hour interval, tracked by
+ * a small stamp file (`ja_sweep_stamp`) in the first configured upload
+ * folder's directory. The stamp is recorded BEFORE the sweep runs, so a
+ * failing sweep does not retry on every upload; a stamp that cannot be
+ * written means no sweep this time. No folder configured means no sweep.
+ */
+function ja_v3_sweep_due(array $config): bool
+{
+    $uploads = is_array($config['uploads'] ?? null) ? $config['uploads'] : [];
+    $folders = is_array($uploads['folders'] ?? null) ? $uploads['folders'] : [];
+    $stamp = null;
+    foreach ($folders as $folder) {
+        $dir = is_array($folder) ? ($folder['dir'] ?? null) : null;
+        if (is_string($dir) && $dir !== '' && is_dir($dir)) {
+            $stamp = $dir . DIRECTORY_SEPARATOR . 'ja_sweep_stamp';
+            break;
+        }
+    }
+    if ($stamp === null) {
+        return false;
+    }
+    $now = time();
+    if (is_file($stamp)) {
+        $modified = @filemtime($stamp);
+        if ($modified !== false && $now - $modified < 3600) {
+            return false;
+        }
+    }
+    return @file_put_contents($stamp, gmdate('c', $now)) !== false;
+}
+
+/**
+ * Resolves a tracking row's path (`<folder>/<file>`) to a filesystem path
+ * inside the configured upload folders, or null when it points elsewhere
+ * (contract B.9.3): the folder name must be configured and the file name
+ * must be a plain name resolving directly inside that folder's directory.
+ */
+function ja_v3_resolve_upload_path(array $config, string $path): ?string
+{
+    $slash = strpos($path, '/');
+    if ($slash === false) {
+        return null;
+    }
+    $folderName = substr($path, 0, $slash);
+    $fileName = substr($path, $slash + 1);
+    if ($folderName === '' || $fileName === '' || str_contains($fileName, '/') || str_contains($fileName, '\\')) {
+        return null;
+    }
+    $uploads = is_array($config['uploads'] ?? null) ? $config['uploads'] : [];
+    $folders = is_array($uploads['folders'] ?? null) ? $uploads['folders'] : [];
+    $folder = $folders[$folderName] ?? null;
+    $dir = is_array($folder) ? ($folder['dir'] ?? null) : null;
+    if (!is_string($dir) || $dir === '') {
+        return null;
+    }
+    $realDir = realpath($dir);
+    if ($realDir === false) {
+        return null;
+    }
+    $target = $realDir . DIRECTORY_SEPARATOR . $fileName;
+    // A plain file name cannot escape, but resolve and check anyway: a
+    // symlink or a `..` segment must never be followed outside the folder.
+    $resolvedDir = realpath(dirname($target));
+    if ($resolvedDir === false || $resolvedDir !== $realDir) {
+        return null;
+    }
+    if (basename($target) !== $fileName) {
+        return null;
+    }
+    return $target;
 }

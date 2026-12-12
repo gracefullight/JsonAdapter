@@ -181,8 +181,19 @@ for fn in ("JaV3RunWrite", "JaV3RunBatch"):
             commit_at = body.find("CommitTrans", begin_at + 1) if begin_at >= 0 else -1
             if begin_at < 0 or insert_at < begin_at:
                 BAD.append(v3_path + ": JaV3RunWrite inserts the key outside its transaction")
-            if store_at < 0 or not (insert_at < store_at < commit_at):
+            # The claiming branch (contract B.9) begins its own transaction
+            # before the keyed one, so BeginTrans appears twice: the keyed
+            # transaction is the one around the insert/store pair. The
+            # store must still sit after the insert and before a commit that
+            # follows it (the keyed commit), never before the insert.
+            keyed_begin = body.rfind("BeginTrans", 0, insert_at) if insert_at >= 0 else -1
+            keyed_commit = body.find("CommitTrans", insert_at + 1) if insert_at >= 0 else -1
+            if store_at < 0 or insert_at < 0 or store_at <= insert_at:
                 BAD.append(v3_path + ": JaV3RunWrite must store the body after the write and before CommitTrans")
+            if keyed_begin < 0 or insert_at < keyed_begin:
+                BAD.append(v3_path + ": JaV3RunWrite inserts the key outside its transaction (keyed BeginTrans)")
+            if keyed_commit < 0 or store_at > keyed_commit:
+                BAD.append(v3_path + ": JaV3RunWrite must store the body before its keyed CommitTrans")
 
 # The idempotency helpers exist, validate the key/table shapes, and never
 # create the table; the config example documents JaV3ConnectionDef.
@@ -858,6 +869,137 @@ else:
     read_at = dispatch_body.find('JaV3RunBodyRead(config, payload("read"))')
     if key_at < 0 or read_at < 0 or read_at > key_at:
         BAD.append(v3_dispatch_path + ": read shapes must dispatch before the Idempotency-Key gate (reads ignore the header entirely)")
+
+# Upload tracking and claiming (contract B.9): the claim UPDATE runs inside
+# the write/batch transaction (verified by affected count), the upload
+# records its row before answering 201, and the sweep resolves every path
+# inside the configured folders before deleting. Each guard pins one rule
+# so it cannot silently return.
+for fn in ("JaV3RunWrite", "JaV3RunBatch"):
+    match = re.search(r"(?:Function|Sub) " + fn + r".*?End (?:Function|Sub)", v3_text, re.S)
+    if not match:
+        BAD.append(v3_path + ": " + fn + " not found")
+    else:
+        body = match.group(0)
+        for needle, why in (
+            ("JaV3ClaimUploads", "the claim must run inside the write/batch transaction"),
+            ("upload_unclaimed", "an unknown or already-claimed path must answer 409 upload_unclaimed"),
+            ("Upload not claimable", "the 409 title must be the fixed B.7 title"),
+            ("JaUploadsTable", "the tracking table must be resolved for the write's connection before anything runs"),
+            ("JaV3FingerprintAddUploads", "the fingerprint must cover uploads (replays never claim twice)"),
+        ):
+            if needle not in body:
+                BAD.append(v3_path + ": " + fn + ": " + why + ": " + needle)
+        if fn == "JaV3RunWrite":
+            begin_at = body.find("BeginTrans")
+            claim_at = body.find("JaV3ClaimUploads(", begin_at + 1) if begin_at >= 0 else -1
+            commit_at = body.find("CommitTrans", begin_at + 1) if begin_at >= 0 else -1
+            if begin_at < 0 or claim_at < begin_at or (commit_at >= 0 and claim_at > commit_at and "RollbackTrans" not in body[:claim_at]):
+                BAD.append(v3_path + ": JaV3RunWrite must claim inside its transaction (after BeginTrans, before commit)")
+        # The dispatcher validates the single-write body fields (including
+        # the claiming field) before JaV3RunWrite runs; pin that here so a
+        # write that silently drops "uploads" upstream cannot return.
+        if fn == "JaV3RunWrite" and "JaV3SingleUnexpectedField" not in dispatch_text:
+            BAD.append(v3_dispatch_path + ": JaHandleQueryV3 must validate single-write body fields (JaV3SingleUnexpectedField)")
+for needle, why in (
+    ("Function JaV3ParseUploadsClaim", "the uploads claim shape validation (1-50 non-empty strings, duplicates collapsed)"),
+    ("Function JaV3ClaimUploads", "the verified claim UPDATE inside the caller's transaction"),
+    ("Function JaUploadTrackingConfigured", "the tracking configuration read (uploads dictionary)"),
+    ("Sub JaV3FingerprintAddUploads", "the fingerprint uploads element (JaDictSet)"),
+    ("Function JaV3SingleUnexpectedField", "the single-write unexpected-field guard (accepts uploads)"),
+):
+    if needle not in v3_text:
+        BAD.append(v3_path + ": missing " + why + ": " + needle)
+# The claim must verify by affected count with CLng, never by trusting the
+# driver, and must never create the tracking table.
+claim_match = re.search(r"Function JaV3ClaimUploads.*?End Function", v3_text, re.S)
+if not claim_match:
+    BAD.append(v3_path + ": JaV3ClaimUploads not found")
+else:
+    claim_body = claim_match.group(0)
+    if "CLng(affected)" not in claim_body:
+        BAD.append(v3_path + ": JaV3ClaimUploads must compare affected counts with CLng")
+    if "CInt(" in claim_body:
+        BAD.append(v3_path + ": JaV3ClaimUploads must not read counts with CInt; use CLng")
+    if "claimed = 0" not in claim_body:
+        BAD.append(v3_path + ": JaV3ClaimUploads must only claim still-unclaimed rows (claimed = 0)")
+if re.search(r"(?:Execute|CommandText)\s*=\s*\"CREATE TABLE", v3_text):
+    BAD.append(v3_path + ": the adapter must never create the tracking table")
+# JaV3RunBatch must claim inside its phase-2 transaction (after BeginTrans).
+batch_match2 = re.search(r"Function JaV3RunBatch\(config, batchValue, uploadsPresent, uploadsPaths, uploadsCount\).*?End Function", v3_text, re.S)
+if not batch_match2:
+    BAD.append(v3_path + ": JaV3RunBatch must take the claiming arguments (uploadsPresent, uploadsPaths, uploadsCount)")
+else:
+    bbody = batch_match2.group(0)
+    begin_at = bbody.find("BeginTrans")
+    claim_at = bbody.find("JaV3ClaimUploads(", begin_at + 1) if begin_at >= 0 else -1
+    if begin_at < 0 or claim_at < begin_at:
+        BAD.append(v3_path + ": JaV3RunBatch must claim inside its transaction (after BeginTrans)")
+    if "JaUploadsTableForKey" not in bbody:
+        BAD.append(v3_path + ": JaV3RunBatch must resolve the tracking table for its shared connection key")
+# The dispatcher parses uploads before auth and refuses a bad shape 400.
+if "JaV3ParseUploadsClaim" not in dispatch_text:
+    BAD.append(v3_dispatch_path + ": the v3 dispatcher must parse the uploads claim (JaV3ParseUploadsClaim)")
+if "uploads must hold 1 to 50" not in dispatch_text:
+    BAD.append(v3_dispatch_path + ": a malformed uploads claim must be refused 400 in JaHandleQueryV3")
+if "JaV3RunWrite(config," not in dispatch_text or "uploadsPresent" not in dispatch_text:
+    BAD.append(v3_dispatch_path + ": JaHandleQueryV3 must pass the parsed uploads claim to the write/batch runners")
+
+# The v3 upload records before answering and the sweep stays inside the
+# folders (JaV3ResolveUploadPath), gated by Application state, failing
+# open (a sweep failure never fails the upload).
+for needle, why in (
+    ("JaV3RecordUpload", "the tracked upload must insert its row before answering 201"),
+    ("JaV3DeleteStoredUpload", "a failed recording must delete the file just stored"),
+    ("JaV3SweepUploads", "the sweep must run opportunistically on v3 uploads"),
+    ("JaV3ResolveUploadPath", "sweep deletions must resolve inside the configured folders first"),
+    ("ja_uploads_last_sweep", "the sweep interval gate must live in Application state"),
+    ('body.Add "path"', "the tracked upload response must carry the path field"),
+):
+    if needle not in upload_v3_gen:
+        BAD.append(upload_v3_path_gen + ": missing " + why + ": " + needle)
+if "JaUploadTrackingConfigured" not in upload_v3_gen:
+    BAD.append(upload_v3_path_gen + ": recording and sweeping must gate on tracking being configured")
+resolve_match = re.search(r"Function JaV3ResolveUploadPath.*?End Function", upload_v3_gen, re.S)
+if not resolve_match:
+    BAD.append(upload_v3_path_gen + ": JaV3ResolveUploadPath not found")
+else:
+    resolve_body = resolve_match.group(0)
+    for needle, why in (
+        ("GetAbsolutePathName", "the resolved path must be normalized absolute before comparing parents"),
+        ("GetParentFolderName", "the resolved parent must be compared against the folder directory"),
+        ('InStr(1, fileName, "/", vbBinaryCompare)', "a separator in the file name must refuse the path"),
+        ('InStr(1, fileName, "\\", vbBinaryCompare)', "a backslash in the file name must refuse the path"),
+    ):
+        if needle not in resolve_body:
+            BAD.append(upload_v3_path_gen + ": JaV3ResolveUploadPath: " + why + ": " + needle)
+
+# The configuration check reports the tracking table/connection/ttl problems
+# through the shared helpers.
+if not check_match:
+    BAD.append(v3_path + ": JaV3CheckConfig not found (tracking guard)")
+else:
+    check_body2 = check_match.group(0)
+    for needle, why in (
+        ("JaUploadTrackingConfigured", "the check must read tracking through the shared helper"),
+        ("JaV3IdempotencyTableValid", "the check must reuse the identifier rule for the tracking table"),
+        ("JaUploadTrackingConnectionString", "the check must verify the tracking connection exists"),
+        ("the configured uploads tracking ttl_hours must be a positive number", "the check must report a bad ttl"),
+    ):
+        if needle not in check_body2:
+            BAD.append(v3_path + ": JaV3CheckConfig: " + why + ": " + needle)
+
+# The example documents the tracking entries.
+check(config_path, "tracking_connection", "example tracking connection entry")
+check(config_path, "ja_uploads", "example tracking table")
+
+# The ASP conformance generator emits the fixture's tracking block.
+for needle, why in (
+    ("tracking_connection", "the generated config must carry the tracking connection"),
+    ("tracking_table", "the generated config must carry the tracking table"),
+):
+    if needle not in generator_text:
+        BAD.append(generator_path + ": " + why + ": " + needle)
 
 if BAD:
     print("\n".join(BAD))

@@ -202,6 +202,20 @@ The v3 wire format is specified in
   Reads ignore the header; uploads carrying it are `400 bad_request`.
   Cross-origin, allow the header in `Access-Control-Allow-Headers`
   wherever `X-JA-Version` is allowed. See contract B.2.4.
+- Upload tracking (contract B.9) is opt-in: set `Uploads.Tracking`
+  (`Connection`, `Table`, optional `TtlHours`) — the site creates the table
+  (path primary key, claimed flag, created-at; see contract B.9.1 for the
+  CREATE TABLE examples) and the adapter never creates it. A tracked v3
+  upload inserts its row before answering `201` (a failed insert deletes
+  the file and answers `500`) and the body gains `path`
+  (`<folder>/<file>`); a write or batch body `"uploads": ["<path>", ...]`
+  (1 to 50) claims those rows inside its transaction — an unknown or
+  already-claimed path rolls everything back with `409 upload_unclaimed`,
+  and `uploads` without tracking for the write's connection is
+  `400 bad_request`. Each v3 upload also sweeps unclaimed files older than
+  the TTL (24 hours by default; at most once per hour via a static, at
+  most 100 per sweep) without ever failing the upload. Without
+  `Uploads.Tracking` nothing changes.
 - Uploads with `X-JA-Version: 3` follow the same server-side rules as v2 but
   answer `201 Created` with the bare data object
   (`{ file, folder, size, url? }`).

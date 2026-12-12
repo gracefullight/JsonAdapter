@@ -1,0 +1,35 @@
+{
+  "name": "89-upload-tracks-row",
+  "description": "With tracking configured (fixture uploads.tracking), a successful v3 upload inserts its row (path, unclaimed) before answering 201, and the body gains `path` = <folder>/<file> (contract B.9); the after read proves the row exists unclaimed. Only the generated name/path and the volatile created_at are matched.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": { "folder": "images", "type": "image" },
+      "file": {
+        "name": "cat.png",
+        "content_type": "image/png",
+        "bytes_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+      }
+    }
+  },
+  "expect": {
+    "status": 201,
+    "body": {
+      "file": { "$matcher": "generatedFileName", "extension": "png" },
+      "folder": "images",
+      "size": 67,
+      "url": { "$matcher": "generatedUrl", "prefix": "/storage/images/" },
+      "path": { "$matcher": "generatedUploadPath", "folder": "images", "extension": "png" }
+    }
+  },
+  "after": { "method": "GET", "query": { "name": "listUploads", "params": {} } },
+  "expect_after": {
+    "status": 200,
+    "body": {
+      "data": [
+        { "path": { "$matcher": "generatedUploadPath", "folder": "images", "extension": "png" }, "claimed": 0, "created_at": { "$matcher": "anyTimestamp" } }
+      ]
+    }
+  }
+}

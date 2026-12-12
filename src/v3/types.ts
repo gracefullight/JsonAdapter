@@ -59,6 +59,13 @@ export interface UploadResult {
   folder: string;
   size: number;
   url?: string;
+  /**
+   * The stored path (`<folder>/<file>`) to claim this upload with: pass it
+   * in `mutate`/`batch` `uploads` so the write that uses the file marks it
+   * claimed in the same transaction (contract B.9). Present only while the
+   * site configures upload tracking; absent otherwise.
+   */
+  path?: string;
 }
 
 /** Request headers: an object, or a per-request (possibly async) factory. */
@@ -131,6 +138,13 @@ export interface MutateOptions extends RequestOptions {
    * write twice. No automatic retries happen.
    */
   idempotencyKey?: string;
+  /**
+   * Claimed upload paths (contract B.9): 1 to 50 `path` values from earlier
+   * upload responses. The adapter marks them claimed inside this write's
+   * transaction — an unknown or already-claimed path rolls the write back
+   * (409 `upload_unclaimed`). Omitted, the request is exactly as before.
+   */
+  uploads?: string[];
 }
 
 /** Options for an upload. */

@@ -335,11 +335,20 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType, ?str
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'a body must carry exactly one of read, reads, batch, or name');
     }
 
+    // Upload claiming (contract B.9): the shape is checked before auth, like
+    // the rest of the body; anything but null/absent means the caller asked
+    // to claim files. Table resolution happens once the write's connection
+    // is known, below and in the batch path.
+    $uploadsClaim = null;
+    if (array_key_exists('uploads', $body)) {
+        $uploadsClaim = ja_v3_parse_uploads_claim($body['uploads']);
+    }
+
     if (array_key_exists('batch', $body)) {
         if (array_key_exists('name', $body) || array_key_exists('params', $body)) {
             throw new JaV3Problem('Bad request', 400, 'bad_request', 'a batch body must not also carry name or params');
         }
-        return ja_v3_batch_write($config, $body['batch'], $idempotencyKey);
+        return ja_v3_batch_write($config, $body['batch'], $idempotencyKey, $uploadsClaim);
     }
 
     $name = $body['name'] ?? null;
@@ -347,7 +356,7 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType, ?str
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'name is required');
     }
 
-    [, $host, $queryDef] = ja_v3_query_definition($config, $name);
+    [$connection, $host, $queryDef] = ja_v3_query_definition($config, $name);
     if ($queryDef['kind'] !== 'write') {
         throw new JaV3Problem('Wrong method', 405, 'wrong_method', "query $name is a read");
     }
@@ -367,30 +376,58 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType, ?str
     [$sql, $bindings] = ja_v3_bind_params($config, $queryDef, $params, $serverParams);
     $pdo = ja_open_database($host);
 
-    if ($idempotencyKey === null) {
+    // Upload claiming (contract B.9): resolved after auth and parameter
+    // validation, before anything runs — absent tracking or tracking on
+    // another connection refuses the request (400 bad_request).
+    $uploadsTable = null;
+    if ($uploadsClaim !== null) {
+        $uploadsTable = ja_v3_uploads_table_for($config, $connection);
+    }
+
+    if ($idempotencyKey === null && $uploadsTable === null) {
         $statement = $pdo->prepare($sql);
         ja_v3_execute($statement, $bindings);
         return [200, ja_v3_write_result($pdo, $statement, $sql)];
+    }
+
+    if ($idempotencyKey === null) {
+        // Claiming write without a key: still transactional, so the write
+        // and its claims commit or roll back together (contract B.9).
+        return ja_v3_claiming_execute($pdo, $uploadsTable, $uploadsClaim, static function () use ($pdo, $sql, $bindings): array {
+            $statement = $pdo->prepare($sql);
+            ja_v3_execute($statement, $bindings);
+            return ja_v3_write_result($pdo, $statement, $sql);
+        });
     }
 
     // Keyed write (contract B.2.4): auth and validation already ran above, so
     // a replay reaches here only for an allowed caller. The key row and the
     // write commit or roll back together on this connection.
     $table = ja_v3_idempotency_table($host);
-    $fingerprint = ja_v3_fingerprint([[
+    $fingerprintStep = [
         'name' => $name,
         'params' => $params,
         'server' => ja_v3_bound_server_values($queryDef, $serverParams),
-    ]]);
+    ];
+    if ($uploadsClaim !== null) {
+        // The fingerprint covers `uploads`, so the same key with different
+        // paths is a mismatch and a replay never claims twice (B.9).
+        $fingerprintStep['uploads'] = $uploadsClaim;
+    }
+    $fingerprint = ja_v3_fingerprint([$fingerprintStep]);
     return ja_v3_idempotent_execute(
         $pdo,
         $table,
         $idempotencyKey,
         $fingerprint,
-        static function () use ($pdo, $sql, $bindings): array {
+        static function () use ($pdo, $uploadsTable, $uploadsClaim, $sql, $bindings): array {
             $statement = $pdo->prepare($sql);
             ja_v3_execute($statement, $bindings);
-            return ja_v3_write_result($pdo, $statement, $sql);
+            $body = ja_v3_write_result($pdo, $statement, $sql);
+            if ($uploadsTable !== null) {
+                ja_v3_claim_uploads($pdo, $uploadsTable, $uploadsClaim);
+            }
+            return $body;
         },
     );
 }
@@ -477,7 +514,7 @@ function ja_v3_sql_first_keyword(string $sql): string
  * @param mixed $batch the decoded `batch` value (must be a list of steps)
  * @return array{0: int, 1: array{results: list<array{affected: int, insertId?: int|string}>}}
  */
-function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey = null): array
+function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey = null, ?array $uploadsClaim = null): array
 {
     if (!is_array($batch) || !array_is_list($batch)) {
         throw new JaV3Problem('Bad request', 400, 'bad_request', 'batch must be a JSON array');
@@ -594,6 +631,13 @@ function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey 
         }
     }
 
+    // Upload claiming (contract B.9): resolved for the batch's shared
+    // connection before anything runs.
+    $uploadsTable = null;
+    if ($uploadsClaim !== null) {
+        $uploadsTable = ja_v3_uploads_table_for($config, $connection);
+    }
+
     // Phase 2: one transaction on the shared connection. Every failure rolls
     // back; the transaction never stays open. A keyed batch inserts its key
     // row inside this same transaction (contract B.2.4).
@@ -601,7 +645,11 @@ function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey 
     $fingerprint = null;
     if ($idempotencyKey !== null) {
         $idempotencyTable = ja_v3_idempotency_table($host);
-        $fingerprint = ja_v3_fingerprint(ja_v3_fingerprint_steps($prepared));
+        $steps = ja_v3_fingerprint_steps($prepared);
+        if ($uploadsClaim !== null) {
+            $steps[] = ['uploads' => $uploadsClaim];
+        }
+        $fingerprint = ja_v3_fingerprint($steps);
     }
     $pdo = ja_open_database($host);
     $results = [];
@@ -648,6 +696,9 @@ function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey 
                 throw new JaV3Problem('Batch failed', 409, 'batch_failed', "step $index affected {$result['affected']} rows, expected {$step['expect']}", $index);
             }
             $results[] = $result;
+        }
+        if ($uploadsTable !== null) {
+            ja_v3_claim_uploads($pdo, $uploadsTable, $uploadsClaim);
         }
         if ($idempotencyKey !== null) {
             ja_v3_idempotency_store($pdo, $idempotencyTable, $idempotencyKey, ['results' => $results]);
@@ -768,6 +819,155 @@ function ja_v3_canonicalize(mixed $value): mixed
         $out[(string) $key] = ja_v3_canonicalize($item);
     }
     return $out;
+}
+
+/**
+ * The `uploads` field of a v3 write/batch body (contract B.9): 1 to 50
+ * non-empty string paths, duplicates collapsed (claiming the same path twice
+ * in one request is one claim). An explicit null is treated as absent; any
+ * other shape is 400 bad_request before anything runs.
+ *
+ * @return list<string>|null
+ */
+function ja_v3_parse_uploads_claim(mixed $value): ?array
+{
+    if ($value === null) {
+        return null;
+    }
+    if (!is_array($value) || !array_is_list($value) || $value === [] || count($value) > 50) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'uploads must hold 1 to 50 paths');
+    }
+    $paths = [];
+    foreach ($value as $path) {
+        if (!is_string($path) || $path === '') {
+            throw new JaV3Problem('Bad request', 400, 'bad_request', 'uploads entries must be non-empty strings');
+        }
+        if (!in_array($path, $paths, true)) {
+            $paths[] = $path;
+        }
+    }
+    return $paths;
+}
+
+/**
+ * The configured upload tracking table for a write on $connection (contract
+ * B.9): the tracking configuration (`uploads.tracking`) names exactly one
+ * connection and its table. No tracking configured, or tracking on another
+ * connection, refuses the claim with 400 bad_request; a table name that is
+ * not a plain or schema-qualified identifier is a configuration error (500),
+ * like the idempotency table.
+ */
+function ja_v3_uploads_table_for(array $config, string $connection): string
+{
+    $tracking = ja_v3_upload_tracking($config);
+    if ($tracking === null || $tracking['connection'] !== $connection) {
+        throw new JaV3Problem('Bad request', 400, 'bad_request', 'uploads sent but upload tracking is not configured for this connection');
+    }
+    return $tracking['table'];
+}
+
+/**
+ * The upload tracking configuration, or null when tracking is not configured
+ * (contract B.9): `uploads.tracking` with `connection`, `table` and the
+ * optional `ttl_hours` (default 24). A table name that is not a valid
+ * identifier is a configuration error (500) here, so the upload recorder,
+ * the claim path and the config check share one ruling; a non-positive or
+ * non-numeric ttl falls back to the default (the check reports it).
+ *
+ * @return array{connection: string, table: string, ttl_hours: int}|null
+ */
+function ja_v3_upload_tracking(array $config): ?array
+{
+    $uploads = is_array($config['uploads'] ?? null) ? $config['uploads'] : [];
+    $tracking = is_array($uploads['tracking'] ?? null) ? $uploads['tracking'] : null;
+    if ($tracking === null) {
+        return null;
+    }
+    $connection = $tracking['connection'] ?? null;
+    $table = $tracking['table'] ?? null;
+    if (!is_string($connection) || $connection === '' || !is_string($table) || $table === '') {
+        return null;
+    }
+    if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/', $table) !== 1) {
+        throw new JaV3Problem('Server error', 500, 'server_error', 'configured uploads tracking table name is not a valid identifier');
+    }
+    $ttl = $tracking['ttl_hours'] ?? 24;
+    $ttlHours = is_numeric($ttl) && (float) $ttl > 0 ? max(1, (int) round((float) $ttl)) : 24;
+    return ['connection' => $connection, 'table' => $table, 'ttl_hours' => $ttlHours];
+}
+
+/**
+ * Marks the named rows claimed inside the caller's transaction (contract
+ * B.9). One UPDATE over the deduplicated paths must affect exactly as many
+ * rows as there are paths: an unknown or already-claimed path affects fewer,
+ * so the caller rolls back and answers 409 upload_unclaimed. A database
+ * error (missing table, broken connection) answers 500 server_error.
+ *
+ * @param list<string> $paths
+ */
+function ja_v3_claim_uploads(PDO $pdo, string $table, array $paths): void
+{
+    $placeholders = [];
+    $bindings = [];
+    foreach ($paths as $index => $path) {
+        $name = 'ja_upload_' . $index;
+        $placeholders[] = ':' . $name;
+        $bindings[$name] = $path;
+    }
+    try {
+        $statement = $pdo->prepare(
+            "UPDATE $table SET claimed = 1 WHERE claimed = 0 AND path IN (" . implode(', ', $placeholders) . ')'
+        );
+    } catch (PDOException $e) {
+        throw new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $e->getMessage());
+    }
+    ja_v3_execute($statement, $bindings);
+    if ($statement->rowCount() !== count($paths)) {
+        throw new JaV3Problem('Upload not claimable', 409, 'upload_unclaimed', 'an uploads path is unknown or already claimed');
+    }
+}
+
+/**
+ * Runs one claiming single write in a transaction (contract B.9): the write
+ * and its claims commit or roll back together. Any failure rolls back; a
+ * claim failure keeps its 409 upload_unclaimed (or 500) problem.
+ *
+ * @param callable(): array $run the write, returning its success body
+ * @param list<string> $paths
+ * @return array{0: int, 1: array}
+ */
+function ja_v3_claiming_execute(PDO $pdo, string $table, array $paths, callable $run): array
+{
+    $inTransaction = false;
+    try {
+        try {
+            $pdo->beginTransaction();
+            $inTransaction = true;
+        } catch (PDOException $e) {
+            throw new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $e->getMessage());
+        }
+        $body = $run();
+        ja_v3_claim_uploads($pdo, $table, $paths);
+        try {
+            $pdo->commit();
+            $inTransaction = false;
+        } catch (PDOException $e) {
+            throw new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $e->getMessage());
+        }
+        return [200, $body];
+    } catch (Throwable $e) {
+        if ($inTransaction && $pdo->inTransaction()) {
+            try {
+                $pdo->rollBack();
+            } catch (Throwable) {
+                // Nothing sensible remains: the connection is discarded.
+            }
+        }
+        if ($e instanceof JaV3Problem) {
+            throw $e;
+        }
+        throw new JaV3Problem('Server error', 500, 'server_error', get_class($e) . ': ' . $e->getMessage());
+    }
 }
 
 function ja_v3_idempotency_insert(PDO $pdo, string $table, string $key, string $fingerprint): void

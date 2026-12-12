@@ -243,6 +243,22 @@ the header; uploads carrying it are `400 bad_request`. Cross-origin, allow
 the header in `Access-Control-Allow-Headers` wherever `X-JA-Version` is
 allowed. See contract B.2.4.
 
+Upload tracking (contract B.9) is opt-in: name a tracking table and its
+connection under `uploads.tracking` (`'connection' => 'main'`, `'table' =>
+'ja_uploads'`, optional `'ttl_hours'`) — the site creates the table (path
+primary key, claimed flag, created-at; see contract B.9.1 for the CREATE
+TABLE examples) and the adapter never creates it. A tracked v3 upload
+inserts its row before answering `201` (a failed insert deletes the file
+and answers `500`) and the body gains `path` (`<folder>/<file>`); a write
+or batch body `"uploads": ["<path>", ...]` (1 to 50) claims those rows
+inside its transaction — an unknown or already-claimed path rolls
+everything back with `409 upload_unclaimed`, and `uploads` without
+tracking for the write's connection is `400 bad_request`. Each v3 upload
+also sweeps unclaimed files older than the TTL (24 hours by default; at
+most once per hour, at most 100 per sweep, tracked by a `ja_sweep_stamp`
+file in the first upload folder) without ever failing the upload. Without
+`uploads.tracking` nothing changes.
+
 ### Errors
 
 v3 errors are RFC 9457 problem details: `Content-Type:

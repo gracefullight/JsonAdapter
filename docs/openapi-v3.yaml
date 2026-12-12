@@ -308,6 +308,14 @@ paths:
         idempotency_in_progress. A malformed key, or a key when the write's
         connection has no idempotency table configured, is 400 bad_request and
         nothing runs.
+
+        A write or batch body MAY carry a top-level `uploads` array (1 to 50
+        `path` values from earlier upload responses, B.9): those rows are
+        marked claimed inside the same transaction, so an unknown or
+        already-claimed path rolls everything back with 409
+        upload_unclaimed. Without upload tracking configured for the write's
+        connection, `uploads` is 400 bad_request. A keyed write covering
+        `uploads` in its fingerprint replays without claiming twice.
       parameters:
         - $ref: "#/components/parameters/XJaVersionOptional"
         - $ref: "#/components/parameters/IdempotencyKeyOptional"
@@ -380,6 +388,12 @@ paths:
                     title: Idempotency in progress
                     status: 409
                     code: idempotency_in_progress
+                uploadUnclaimed:
+                  value:
+                    type: about:blank
+                    title: Upload not claimable
+                    status: 409
+                    code: upload_unclaimed
         "415":
           $ref: "#/components/responses/V3UnsupportedType"
         "500":
@@ -403,6 +417,10 @@ paths:
         Success returns HTTP 201; errors return RFC 9457 problem details.
         An `Idempotency-Key` header is refused with 400 bad_request:
         idempotency is supported for writes and batches only (B.2.4).
+        While upload tracking is configured (B.9), the success body also
+        carries `path` (`<folder>/<file>`), the value a later write claims;
+        the adapter records the file before answering and deletes it again
+        (500) when recording fails.
       parameters:
         - $ref: "#/components/parameters/XJaVersionOptional"
         - $ref: "#/components/parameters/IdempotencyKeyOptional"
@@ -662,6 +680,7 @@ components:
             - batch_failed
             - idempotency_mismatch
             - idempotency_in_progress
+            - upload_unclaimed
             - too_large
             - unsupported_type
             - server_error
@@ -726,6 +745,21 @@ components:
         page:
           $ref: "#/components/schemas/V3Page"
 
+    UploadsClaim:
+      description: |
+        Uploaded files this write or batch claims (docs/backend-contract.md
+        B.9). 1 to 50 paths, each the exact `path` value (<folder>/<file>) an
+        upload response returned while tracking was configured. The paths are
+        marked claimed inside the same transaction as the write; an unknown or
+        already-claimed path rolls everything back with 409
+        upload_unclaimed. Duplicates collapse into one claim.
+      type: array
+      minItems: 1
+      maxItems: 50
+      items:
+        type: string
+        minLength: 1
+
     V3WriteRequest:
       description: v3 write request body.
       type: object
@@ -751,6 +785,8 @@ components:
                     - type: number
                     - type: boolean
                     - type: "null"
+        uploads:
+          $ref: "#/components/schemas/UploadsClaim"
 
     V3WriteSuccess:
       description: v3 write success.
@@ -843,6 +879,8 @@ components:
           maxItems: 50
           items:
             $ref: "#/components/schemas/V3BatchStep"
+        uploads:
+          $ref: "#/components/schemas/UploadsClaim"
 
     V3BatchSuccess:
       description: v3 batch write success; one result per step, in order.
@@ -1020,4 +1058,13 @@ components:
           {
             type: string,
             description: Public URL when the adapter can produce one.,
+          }
+        path:
+          {
+            type: string,
+            description:
+              "<folder>/<file>" claim value, present only while upload
+              tracking is configured (docs/backend-contract.md B.9). Pass it
+              back as an entry of a write/batch `uploads` array to claim the
+              file in that transaction.,
           }

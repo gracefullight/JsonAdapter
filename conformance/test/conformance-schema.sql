@@ -9,6 +9,8 @@
 -- so a write there is visible next to 'main' for the mixed-connection case.
 DROP TABLE IF EXISTS users;
 DROP TABLE IF EXISTS ja_idempotency_keys;
+DROP TABLE IF EXISTS ja_uploads;
+DROP TABLE IF EXISTS users_with_photo;
 CREATE TABLE users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name VARCHAR(100) NOT NULL,
@@ -20,6 +22,16 @@ CREATE TABLE ja_idempotency_keys (
   fingerprint TEXT NOT NULL,
   response_body TEXT NULL,
   created_at TEXT NOT NULL
+);
+CREATE TABLE ja_uploads (
+  path TEXT PRIMARY KEY,
+  claimed INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE users_with_photo (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name VARCHAR(100) NOT NULL,
+  photo VARCHAR(512)
 );
 INSERT INTO users (name, age, status) VALUES ('alice', 30, 'active');
 INSERT INTO users (name, age, status) VALUES ('bob', 40, 'active');

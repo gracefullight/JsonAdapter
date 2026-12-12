@@ -115,6 +115,26 @@ function ja_v3_check_config(array $config): array
         }
     }
 
+    // Upload tracking (contract B.9.1): the configured table name must be a
+    // plain or schema-qualified identifier (the rule ja_v3_upload_tracking
+    // applies at request time), its connection must exist, and ttl_hours
+    // must be a positive number when set. Unset tracking is fine.
+    $tracking = $config['uploads']['tracking'] ?? null;
+    if (is_array($tracking)) {
+        $trackingTable = $tracking['table'] ?? null;
+        if (!is_string($trackingTable) || $trackingTable === '' || preg_match('/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/', $trackingTable) !== 1) {
+            $problems[] = 'the configured uploads tracking table name is not a valid identifier.';
+        }
+        $trackingConnection = $tracking['connection'] ?? null;
+        if (!is_string($trackingConnection) || $trackingConnection === '' || !is_array($hosts[$trackingConnection] ?? null)) {
+            $problems[] = 'the uploads tracking connection it names does not exist.';
+        }
+        $ttl = $tracking['ttl_hours'] ?? null;
+        if ($ttl !== null && (!is_numeric($ttl) || (float) $ttl <= 0)) {
+            $problems[] = 'the configured uploads tracking ttl_hours must be a positive number.';
+        }
+    }
+
     // The paging dialect (an adapter that has one: .NET Paging.Dialect,
     // Classic ASP paging.dialect) must name a known dialect; PHP pages with
     // LIMIT/OFFSET only, so a `dialect` key here is not read. The check is

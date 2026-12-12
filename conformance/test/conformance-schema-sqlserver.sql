@@ -7,6 +7,8 @@
 -- mixed-connection case.
 IF OBJECT_ID(N'dbo.users', N'U') IS NOT NULL DROP TABLE dbo.users;
 IF OBJECT_ID(N'dbo.ja_idempotency_keys', N'U') IS NOT NULL DROP TABLE dbo.ja_idempotency_keys;
+IF OBJECT_ID(N'dbo.ja_uploads', N'U') IS NOT NULL DROP TABLE dbo.ja_uploads;
+IF OBJECT_ID(N'dbo.users_with_photo', N'U') IS NOT NULL DROP TABLE dbo.users_with_photo;
 CREATE TABLE dbo.users (
   id           INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
   name         NVARCHAR(100) NOT NULL,
@@ -18,6 +20,16 @@ CREATE TABLE dbo.ja_idempotency_keys (
   fingerprint     NVARCHAR(MAX) NOT NULL,
   response_body   NVARCHAR(MAX) NULL,
   created_at      DATETIME2 NOT NULL
+);
+CREATE TABLE dbo.ja_uploads (
+  path NVARCHAR(512) NOT NULL PRIMARY KEY,
+  claimed BIT NOT NULL DEFAULT 0,
+  created_at DATETIME2 NOT NULL
+);
+CREATE TABLE dbo.users_with_photo (
+  id INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+  name NVARCHAR(100) NOT NULL,
+  photo NVARCHAR(512) NULL
 );
 INSERT INTO dbo.users (name, age, status) VALUES ('alice', 30, 'active');
 INSERT INTO dbo.users (name, age, status) VALUES ('bob', 40, 'active');

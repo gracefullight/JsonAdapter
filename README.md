@@ -164,6 +164,14 @@ const stored = await db.upload(fileInput, {
   onProgress: ({ percent }) => console.log(percent + '%'),
 });
 
+// claim the upload in the write that uses it: the paths are marked claimed
+// inside the write's transaction (contract B.9; opt-in on the server)
+const saved = await db.mutate(
+  'insertEntry',
+  { title: 'Hello', photo: stored.path },
+  { uploads: [stored.path] },
+);
+
 // errors
 try {
   await db.query('missing');
@@ -179,8 +187,8 @@ try {
 | `db.configure(options)` | merge settings and return them: `endpoint`, `uploadEndpoint`, `headers` (object or per-request function), `credentials`, `timeout`, `logLevel`, `fetch` |
 | `db.query<T>(name, params?, options?)` | read; `options`: `filter`, `page`, `size`, `total`, `body`, `signal`, `timeout`. `body: true` sends the read in the POST body (never automatic) |
 | `db.queryAll(entries, options?)` | 1–20 reads in one round trip; resolves with one `{ status, body }` result per entry, in order. Entry: `{ name, params?, filter?, page?, size?, total? }` |
-| `db.mutate(name, params?, options?)` | write; `options`: `signal`, `timeout`, `idempotencyKey` |
-| `db.batch(steps, options?)` | 1–50 write steps in one transaction; resolves with one result per step. Step: `{ name, params?, expect? }`; a param value may be `{ $insertId: k }`. `options` takes the same `idempotencyKey` |
+| `db.mutate(name, params?, options?)` | write; `options`: `signal`, `timeout`, `idempotencyKey`, `uploads` |
+| `db.batch(steps, options?)` | 1–50 write steps in one transaction; resolves with one result per step. Step: `{ name, params?, expect? }`; a param value may be `{ $insertId: k }`. `options` takes the same `idempotencyKey` and `uploads` |
 | `db.createIdempotencyKey()` | a fresh random idempotency key (`crypto.randomUUID()` with a fallback) for `options.idempotencyKey` |
 | `db.upload(file, { folder, type?, signal?, onProgress? })` | multipart upload |
 | `db.where(column, op, value)` | build one filter object |
@@ -228,6 +236,16 @@ on 200, that entry's problem body otherwise — and one entry failing does
 not stop the others. Auth hooks now see reads arriving over POST as well as
 GET; they are called with operation `read`, so a hook must key on the
 operation, not the HTTP method.
+
+An `uploads` option on `mutate`/`batch` claims files an earlier upload
+stored: pass the upload result's `path` values (1 to 50) and the adapter
+marks them claimed inside the write's transaction, so a failed write
+leaves them claimable and a claim never survives a rolled-back write. The
+server must configure upload tracking for the write's connection (see
+contract B.9); without it, `uploads` is refused with `400 bad_request`,
+and an unknown or already-claimed path answers `409 upload_unclaimed`
+with nothing written. Unclaimed files older than the configured TTL
+(24 hours by default) are cleaned up opportunistically on later uploads.
 
 ## Migrating from 2.x
 

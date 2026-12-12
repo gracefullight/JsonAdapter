@@ -129,6 +129,35 @@ function buildUrl(request) {
   return url;
 }
 
+// Generated upload paths captured from earlier steps of the current case,
+// by "<folder>|<extension>" (contract B.9). Reset before every case.
+let GENERATED_PATHS = new Map();
+
+function resetGeneratedPaths() {
+  GENERATED_PATHS = new Map();
+}
+
+function substituteGenerated(node) {
+  if (Array.isArray(node)) return node.map(substituteGenerated);
+  if (node && typeof node === 'object') {
+    const out = {};
+    for (const [key, value] of Object.entries(node)) {
+      out[key] = substituteGenerated(value);
+    }
+    return out;
+  }
+  if (typeof node === 'string' && node.startsWith('$GENERATED_')) {
+    const parts = node.split('_');
+    if (parts.length === 3) {
+      const captured = GENERATED_PATHS.get(
+        `${parts[1].toLowerCase()}|${parts[2].toLowerCase()}`,
+      );
+      if (captured) return captured;
+    }
+  }
+  return node;
+}
+
 function matches(expected, actual) {
   if (
     expected &&
@@ -138,6 +167,34 @@ function matches(expected, actual) {
   ) {
     if (expected.$matcher === 'anyOf')
       return (expected.of ?? []).some((o) => matches(o, actual));
+    if (expected.$matcher === 'generatedUploadPath') {
+      if (typeof actual !== 'string') return false;
+      const folder = expected.folder ?? '';
+      const extension = expected.extension ?? '';
+      const captured = GENERATED_PATHS.get(
+        `${folder.toLowerCase()}|${extension.toLowerCase()}`,
+      );
+      if (captured) return actual === captured;
+      // Before any capture (a body that IS the upload response) the shape
+      // alone proves the matcher: <folder>/<hex>.<ext>.
+      const prefix = `${folder}/`;
+      if (!actual.startsWith(prefix)) return false;
+      const tail = actual.slice(prefix.length);
+      const dot = tail.lastIndexOf('.');
+      return (
+        dot > 0 &&
+        /^[0-9a-f]{8,}$/.test(tail.slice(0, dot)) &&
+        tail.slice(dot + 1) === extension
+      );
+    }
+    if (expected.$matcher === 'anyTimestamp') {
+      // created_at is adapter-written "now" text (or a driver timestamp);
+      // only its presence is checked.
+      return (
+        (typeof actual === 'string' && actual !== '') ||
+        typeof actual === 'number'
+      );
+    }
     if (expected.$matcher === 'generatedFileName') {
       if (typeof actual !== 'string') return false;
       const extension = expected.extension ?? '';
@@ -250,6 +307,23 @@ async function runStep(_kase, request, expect, label, fileName) {
   } catch {
     actual = text;
   }
+  // Remember every generated upload path this case produced, by folder and
+  // extension, so a later step can name it (contract B.9).
+  if (
+    actual &&
+    typeof actual === 'object' &&
+    typeof actual.path === 'string' &&
+    typeof actual.folder === 'string' &&
+    typeof actual.file === 'string'
+  ) {
+    const dot = actual.file.lastIndexOf('.');
+    if (dot > 0) {
+      GENERATED_PATHS.set(
+        `${actual.folder.toLowerCase()}|${actual.file.slice(dot + 1).toLowerCase()}`,
+        actual.path,
+      );
+    }
+  }
   const failures = [];
   if (response.status !== expect.status) {
     failures.push(
@@ -261,7 +335,7 @@ async function runStep(_kase, request, expect, label, fileName) {
       if (actualHeader !== value)
         failures.push(`header ${name} '${actualHeader}', expected '${value}'`);
     }
-    if (!matches(expect.body, actual)) {
+    if (!matches(substituteGenerated(expect.body), actual)) {
       failures.push(
         `body ${JSON.stringify(actual)}, expected ${JSON.stringify(expect.body)}`,
       );
@@ -282,6 +356,7 @@ for (const file of files) {
   // the request step left (idempotency keys, batch commits/rollbacks);
   // resetting between steps would erase what those steps exist to prove.
   await resetDatabase();
+  resetGeneratedPaths();
   failures = failures.concat(
     await runStep(kase, kase.request, kase.expect, 'request', file),
   );

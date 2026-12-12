@@ -11,8 +11,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Timestamp;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -138,6 +144,26 @@ public final class UploadHandler {
                 data.put("url", base + "/" + storedName);
             }
             if (v3) {
+                // Upload tracking (contract B.9): record the row before
+                // answering, so a tracked file never exists without its row.
+                // A recording failure deletes the file just stored and
+                // answers 500. A sweep failure is logged and never fails the
+                // upload.
+                if (UploadTracking.configured(config)) {
+                    String trackedPath = folderName + "/" + storedName;
+                    data.put("path", trackedPath);
+                    try {
+                        recordUpload(trackedPath);
+                    } catch (Exception e) {
+                        try {
+                            Files.deleteIfExists(target);
+                        } catch (IOException ignored) {
+                            // The 500 below is what the client sees.
+                        }
+                        throw v3Error(500, "server_error", "Server error", "recording the upload failed: " + e.getMessage());
+                    }
+                    sweepUploads();
+                }
                 return data;
             }
 
@@ -159,6 +185,131 @@ public final class UploadHandler {
                 }
             }
         }
+    }
+
+    /**
+     * Inserts the tracking row (path, unclaimed, now) on the tracking
+     * connection (contract B.9). The caller deletes the stored file and
+     * answers 500 when this fails.
+     */
+    private void recordUpload(String trackedPath) throws Exception {
+        String table = UploadTracking.table(config);
+        AdapterConfig.HostConfig host = trackingHost();
+        String sql = "INSERT INTO " + table + " (path, claimed, created_at) VALUES (?, 0, ?)";
+        try (Connection conn = ConnectionSources.open(host);
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, trackedPath);
+            stmt.setTimestamp(2, new Timestamp(System.currentTimeMillis()));
+            stmt.executeUpdate();
+        }
+    }
+
+    /** The last sweep time (contract B.9.3): a static gate, at most once per fixed 1-hour interval. */
+    private static volatile long lastSweepMillis = 0L;
+
+    /**
+     * The opportunistic unclaimed-file sweep (contract B.9.3): at most once
+     * per fixed 1-hour interval (a static here), delete unclaimed files
+     * older than the time-to-live and their rows, at most 100 per sweep,
+     * oldest first. Failures are logged and never fail the upload; one bad
+     * row does not stop the sweep.
+     */
+    private void sweepUploads() {
+        try {
+            long now = System.currentTimeMillis();
+            if (now - lastSweepMillis < 3600_000L) {
+                return;
+            }
+            // Claim the slot before sweeping, so a failing sweep does not
+            // retry on every upload.
+            lastSweepMillis = now;
+            String table = UploadTracking.table(config);
+            AdapterConfig.HostConfig host = trackingHost();
+            if (host == null) {
+                return;
+            }
+            long cutoff = now - (long) (UploadTracking.ttlHours(config) * 3600_000L);
+            List<String> paths = new ArrayList<>();
+            try (Connection conn = ConnectionSources.open(host);
+                 PreparedStatement stmt = conn.prepareStatement(
+                         "SELECT path FROM " + table + " WHERE claimed = 0 AND created_at < ? ORDER BY created_at ASC LIMIT 100")) {
+                stmt.setTimestamp(1, new Timestamp(cutoff));
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        paths.add(rs.getString(1));
+                    }
+                }
+            }
+            for (String trackedPath : paths) {
+                Path resolved = resolveUploadPath(trackedPath);
+                if (resolved == null) {
+                    HttpSupport.log(config, "v3 upload sweep skipped a path outside the upload folders", trackedPath);
+                    continue;
+                }
+                try {
+                    Files.deleteIfExists(resolved);
+                } catch (Exception e) {
+                    HttpSupport.log(config, "v3 upload sweep could not delete a file", trackedPath + ": " + e.getMessage());
+                    continue;
+                }
+                try (Connection conn = ConnectionSources.open(host);
+                     PreparedStatement stmt = conn.prepareStatement(
+                             "DELETE FROM " + table + " WHERE path = ? AND claimed = 0")) {
+                    stmt.setString(1, trackedPath);
+                    stmt.executeUpdate();
+                }
+            }
+        } catch (Exception e) {
+            HttpSupport.log(config, "v3 upload sweep failed", e.getMessage());
+        }
+    }
+
+    /** The tracking connection's host, or null when it is not configured. */
+    private AdapterConfig.HostConfig trackingHost() {
+        if (!UploadTracking.configured(config)) {
+            return null;
+        }
+        AdapterConfig.HostConfig host = config.hosts.get(config.uploadTrackingConnection);
+        if (host == null) {
+            throw JaException.v3(500, "server_error", "Server error",
+                    "uploads tracking connection is not configured");
+        }
+        return host;
+    }
+
+    /**
+     * Resolves a tracking row's path ({@code <folder>/<file>}) to a
+     * filesystem path inside the configured upload folders, or null when it
+     * points elsewhere (contract B.9.3): the folder name must be configured
+     * and the file name a plain name resolving directly inside that
+     * folder's directory.
+     */
+    private Path resolveUploadPath(String trackedPath) {
+        if (trackedPath == null) {
+            return null;
+        }
+        int slash = trackedPath.indexOf('/');
+        if (slash <= 0 || slash == trackedPath.length() - 1) {
+            return null;
+        }
+        String folderName = trackedPath.substring(0, slash);
+        String fileName = trackedPath.substring(slash + 1);
+        if (fileName.contains("/") || fileName.contains("\\")) {
+            return null;
+        }
+        AdapterConfig.UploadFolder folder = config.uploadFolders.get(folderName);
+        if (folder == null || folder.dir == null || folder.dir.isBlank()) {
+            return null;
+        }
+        Path root = Path.of(folder.dir).toAbsolutePath().normalize();
+        Path target = root.resolve(fileName).normalize();
+        if (target.getParent() == null || !target.getParent().equals(root)) {
+            return null;
+        }
+        if (!fileName.equals(target.getFileName().toString())) {
+            return null;
+        }
+        return target;
     }
 
     private void authorizeUpload(HttpServletRequest request, boolean v3) {

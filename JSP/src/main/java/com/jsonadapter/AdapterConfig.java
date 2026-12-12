@@ -29,6 +29,16 @@ public final class AdapterConfig {
     public final Map<String, UploadFolder> uploadFolders = new LinkedHashMap<>();
     public final Map<String, UploadType> uploadTypes = new LinkedHashMap<>();
     public String uploadDefaultType = "document";
+    // Opt-in upload tracking for v3 (contract B.9): the site creates the
+    // table in the named connection's database. While set, a successful v3
+    // upload inserts its row before answering 201 (the response gains a
+    // "path" field a later write/batch claims), a write carrying "uploads"
+    // claims those rows in its transaction, and each v3 upload
+    // opportunistically sweeps unclaimed files older than the TTL. Null
+    // while unset: uploads behave exactly as before.
+    public String uploadTrackingConnection;
+    public String uploadTrackingTable;
+    public double uploadTrackingTtlHours = 24;
 
     public static final class HostConfig {
         public String dsn;
@@ -170,6 +180,13 @@ public final class AdapterConfig {
 
         JsonNode uploads = root.path("uploads");
         cfg.uploadDefaultType = uploads.path("defaultType").asText("document");
+        JsonNode tracking = uploads.path("tracking");
+        if (tracking.isObject()) {
+            cfg.uploadTrackingConnection = textOrNull(tracking.get("connection"));
+            cfg.uploadTrackingTable = textOrNull(tracking.get("table"));
+            cfg.uploadTrackingTtlHours = tracking.hasNonNull("ttl_hours")
+                    ? tracking.get("ttl_hours").asDouble(24) : 24;
+        }
         JsonNode folders = uploads.path("folders");
         if (folders.isObject()) {
             folders.fieldNames().forEachRemaining(name -> {
@@ -238,6 +255,16 @@ public final class AdapterConfig {
         }
         cfg.hosts.put(hostName, host);
         cfg.uploadDefaultType = props.getProperty("uploads.defaultType", "document");
+        cfg.uploadTrackingConnection = blankToNull(props.getProperty("uploads.tracking.connection"));
+        cfg.uploadTrackingTable = blankToNull(props.getProperty("uploads.tracking.table"));
+        String trackingTtl = props.getProperty("uploads.tracking.ttl_hours");
+        if (trackingTtl != null && !trackingTtl.isBlank()) {
+            try {
+                cfg.uploadTrackingTtlHours = Double.parseDouble(trackingTtl.trim());
+            } catch (NumberFormatException ignored) {
+                cfg.uploadTrackingTtlHours = 0;
+            }
+        }
         String folderNames = props.getProperty("uploads.folders", "");
         for (String fn : folderNames.split(",")) {
             String name = fn.trim();

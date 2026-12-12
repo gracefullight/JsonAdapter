@@ -122,6 +122,27 @@ public static partial class V3ConfigCheck
             }
         }
 
+        // Upload tracking (contract B.9.1): the configured table name must
+        // be a plain or schema-qualified identifier (the rule the upload
+        // recorder and the claim path apply at request time), its
+        // connection must exist, and TtlHours must be positive when the
+        // block is present. Unset tracking is fine.
+        if (config.Uploads.Tracking is { } tracking)
+        {
+            if (string.IsNullOrEmpty(tracking.Table) || !IdempotencyTableValid(tracking.Table))
+            {
+                problems.Add("the configured uploads tracking table name is not a valid identifier.");
+            }
+            if (string.IsNullOrEmpty(tracking.Connection) || !config.V3.Connections.ContainsKey(tracking.Connection))
+            {
+                problems.Add("the uploads tracking connection it names does not exist.");
+            }
+            if (tracking.TtlHours <= 0)
+            {
+                problems.Add("the configured uploads tracking ttl_hours must be a positive number.");
+            }
+        }
+
         // The paging dialect (.NET Paging.Dialect, Classic ASP
         // paging.dialect) must name a known dialect; adapters without the
         // setting page with LIMIT/OFFSET only. An unknown value falls back

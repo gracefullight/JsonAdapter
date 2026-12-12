@@ -186,6 +186,11 @@ public final class V3Engine {
         if (body == null || !body.isObject()) {
             throw problem(400, "bad_request", "Bad request", "write body must be a JSON object");
         }
+        // Upload claiming (contract B.9): the shape is checked before auth,
+        // like the rest of the body; anything but null/absent means the
+        // caller asked to claim files. Table resolution happens once the
+        // write's connection is known, below and in the batch path.
+        List<String> uploadsClaim = body.has("uploads") ? UploadTracking.parseClaim(body.get("uploads")) : null;
         if (body.has("batch")) {
             // Batch write (contract B.2.3): dispatched before the single-write
             // shape below, which keeps its existing rules unchanged.
@@ -195,11 +200,18 @@ public final class V3Engine {
             var fields = body.fieldNames();
             while (fields.hasNext()) {
                 String key = fields.next();
-                if (!"batch".equals(key)) {
+                if (!"batch".equals(key) && !"uploads".equals(key)) {
                     throw problem(400, "bad_request", "Bad request", "unexpected body field " + key);
                 }
             }
-            return batch(request, body.get("batch"), idempotencyKey);
+            return batch(request, body.get("batch"), idempotencyKey, uploadsClaim);
+        }
+        var singleFields = body.fieldNames();
+        while (singleFields.hasNext()) {
+            String key = singleFields.next();
+            if (!"name".equals(key) && !"params".equals(key) && !"uploads".equals(key)) {
+                throw problem(400, "bad_request", "Bad request", "unexpected body field " + key);
+            }
         }
         String name = textField(body.has("name") ? body.get("name") : null, "name");
         Map<String, Object> serverParams = authorize(request, "write", name, true);
@@ -217,9 +229,30 @@ public final class V3Engine {
         Map<String, Object> params = parseParams(body.get("params"), query.params, query.arrayParams, query.serverParams, "params", serverParams);
         SqlBinds sql = buildSql(query, name, params, new FilterBuild("1 = 1", new ArrayList<>()));
         AdapterConfig.HostConfig host = connectionFor(query);
-        if (idempotencyKey == null) {
+        // Upload claiming (contract B.9): resolved after auth and parameter
+        // validation, before anything runs — absent tracking or tracking on
+        // another connection refuses the request (400 bad_request).
+        String uploadsTable = null;
+        if (uploadsClaim != null) {
+            String connectionName = query.connection == null || query.connection.isBlank()
+                    ? config.defaultHost : query.connection;
+            uploadsTable = UploadTracking.tableFor(config, connectionName);
+        }
+        if (idempotencyKey == null && uploadsTable == null) {
             try (Connection conn = openConnection(host)) {
                 return new Result(runWrite(conn, sql.sql, sql.bindings), false);
+            } catch (JaException e) {
+                throw e;
+            } catch (SQLException e) {
+                throw problem(500, "server_error", "Server error", "sql error: " + e.getMessage());
+            }
+        }
+        if (idempotencyKey == null) {
+            // Claiming write without a key: still transactional, so the
+            // write and its claims commit or roll back together (B.9).
+            try (Connection conn = openConnection(host)) {
+                return runClaimingWrite(conn, uploadsTable, uploadsClaim,
+                        () -> runWrite(conn, sql.sql, sql.bindings));
             } catch (JaException e) {
                 throw e;
             } catch (SQLException e) {
@@ -230,10 +263,25 @@ public final class V3Engine {
         // so a replay reaches here only for an allowed caller. The key row
         // and the write commit or roll back together on this connection.
         String table = idempotencyTableFor(host);
-        String fingerprint = fingerprint(List.of(fingerprintStep(name, params, query, serverParams, null)));
+        Map<String, Object> fingerprintStep = fingerprintStep(name, params, query, serverParams, null);
+        if (uploadsClaim != null) {
+            // The fingerprint covers `uploads`, so the same key with
+            // different paths is a mismatch and a replay never claims twice
+            // (contract B.9).
+            fingerprintStep.put("uploads", new ArrayList<>(uploadsClaim));
+        }
+        String fingerprint = fingerprint(List.of(fingerprintStep));
+        String claimTable = uploadsTable;
+        List<String> claimPaths = uploadsClaim;
         try (Connection conn = openConnection(host)) {
             return runIdempotent(conn, table, idempotencyKey, fingerprint,
-                    () -> runWrite(conn, sql.sql, sql.bindings));
+                    () -> {
+                        Map<String, Object> body = runWrite(conn, sql.sql, sql.bindings);
+                        if (claimTable != null) {
+                            UploadTracking.claimUploads(conn, claimTable, claimPaths);
+                        }
+                        return body;
+                    });
         } catch (JaException e) {
             throw e;
         } catch (SQLException e) {
@@ -1217,7 +1265,7 @@ public final class V3Engine {
      * expect.affected, or a missing referenced insert id rolls the whole batch
      * back; refusals carry the failing step index.
      */
-    private Result batch(HttpServletRequest request, JsonNode batchNode, String idempotencyKey) {
+    private Result batch(HttpServletRequest request, JsonNode batchNode, String idempotencyKey, List<String> uploadsClaim) {
         if (batchNode == null || !batchNode.isArray()) {
             throw problem(400, "bad_request", "Bad request", "batch must be a JSON array");
         }
@@ -1304,6 +1352,13 @@ public final class V3Engine {
             }
         }
 
+        // Upload claiming (contract B.9): resolved for the batch's shared
+        // connection before anything runs.
+        String uploadsTable = null;
+        if (uploadsClaim != null) {
+            uploadsTable = UploadTracking.tableFor(config, sharedConnection);
+        }
+
         // Phase 2: one transaction on the shared connection. Every failure
         // rolls back; the transaction never stays open. A keyed batch inserts
         // its key row inside this same transaction (contract B.2.4).
@@ -1314,6 +1369,11 @@ public final class V3Engine {
             List<Map<String, Object>> steps = new ArrayList<>();
             for (PreparedStep step : prepared) {
                 steps.add(step.fingerprintStep());
+            }
+            if (uploadsClaim != null) {
+                Map<String, Object> uploadsStep = new LinkedHashMap<>();
+                uploadsStep.put("uploads", new ArrayList<>(uploadsClaim));
+                steps.add(uploadsStep);
             }
             batchFingerprint = fingerprint(steps);
         }
@@ -1361,6 +1421,9 @@ public final class V3Engine {
                         }
                     }
                     results.add(result);
+                }
+                if (uploadsTable != null) {
+                    UploadTracking.claimUploads(conn, uploadsTable, uploadsClaim);
                 }
                 if (idempotencyKey != null) {
                     Map<String, Object> successBody = new LinkedHashMap<>();
@@ -1712,6 +1775,43 @@ public final class V3Engine {
     /** One keyed write body to run inside the idempotency transaction. */
     private interface IdempotentRun {
         Map<String, Object> run() throws SQLException;
+    }
+
+    /**
+     * Runs one claiming single write in a transaction (contract B.9): the
+     * write and its claims commit or roll back together. Any failure rolls
+     * back, restoring the borrowed connection's auto-commit on every path,
+     * exactly like the keyed runner.
+     */
+    private static Result runClaimingWrite(Connection conn, String table, List<String> paths,
+                                           IdempotentRun run) throws SQLException {
+        boolean previousAutoCommit = conn.getAutoCommit();
+        conn.setAutoCommit(false);
+        boolean committed = false;
+        try {
+            Map<String, Object> body;
+            try {
+                body = run.run();
+            } catch (SQLException e) {
+                throw problem(500, "server_error", "Server error", "sql error: " + e.getMessage());
+            }
+            UploadTracking.claimUploads(conn, table, paths);
+            conn.commit();
+            committed = true;
+            return new Result(body, false);
+        } catch (JaException e) {
+            if (!committed) {
+                rollbackQuietly(conn);
+            }
+            throw e;
+        } catch (SQLException e) {
+            if (!committed) {
+                rollbackQuietly(conn);
+            }
+            throw problem(500, "server_error", "Server error", "sql error: " + e.getMessage());
+        } finally {
+            restoreAutoCommitQuietly(conn, previousAutoCommit);
+        }
     }
 
     /**

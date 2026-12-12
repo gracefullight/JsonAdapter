@@ -78,6 +78,11 @@ public sealed class JsonAdapterFactory : WebApplicationFactory<Program>
                 response_body TEXT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE ja_uploads (
+                path TEXT PRIMARY KEY,
+                claimed INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
             """;
         command.ExecuteNonQuery();
     }

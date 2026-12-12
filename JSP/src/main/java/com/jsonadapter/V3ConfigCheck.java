@@ -120,6 +120,23 @@ public final class V3ConfigCheck {
             }
         }
 
+        // Upload tracking (contract B.9.1): the configured table name must
+        // be a plain or schema-qualified identifier (the rule the upload
+        // recorder and the claim path apply at request time), its
+        // connection must exist, and ttl_hours must be positive when the
+        // block is present. Unset tracking is fine.
+        if (UploadTracking.configured(config)) {
+            if (!idempotencyTableValid(config.uploadTrackingTable)) {
+                problems.add("the configured uploads tracking table name is not a valid identifier.");
+            }
+            if (!config.hosts.containsKey(config.uploadTrackingConnection)) {
+                problems.add("the uploads tracking connection it names does not exist.");
+            }
+            if (!(config.uploadTrackingTtlHours > 0)) {
+                problems.add("the configured uploads tracking ttl_hours must be a positive number.");
+            }
+        }
+
         // JSP pages with LIMIT/OFFSET only and has no paging dialect setting;
         // the rule is still written out for adapters that carry one (.NET
         // Paging.Dialect, Classic ASP paging.dialect) — see the other

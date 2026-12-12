@@ -11,6 +11,11 @@
     "max_in_values": 3
   },
   "uploads": {
+    "tracking": {
+      "connection": "main",
+      "table": "ja_uploads",
+      "ttl_hours": 24
+    },
     "default_type": "document",
     "folders": {
       "images": { "url": "/storage/images" },
@@ -117,6 +122,18 @@
       "kind": "read",
       "connection": "main",
       "sql": "SELECT id, name FROM users ORDER BY id",
+      "params": []
+    },
+    "listUploads": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT path, claimed, created_at FROM ja_uploads ORDER BY path",
+      "params": []
+    },
+    "listUsersWithPhoto": {
+      "kind": "read",
+      "connection": "main",
+      "sql": "SELECT id, name, photo FROM users_with_photo ORDER BY id",
       "params": []
     }
   },

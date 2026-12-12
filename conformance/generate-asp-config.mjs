@@ -155,6 +155,24 @@ for (const [typeName, type] of Object.entries(uploadsFixture.types ?? {})) {
   lines.push(`    types.Add ${aspString(typeName)}, ${varName}`);
 }
 lines.push('    uploads.Add "types", types');
+// Upload tracking (contract B.9): the fixture's tracking block, emitted as
+// the flat tracking_* entries the ASP uploads dictionary reads. The
+// tracking connection is a named connection above ("main"); case 93 (a
+// write carrying uploads on the other connection) then refuses 400.
+const trackingFixture = uploadsFixture.tracking;
+if (trackingFixture) {
+  lines.push(
+    `    uploads.Add "tracking_connection", ${aspString(trackingFixture.connection ?? '')}`,
+  );
+  lines.push(
+    `    uploads.Add "tracking_table", ${aspString(trackingFixture.table ?? '')}`,
+  );
+  if (trackingFixture.ttl_hours !== undefined) {
+    lines.push(
+      `    uploads.Add "tracking_ttl_hours", ${Number(trackingFixture.ttl_hours)}`,
+    );
+  }
+}
 lines.push('    cfg.Add "uploads", uploads');
 lines.push('');
 lines.push('    Set JaConfig = cfg');

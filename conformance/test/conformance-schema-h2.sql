@@ -4,6 +4,8 @@
 -- elsewhere. Run on a fresh (or emptied) database before each case.
 DROP TABLE IF EXISTS users;
 DROP TABLE IF EXISTS ja_idempotency_keys;
+DROP TABLE IF EXISTS ja_uploads;
+DROP TABLE IF EXISTS users_with_photo;
 CREATE TABLE users (
   id INT AUTO_INCREMENT PRIMARY KEY,
   name VARCHAR(100) NOT NULL,
@@ -15,6 +17,16 @@ CREATE TABLE ja_idempotency_keys (
   fingerprint VARCHAR(2000) NOT NULL,
   response_body CLOB NULL,
   created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE ja_uploads (
+  path VARCHAR(512) PRIMARY KEY,
+  claimed BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE users_with_photo (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(100) NOT NULL,
+  photo VARCHAR(512)
 );
 INSERT INTO users (id, name, age, status) VALUES (1, 'alice', 30, 'active');
 INSERT INTO users (id, name, age, status) VALUES (2, 'bob', 40, 'active');
