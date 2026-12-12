@@ -66,13 +66,20 @@ export interface JsonAdapterQueries {
   };
   insertUserOther: {
     kind: 'write';
-    params: { name: string | number | boolean | null; age: string | number | boolean | null; status: string | number | boolean | null };
+    params: {
+      name: string | number | boolean | null;
+      age: string | number | boolean | null;
+      status: string | number | boolean | null;
+    };
     filters: never;
     keyset: false;
   };
   renameUser: {
     kind: 'write';
-    params: { name: string | number | boolean | null; id: string | number | boolean | null };
+    params: {
+      name: string | number | boolean | null;
+      id: string | number | boolean | null;
+    };
     filters: never;
     keyset: false;
   };

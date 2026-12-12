@@ -4,9 +4,7 @@
       "kind": "read",
       "connection": "main",
       "sql": "SELECT id, name, age, status FROM users WHERE id = :id",
-      "params": [
-        "id"
-      ],
+      "params": ["id"],
       "timeout": 30,
       "param_types": {
         "id": "number"
@@ -23,35 +21,21 @@
       "connection": "main",
       "sql": "SELECT id, name, age, status FROM users WHERE {filters} ORDER BY id",
       "params": [],
-      "filters": [
-        "id",
-        "name",
-        "age",
-        "status"
-      ]
+      "filters": ["id", "name", "age", "status"]
     },
     "countByStatus": {
       "kind": "read",
       "connection": "main",
       "sql": "SELECT id, name, age, status FROM users WHERE status = :status AND {filters} ORDER BY id",
-      "params": [
-        "status"
-      ],
-      "filters": [
-        "age"
-      ]
+      "params": ["status"],
+      "filters": ["age"]
     },
     "listUsersKeyset": {
       "kind": "read",
       "connection": "main",
       "sql": "SELECT id, name, age, status FROM users WHERE {filters}",
       "params": [],
-      "filters": [
-        "id",
-        "name",
-        "age",
-        "status"
-      ],
+      "filters": ["id", "name", "age", "status"],
       "keyset": [
         {
           "column": "age",
@@ -68,12 +52,7 @@
       "connection": "main",
       "sql": "SELECT id, name, age, status FROM users WHERE {filters}",
       "params": [],
-      "filters": [
-        "id",
-        "name",
-        "age",
-        "status"
-      ],
+      "filters": ["id", "name", "age", "status"],
       "keyset": [
         {
           "column": "age",
@@ -89,12 +68,8 @@
       "kind": "read",
       "connection": "main",
       "sql": "SELECT id, name, age, status FROM users WHERE id IN (:ids) ORDER BY id",
-      "params": [
-        "ids"
-      ],
-      "array_params": [
-        "ids"
-      ],
+      "params": ["ids"],
+      "array_params": ["ids"],
       "param_types": {
         "ids": "number"
       }
@@ -103,31 +78,21 @@
       "kind": "read",
       "connection": "main",
       "sql": "SELECT id, name, age, status FROM users WHERE id IN (:ids) OR id IN (:ids) ORDER BY id",
-      "params": [
-        "ids"
-      ],
-      "array_params": [
-        "ids"
-      ]
+      "params": ["ids"],
+      "array_params": ["ids"]
     },
     "getOwnUser": {
       "kind": "read",
       "connection": "main",
       "sql": "SELECT id, name, age, status FROM users WHERE id = :userId",
       "params": [],
-      "server_params": [
-        "userId"
-      ]
+      "server_params": ["userId"]
     },
     "insertUser": {
       "kind": "write",
       "connection": "main",
       "sql": "INSERT INTO users (name, age, status) VALUES (:name, :age, :status)",
-      "params": [
-        "name",
-        "age",
-        "status"
-      ],
+      "params": ["name", "age", "status"],
       "timeout": 30,
       "param_types": {
         "name": "string",
@@ -139,42 +104,27 @@
       "kind": "write",
       "connection": "other",
       "sql": "INSERT INTO users (name, age, status) VALUES (:name, :age, :status)",
-      "params": [
-        "name",
-        "age",
-        "status"
-      ]
+      "params": ["name", "age", "status"]
     },
     "renameUser": {
       "kind": "write",
       "connection": "main",
       "sql": "UPDATE users SET name = :name WHERE id = :id",
-      "params": [
-        "name",
-        "id"
-      ]
+      "params": ["name", "id"]
     },
     "renameOwnUser": {
       "kind": "write",
       "connection": "main",
       "sql": "UPDATE users SET name = :name WHERE id = :userId",
-      "params": [
-        "name"
-      ],
-      "server_params": [
-        "userId"
-      ]
+      "params": ["name"],
+      "server_params": ["userId"]
     },
     "deactivateUsers": {
       "kind": "write",
       "connection": "main",
       "sql": "UPDATE users SET status = 'inactive' WHERE id IN (:ids)",
-      "params": [
-        "ids"
-      ],
-      "array_params": [
-        "ids"
-      ]
+      "params": ["ids"],
+      "array_params": ["ids"]
     },
     "nocontactList": {
       "kind": "read",

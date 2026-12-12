@@ -76,7 +76,9 @@ describe('typed client (generated table)', () => {
     expect(query.get('name')).toBe('getUser');
     expect(JSON.parse(query.get('params') || '{}')).toEqual({ id: 7 });
     fetchMock.responses[0].resolve(
-      jsonResponse({ data: [{ id: 7, name: 'Ada', age: 36, status: 'active' }] }),
+      jsonResponse({
+        data: [{ id: 7, name: 'Ada', age: 36, status: 'active' }],
+      }),
     );
     const rows = await promise;
     expect(rows[0].name).toBe('Ada');
@@ -108,7 +110,10 @@ describe('typed client (generated table)', () => {
     });
 
     const batchPromise = typed.batch([
-      { name: 'insertUser', params: { name: 'Ada', age: 36, status: 'active' } },
+      {
+        name: 'insertUser',
+        params: { name: 'Ada', age: 36, status: 'active' },
+      },
     ]);
     await tick();
     expect(JSON.parse(String(fetchMock.calls[0].options.body))).toEqual({
@@ -119,7 +124,9 @@ describe('typed client (generated table)', () => {
         },
       ],
     });
-    fetchMock.responses[0].resolve(jsonResponse({ results: [{ affected: 1 }] }));
+    fetchMock.responses[0].resolve(
+      jsonResponse({ results: [{ affected: 1 }] }),
+    );
     await expect(batchPromise).resolves.toEqual([{ affected: 1 }]);
 
     const allPromise = typed.queryAll([

@@ -132,12 +132,20 @@ for (const [name, query] of Object.entries(manifest.queries)) {
   lines.push(`    kind: '${query.kind}';`);
   // An empty parameter list is Record<string, never>: assignable only
   // from {}, so a caller must pass no parameters — and Biome accepts it
-  // where a bare {} type is banned.
-  lines.push(
-    paramFields
-      ? `    params: { ${paramFields} };`
-      : '    params: Record<string, never>;',
-  );
+  // where a bare {} type is banned. A parameter list too long for one
+  // 80-column line breaks one field per line, the layout Biome's
+  // formatter produces for the generated file.
+  if (!paramFields) {
+    lines.push('    params: Record<string, never>;');
+  } else if (`    params: { ${paramFields} };`.length <= 80) {
+    lines.push(`    params: { ${paramFields} };`);
+  } else {
+    lines.push('    params: {');
+    for (const field of paramFields.split('; ')) {
+      lines.push(`      ${field};`);
+    }
+    lines.push('    };');
+  }
   lines.push(
     `    filters: ${filters.length > 0 ? filters.map((c) => `'${c}'`).join(' | ') : 'never'};`,
   );

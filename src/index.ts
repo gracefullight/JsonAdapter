@@ -54,13 +54,13 @@ export {
   where,
 } from './v3/query';
 export { configure } from './v3/settings';
-export { createTypedClient } from './v3/typed';
 export type {
   JsonAdapterQueryTable,
   TypedFilter,
   TypedJsonAdapter,
   TypedRow,
 } from './v3/typed';
+export { createTypedClient } from './v3/typed';
 export type {
   Filter,
   FilterOp,

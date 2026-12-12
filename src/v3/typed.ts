@@ -43,12 +43,16 @@ export interface JsonAdapterQueryTable {
 }
 
 /** The row type a read of query `N` in table `Q` resolves with. */
-export type TypedRow<Q extends JsonAdapterQueryTable, N extends keyof Q> =
-  Q[N]['row'] extends object ? Q[N]['row'] : Record<string, unknown>;
+export type TypedRow<
+  Q extends JsonAdapterQueryTable,
+  N extends keyof Q,
+> = Q[N]['row'] extends object ? Q[N]['row'] : Record<string, unknown>;
 
 /** The filter object a read of query `N` in table `Q` accepts. */
-export type TypedFilter<Q extends JsonAdapterQueryTable, N extends keyof Q> =
-  Filter & { column: Q[N]['filters'] };
+export type TypedFilter<
+  Q extends JsonAdapterQueryTable,
+  N extends keyof Q,
+> = Filter & { column: Q[N]['filters'] };
 
 /**
  * The typed client: `query`, `mutate`, `batch`, `queryAll`,
@@ -171,7 +175,9 @@ export interface TypedJsonAdapter<Q extends JsonAdapterQueryTable> {
  * const users = await db.query('getUser', { id: 7 }); // typed rows
  * ```
  */
-export function createTypedClient<Q extends JsonAdapterQueryTable>(): TypedJsonAdapter<Q> {
+export function createTypedClient<
+  Q extends JsonAdapterQueryTable,
+>(): TypedJsonAdapter<Q> {
   const client = {
     query: ((
       name: string,

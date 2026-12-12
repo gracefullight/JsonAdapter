@@ -22,13 +22,13 @@ export {
   where,
 } from './query';
 export { configure } from './settings';
-export { createTypedClient } from './typed';
 export type {
   JsonAdapterQueryTable,
   TypedFilter,
   TypedJsonAdapter,
   TypedRow,
 } from './typed';
+export { createTypedClient } from './typed';
 export type {
   Filter,
   FilterOp,
