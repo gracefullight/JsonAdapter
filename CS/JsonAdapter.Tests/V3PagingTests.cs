@@ -346,7 +346,20 @@ internal sealed class RecordingProvider : DbProviderFactory
         public override UpdateRowSource UpdatedRowSource { get => inner.UpdatedRowSource; set => inner.UpdatedRowSource = value; }
         protected override DbConnection? DbConnection { get => inner.Connection; set => inner.Connection = value; }
         protected override DbParameterCollection DbParameterCollection => inner.Parameters;
-        protected override DbTransaction? DbTransaction { get => inner.Transaction; set => inner.Transaction = value; }
+        private RecordingTransaction? recordingTransaction;
+
+        // Unwrap: the recorder's transaction must never reach the inner
+        // provider, which only accepts its own transaction type. The wrapper
+        // is remembered so Record() can attribute the statement to it.
+        protected override DbTransaction? DbTransaction
+        {
+            get => recordingTransaction ?? inner.Transaction;
+            set
+            {
+                recordingTransaction = value as RecordingTransaction;
+                inner.Transaction = recordingTransaction?.Inner ?? value;
+            }
+        }
         public override void Cancel() => inner.Cancel();
         public override int ExecuteNonQuery() => inner.ExecuteNonQuery();
         public override object? ExecuteScalar() => inner.ExecuteScalar();
@@ -362,7 +375,9 @@ internal sealed class RecordingProvider : DbProviderFactory
             }
             var sql = inner.CommandText ?? "";
             Statements.Add(sql);
-            StatementTransactions[sql] = inner.Transaction as RecordingTransaction;
+            // DbTransaction here is this wrapper's view (the recording
+            // transaction when enlisted), not the inner provider's.
+            StatementTransactions[sql] = DbTransaction as RecordingTransaction;
         }
 
         public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken)
@@ -386,6 +401,8 @@ internal sealed class RecordingProvider : DbProviderFactory
 
     public sealed class RecordingTransaction(DbTransaction inner) : DbTransaction
     {
+        public DbTransaction Inner => inner;
+
         public override IsolationLevel IsolationLevel => inner.IsolationLevel;
         protected override DbConnection? DbConnection => inner.Connection;
         public override void Commit() => inner.Commit();
