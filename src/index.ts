@@ -39,9 +39,12 @@ export type {
   BatchParamValue,
   BatchStep,
   InsertIdRef,
+  QueryAllEntry,
+  QueryAllOptions,
+  QueryAllResult,
   QueryParams,
 } from './v3/query';
-export { batch, createIdempotencyKey, mutate, query, where } from './v3/query';
+export { batch, createIdempotencyKey, mutate, query, queryAll, where } from './v3/query';
 export { configure } from './v3/settings';
 export type {
   Filter,
