@@ -88,10 +88,10 @@ public class V3ServletTest {
         deactivate.arrayParams.add("ids");
         host.queries.put("deactivateUsers", deactivate);
         host.queries.put("listUsers", v3Query("read", "SELECT id, name, age FROM users WHERE {filters} ORDER BY id", List.of(), List.of("id", "name", "age", "created_at")));
-        AdapterConfig.QueryConfig keyset = v3Query("read", "SELECT id, name, age, status FROM users WHERE {filters}", List.of(), List.of("id", "name", "age", "status"));
+        AdapterConfig.QueryConfig keyset = v3Query("read", "SELECT id, name, age, created_at FROM users WHERE {filters}", List.of(), List.of("id", "name", "age", "created_at"));
         keyset.hasKeyset = true;
         AdapterConfig.KeysetColumn ageColumn = new AdapterConfig.KeysetColumn();
-        ageColumn.column = "age";
+        ageColumn.column = "created_at";
         ageColumn.order = "desc";
         keyset.keyset.add(ageColumn);
         AdapterConfig.KeysetColumn idColumn = new AdapterConfig.KeysetColumn();
@@ -242,8 +242,9 @@ public class V3ServletTest {
                 "name=listUsersKeyset&params=%7B%7D&after=&size=2", null, Map.of("X-JA-Version", "3"));
         assertEquals(200, firstResp.getStatus(), "first keyset page");
         JsonNode first = MAPPER.readTree(firstResp.body());
+        // created_at desc (the test keyset): dave (04-01), carol (03-01).
         assertEquals("dave", field(first.get("data").get(0), "name").asText());
-        assertEquals("bob", field(first.get("data").get(1), "name").asText());
+        assertEquals("carol", field(first.get("data").get(1), "name").asText());
         JsonNode page = first.get("page");
         assertEquals(2, page.get("size").asInt());
         assertTrue(page.get("hasMore").asBoolean());
@@ -255,8 +256,8 @@ public class V3ServletTest {
                 null, Map.of("X-JA-Version", "3"));
         assertEquals(200, secondResp.getStatus(), "second keyset page");
         JsonNode second = MAPPER.readTree(secondResp.body());
-        assertEquals("alice", field(second.get("data").get(0), "name").asText());
-        assertEquals("carol", field(second.get("data").get(1), "name").asText());
+        assertEquals("bob", field(second.get("data").get(0), "name").asText());
+        assertEquals("alice", field(second.get("data").get(1), "name").asText());
         assertFalse(second.get("page").get("hasMore").asBoolean());
         assertTrue(second.get("page").get("next").isNull());
     }
