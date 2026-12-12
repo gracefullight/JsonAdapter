@@ -63,6 +63,16 @@ public class V3ConformanceTest {
                 runStep(fixture, name, kase, kase.get("request"), kase.get("expect"), failures, "request");
                 if (kase.has("repeat")) {
                     runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat");
+                    if (name.startsWith("60-")) {
+                        // Diagnostic (removed once green): dump the stored key row.
+                        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:v3conformance;DB_CLOSE_DELAY=-1", "sa", "");
+                             Statement st = conn.createStatement();
+                             var rs = st.executeQuery("SELECT idempotency_key, fingerprint, response_body FROM ja_idempotency_keys")) {
+                            while (rs.next()) {
+                                failures.add("DIAG60 key=" + rs.getString(1) + " fp=" + rs.getString(2) + " body=" + rs.getString(3));
+                            }
+                        }
+                    }
                 }
                 if (kase.has("after")) {
                     runStep(fixture, name, kase, kase.get("after"), kase.get("expect_after"), failures, "after");
