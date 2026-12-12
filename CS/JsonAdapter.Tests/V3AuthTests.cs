@@ -118,7 +118,7 @@ public sealed class V3AuthTests
     [Fact]
     public async Task ServerParameterIsBoundFromTheHookForARead()
     {
-        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth>(_ => new ServerParamsAuth { Params = ["userId"] = 2 }));
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth>(_ => new ServerParamsAuth { Params = new Dictionary<string, object?> { ["userId"] = 2 } }));
         var (status, body) = await V3Http.GetAsync(harness.Client, ("name", "v3GetOwnUser"));
 
         Assert.Equal(200, status);
@@ -130,7 +130,7 @@ public sealed class V3AuthTests
     [Fact]
     public async Task ServerParameterIsBoundFromTheHookForAWrite()
     {
-        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth>(_ => new ServerParamsAuth { Params = ["userId"] = 2 }));
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth>(_ => new ServerParamsAuth { Params = new Dictionary<string, object?> { ["userId"] = 2 } }));
         var (status, body) = await V3Http.PostAsync(harness.Client, new JsonObject
         {
             ["name"] = "v3RenameOwnUser",
@@ -146,7 +146,7 @@ public sealed class V3AuthTests
     [Fact]
     public async Task ClientSentServerParameterIsA400Problem()
     {
-        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth>(_ => new ServerParamsAuth { Params = ["userId"] = 2 }));
+        using var harness = new AdapterHarness(services => services.AddSingleton<IJsonAdapterAuth>(_ => new ServerParamsAuth { Params = new Dictionary<string, object?> { ["userId"] = 2 } }));
         using var response = await V3Http.SendAsync(harness.Client, HttpMethod.Get,
             "/json_adapter?" + TestHttp.Query(("name", "v3GetOwnUser"), ("params", """{"userId":1}""")));
         await V3Http.AssertProblemAsync(response, 400, "bad_request");
