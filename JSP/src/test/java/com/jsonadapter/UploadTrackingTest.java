@@ -34,6 +34,7 @@ public class UploadTrackingTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        UploadHandler.resetSweepGateForTest();
         uploadDir = Files.createTempDirectory("ja_track_uploads_");
         config = new AdapterConfig();
         config.debug = false;

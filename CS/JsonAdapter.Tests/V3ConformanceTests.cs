@@ -73,6 +73,10 @@ public sealed class V3ConformanceTests
         var generatedPaths = new Dictionary<string, string>(StringComparer.Ordinal);
         JsonNode? SubstituteGenerated(JsonNode? node)
         {
+            // Work on a deep clone: a JsonNode that already has a parent
+            // cannot be reassigned into another slot, and mutating the
+            // parsed case would corrupt later steps.
+            node = node?.DeepClone();
             if (node is JsonObject obj)
             {
                 foreach (var key in obj.Select(pair => pair.Key).ToList())

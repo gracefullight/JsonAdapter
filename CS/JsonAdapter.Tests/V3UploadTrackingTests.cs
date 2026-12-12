@@ -157,6 +157,7 @@ public sealed class V3UploadTrackingTests
     [Fact]
     public async Task SweepRemovesOldUnclaimedButNotClaimedOrFresh()
     {
+        UploadHandler.ResetSweepGateForTest();
         using var harness = new UploadHarness(extraConfig: TrackingConfig());
         SeedUploadRow(harness.Factory.DbFile, "doc/old-unclaimed.txt", 0, "2020-01-01 00:00:00");
         SeedUploadRow(harness.Factory.DbFile, "doc/old-claimed.txt", 1, "2020-01-01 00:00:00");
@@ -179,6 +180,7 @@ public sealed class V3UploadTrackingTests
     [Fact]
     public async Task SweepSkipsPathsOutsideTheUploadFolders()
     {
+        UploadHandler.ResetSweepGateForTest();
         using var harness = new UploadHarness(extraConfig: TrackingConfig());
         SeedUploadRow(harness.Factory.DbFile, "../outside.txt", 0, "2020-01-01 00:00:00");
         SeedUploadRow(harness.Factory.DbFile, "doc/../escape.txt", 0, "2020-01-01 00:00:00");
