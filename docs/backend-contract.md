@@ -522,7 +522,8 @@ Cache-Control: no-store
 }
 ```
 
-When the database reports an inserted identity, the adapter includes it:
+When the statement is an `INSERT` or `REPLACE` and the database reports an
+inserted identity, the adapter includes it:
 
 ```json
 {
@@ -531,8 +532,22 @@ When the database reports an inserted identity, the adapter includes it:
 }
 ```
 
+`insertId` is present **only** when the write's statement is an `INSERT` or
+`REPLACE` — judged by the first SQL keyword after leading whitespace and
+comments — and the database reported an id for it. This rule applies to single
+writes exactly as it does to batch steps (B.2.3): a write that is not an insert
+never reports an `insertId`, never a stale id from an earlier statement on the
+same (possibly pooled) connection, and never generated keys a driver returns
+for an `UPDATE`. A single-write `INSERT` keeps reporting its `insertId` exactly
+as before. (v2 `insert_id` responses are not affected by this rule.)
+
 `insertId` is a number when the driver reports a numeric identity; adapters MAY
 return a string when the underlying driver reports a non-numeric identity.
+
+Insert ids are assigned by the **database**, not the adapter. Gaps in insert ids
+are normal: a rolled-back insert may consume its id (sequence-based databases
+skip past it) or return it to the pool (SQLite reuses it). Clients MUST NOT
+assume insert ids are consecutive.
 
 #### B.2.3 Batch write
 
@@ -605,9 +620,8 @@ Rules:
   insert id is therefore reported only when the step's statement is an
   `INSERT` or `REPLACE` — judged by the first SQL keyword after leading
   whitespace and comments — in every adapter except SQL Server's same-batch
-  `SCOPE_IDENTITY()`, which already returns `NULL` for a non-insert. Single
-  writes are unaffected: they keep reporting whatever the driver reports
-  today.
+  `SCOPE_IDENTITY()`, which already returns `NULL` for a non-insert. The same
+  rule applies to single writes (B.2.2).
 - Every batch failure — validation, authorization, database error, failed
   expectation, missing insert id — carries the zero-based failing step index in
   the problem body's `step` field (B.7). Failures that are not tied to one step
@@ -1053,6 +1067,23 @@ The adapter MUST NOT leak SQL, stack traces, configuration, internal paths, or
 exception messages in v3 error responses unless debug is explicitly enabled.
 When debug is disabled, `detail` is omitted.
 
+Each problem code has exactly one fixed `title`, used for every response with
+that code in every adapter, on the query and upload endpoints alike:
+
+| `code` | `title` |
+| --- | --- |
+| `bad_request` | `Bad request` |
+| `unauthenticated` | `Unauthenticated` |
+| `forbidden` | `Forbidden` |
+| `unknown_query` | `Unknown query` |
+| `wrong_method` | `Wrong method` |
+| `batch_failed` | `Batch failed` |
+| `idempotency_mismatch` | `Idempotency mismatch` |
+| `idempotency_in_progress` | `Idempotency in progress` |
+| `too_large` | `Upload too large` |
+| `unsupported_type` | `Unsupported type` |
+| `server_error` | `Server error` |
+
 Error mapping:
 
 | Status | `code` | When |
@@ -1393,7 +1424,7 @@ Cache-Control: no-store
 
 {
   "type": "about:blank",
-  "title": "Unsupported upload type",
+  "title": "Unsupported type",
   "status": 415,
   "code": "unsupported_type"
 }

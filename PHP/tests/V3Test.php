@@ -736,6 +736,20 @@ final class V3Test extends TestCase
         self::assertArrayNotHasKey('insertId', $body);
     }
 
+    public function testSingleUpdateAfterInsertReportsNoStaleInsertId(): void
+    {
+        // Single writes follow the batch rule (contract B.2.2): after an
+        // INSERT on the same connection, an UPDATE must not report the
+        // connection-scoped lastInsertId().
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [, $insert] = $this->write($config, '{"name":"insertUser","params":{"name":"eve","age":22,"status":"active"}}');
+        self::assertSame(5, $insert['insertId']);
+        [$status, $body] = $this->write($config, '{"name":"renameUser","params":{"id":2,"name":"robert"}}');
+        self::assertSame(200, $status);
+        self::assertSame(1, $body['affected']);
+        self::assertArrayNotHasKey('insertId', $body);
+    }
+
     public function testWriteQueryCalledWithGetIs405(): void
     {
         [$status, $body] = $this->read($this->config(), ['name' => 'insertUser']);
@@ -752,6 +766,7 @@ final class V3Test extends TestCase
         );
         self::assertSame(415, $status);
         self::assertSame('unsupported_type', $body['code']);
+        self::assertSame('Unsupported type', $body['title']);
     }
 
     public function testJsonMediaTypeWithParametersIsAccepted(): void

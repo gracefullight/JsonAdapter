@@ -18,8 +18,9 @@ namespace JsonAdapter.Tests;
 /// config is built from the fixture, and the auth hook (fixture
 /// <c>auth.header</c>) selects the outcome per request header. Failures report
 /// the case file name. Exact comparison by default;
-/// <c>{"$matcher":"anyOf",...}</c> and <c>{"$matcher":"problem",...}</c> are
-/// the only volatile-value matchers.
+/// <c>{"$matcher":"anyOf",...}</c> is the only remaining matcher (rolled-back
+/// insert ids, contract B.2.2); <c>{"$matcher":"problem",...}</c> is still
+/// understood but no case uses it.
 /// </summary>
 public sealed class V3ConformanceTests
 {

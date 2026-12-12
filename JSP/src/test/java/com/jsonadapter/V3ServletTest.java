@@ -645,6 +645,19 @@ public class V3ServletTest {
     void writeUpdateReturnsAffected() throws Exception {
         JsonNode body = invoke("POST", null, "{\"name\":\"renameUser\",\"params\":{\"name\":\"bobby\",\"id\":2}}");
         assertEquals(1, body.get("affected").asInt());
+        assertFalse(body.has("insertId"));
+    }
+
+    @Test
+    void singleUpdateAfterInsertReportsNoInsertId() throws Exception {
+        // H2 returns generated keys for UPDATEs too, but a single write
+        // reports insertId only for INSERT/REPLACE (contract B.2.2), even
+        // after an INSERT on the same connection.
+        JsonNode insert = invoke("POST", null, "{\"name\":\"insertUser\",\"params\":{\"name\":\"eve\",\"age\":22}}");
+        assertTrue(insert.get("insertId").isNumber());
+        JsonNode body = invoke("POST", null, "{\"name\":\"renameUser\",\"params\":{\"name\":\"robert\",\"id\":2}}");
+        assertEquals(1, body.get("affected").asInt());
+        assertFalse(body.has("insertId"));
     }
 
     @Test
@@ -662,6 +675,7 @@ public class V3ServletTest {
         servlet.service(req, resp);
         JsonNode body = MAPPER.readTree(resp.body());
         assertProblem(body, 415, "unsupported_type");
+        assertEquals("Unsupported type", body.get("title").asText());
     }
 
     @Test

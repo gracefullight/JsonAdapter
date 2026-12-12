@@ -168,7 +168,7 @@ Function JaHandleUploadV3(config)
     If typeName = "" Then typeName = CStr(JaDictGet(uploads, "default_type", ""))
     Set typesDict = JaDictGetDict(uploads, "types")
     If typeName = "" Or Not typesDict.Exists(typeName) Then
-        JaV3Result config, result, 415, "unsupported_type", "Unsupported upload type", "upload type is not configured: " & typeName
+        JaV3Result config, result, 415, "unsupported_type", "Unsupported type", "upload type is not configured: " & typeName
         Set JaHandleUploadV3 = result
         Exit Function
     End If
@@ -187,7 +187,7 @@ Function JaHandleUploadV3(config)
     ext = LCase(JaFileExtension(fileName))
     allowedExt = JaDictGet(typeDef, "extensions", Empty)
     If ext = "" Or Not JaArrayContainsValue(allowedExt, ext) Then
-        JaV3Result config, result, 415, "unsupported_type", "Unsupported upload type", "extension not allowed"
+        JaV3Result config, result, 415, "unsupported_type", "Unsupported type", "extension not allowed"
         Set JaHandleUploadV3 = result
         Exit Function
     End If
@@ -197,7 +197,7 @@ Function JaHandleUploadV3(config)
     detectedMime = JaDetectMime(fileBytes)
     allowedMimes = JaDictGet(typeDef, "mime_types", Empty)
     If detectedMime = "" Or Not JaArrayContainsValue(allowedMimes, detectedMime) Then
-        JaV3Result config, result, 415, "unsupported_type", "Unsupported upload type", "content type not allowed"
+        JaV3Result config, result, 415, "unsupported_type", "Unsupported type", "content type not allowed"
         Set JaHandleUploadV3 = result
         Exit Function
     End If
@@ -215,12 +215,12 @@ Function JaHandleUploadV3(config)
         On Error GoTo 0
         If decodeErr <> "" Then
             JaLog config, "v3 upload image decode failed", decodeErr
-            JaV3Result config, result, 415, "unsupported_type", "Unsupported upload type", "file does not decode as an image"
+            JaV3Result config, result, 415, "unsupported_type", "Unsupported type", "file does not decode as an image"
             Set JaHandleUploadV3 = result
             Exit Function
         End If
         If dims Is Nothing Then
-            JaV3Result config, result, 415, "unsupported_type", "Unsupported upload type", "file does not decode as an image"
+            JaV3Result config, result, 415, "unsupported_type", "Unsupported type", "file does not decode as an image"
             Set JaHandleUploadV3 = result
             Exit Function
         End If

@@ -7,9 +7,10 @@
 // the request step left, exactly as in the in-process harnesses), sends each
 // case request to
 // a deployed adapter, and compares status, named headers and JSON body
-// exactly — except for the two volatile-value matchers
-// ({"$matcher":"anyOf",...} and {"$matcher":"problem",...}) used where a
-// value is not stable across adapters.
+// exactly — except for the volatile-value matchers
+// ({"$matcher":"anyOf",...} and {"$matcher":"problem",...}), of which only
+// anyOf remains in use (rolled-back insert ids); problem is still understood
+// but no case uses it.
 //
 // Usage:
 //   node conformance/run-http.mjs <base-url> [--reset <reset-url-or-command>]

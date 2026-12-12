@@ -196,7 +196,7 @@ POST /upload.php            (multipart/form-data, X-JA-Version: 3)
 ```
 
 - Read success: `{ "data": [ ... ] }`, or `{ "data": [ ... ], "page": { "page": 1, "size": 20, "total": 123 } }` when `page` is present.
-- Write success: `{ "affected": 1 }`, plus `"insertId"` when the driver reports an identity.
+- Write success: `{ "affected": 1 }`, plus `"insertId"` only for an `INSERT`/`REPLACE` whose id the driver reported.
 - Upload success: HTTP `201` with `{ "file": "...", "folder": "...", "size": 12345, "url": "..." }`.
 - Paging: `page` and `size` must be integers; `page < 1`, a non-integer `page`/`size`, or `size < 1` is `400`; `size` above `paging.maxSize` is clamped, `page` is capped at 10000; a missing `size` uses `paging.defaultSize`; `size` without `page` is ignored. The optional `total` field (`"true"` by default, or `"false"`) controls the COUNT: with a total requested the COUNT and the page query run on one connection in one transaction (at `TRANSACTION_REPEATABLE_READ` where the JDBC `DatabaseMetaData` product name says MySQL/MariaDB, PostgreSQL or SQLite; every other database, SQL Server included, keeps its default isolation level, never raised, so `total` can still drift under concurrent writes there — prefer `total=false` when exact totals are not needed). `total=false` runs no COUNT: it fetches `size + 1` rows, returns at most `size`, and answers `page.hasMore` with no `total`. Any other `total` value with `page` present is `400 bad_request`; `total` without `page` is ignored exactly like `size`.
 - Filters use canonical `op` values: `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `notin`, `between`, `like` (case-sensitive: `EQ` is refused).

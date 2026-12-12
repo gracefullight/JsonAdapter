@@ -178,7 +178,8 @@ allow the header in `Access-Control-Allow-Headers` wherever
 ### v3 responses
 
 - Read: `{ "data": [ ... ] }`, plus `"page": { "page", "size", "total" }` when paged, or `"page": { "page", "size", "hasMore" }` with `total=false` (no COUNT runs).
-- Write: `{ "affected": n }`, plus `"insertId"` when the database reports one.
+- Write: `{ "affected": n }`, plus `"insertId"` only for an `INSERT`/`REPLACE`
+  whose id the database reported (never a stale connection-scoped id).
 - Batch write: `{ "results": [ { "affected": n, "insertId"? }, ... ] }`, one
   entry per step. The auth hook runs for every step and every step's parameters
   are validated before the transaction starts; a failed `expect.affected` or a
@@ -263,7 +264,8 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 - [ ] Batch of two writes commits in one ADO transaction and answers `{ "results": [...] }` with one entry per step.
 - [ ] Batch rolls back when step 2 fails at the database (step 1's row is gone); a failed `expect.affected` rolls back with `409 batch_failed` and a `step` field naming the failing step.
 - [ ] Batch `$insertId` reference binds the earlier step's insert id; a forward reference is `400 bad_request` before anything runs; a reference to a step that reported no insert id rolls back with `409 batch_failed`.
-- [ ] Batch `[insert, update]`: the update step reports no `insertId` (the `@@IDENTITY` fallback is connection-scoped and must not leak the insert's id), and a `$insertId` reference to the update step rolls back with `409 batch_failed`. Single writes are unchanged.
+- [ ] Batch `[insert, update]`: the update step reports no `insertId` (the `@@IDENTITY` fallback is connection-scoped and must not leak the insert's id), and a `$insertId` reference to the update step rolls back with `409 batch_failed`.
+- [ ] Single write after an insert on the same connection: an `UPDATE` answers `{ "affected": 1 }` with no `insertId` (never the stale `@@IDENTITY` / `last_insert_rowid()`); a single `INSERT` still reports its `insertId`.
 - [ ] Batch step with `"params"` omitted works for a query without declared parameters (same as a single write).
 - [ ] Batch refusals before anything runs: mixed connections, a read query in a batch, one step denied by the hook, more than 50 steps, and a body carrying both `batch` and `name`/`params` — each tied failure carries its `step` index.
 - [ ] Batch steps bind server and array parameters per step exactly as single writes do.

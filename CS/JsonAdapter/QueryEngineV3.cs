@@ -390,10 +390,18 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         {
             ["affected"] = affected,
         };
-        var insertId = await JaDatabase.GetInsertIdAsync(connection, cancellationToken, transaction);
-        if (insertId is not null)
+        // Insert ids are connection-scoped on these drivers
+        // (LastInsertRowId / last_insert_rowid()): on a pooled connection an
+        // UPDATE would otherwise report a stale id from an earlier request.
+        // A single write reports insertId only for INSERT/REPLACE statements
+        // (contract B.2.2), exactly as a batch step does (B.2.3).
+        if (SqlFirstKeyword(sql) is "insert" or "replace")
         {
-            body["insertId"] = insertId.Value;
+            var insertId = await JaDatabase.GetInsertIdAsync(connection, cancellationToken, transaction);
+            if (insertId is not null)
+            {
+                body["insertId"] = insertId.Value;
+            }
         }
         return new JaV3Response(200, body, IsProblem: false);
     }
@@ -999,8 +1007,8 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                     // (LastInsertRowId / last_insert_rowid()): inside a batch it
                     // still holds an earlier step's id after a step that
                     // inserted nothing, so read it only for INSERT/REPLACE
-                    // statements (contract B.2.3). Single writes keep reading
-                    // it unconditionally, exactly as before.
+                    // statements (contract B.2.3); single writes apply the
+                    // same rule (contract B.2.2).
                     if (SqlFirstKeyword(step.Sql) is "insert" or "replace")
                     {
                         var insertId = await JaDatabase.GetInsertIdAsync(connection, cancellationToken, transaction);

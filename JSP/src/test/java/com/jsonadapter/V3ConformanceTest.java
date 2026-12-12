@@ -28,8 +28,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * fixture's schema before every case (and every repeat/after step), the
  * adapter config is built from the fixture, and the auth hook (fixture
  * auth.header) selects the outcome per request header. Failures report the
- * case file name. Exact comparison by default; {"$matcher":"anyOf",...} and
- * {"$matcher":"problem",...} are the only volatile-value matchers.
+ * case file name. Exact comparison by default; {"$matcher":"anyOf",...} is
+ * the only remaining matcher (rolled-back insert ids, contract B.2.2);
+ * {"$matcher":"problem",...} is still understood but no case uses it.
  */
 public class V3ConformanceTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();

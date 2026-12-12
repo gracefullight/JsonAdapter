@@ -173,7 +173,8 @@ The v3 wire format is specified in
   like `size`.
 - Writes are `POST` with an `application/json` body `{ name, params }` (a
   non-JSON content type is `415 unsupported_type`) and answer
-  `{ affected, insertId? }`.
+  `{ affected, insertId? }`, with `insertId` only for an `INSERT`/`REPLACE`
+  whose id the database reported.
 - A `{ batch: [...] }` body runs 1 to 50 write steps in ONE database
   transaction on one connection: the auth hook runs for every step and every
   step's parameters are validated before the transaction starts, then the steps
@@ -209,7 +210,8 @@ Every failure on a v3 request is an RFC 9457 problem details document —
 `application/problem+json; charset=utf-8` with `type`, `title`, `status` and
 a stable `code`: `bad_request`, `unauthenticated`, `forbidden`,
 `unknown_query`, `wrong_method`, `batch_failed`, `too_large`,
-`unsupported_type`, `server_error`. `detail` is added only when `Debug` is on.
+`unsupported_type`, `server_error`, each with its one fixed title (contract
+B.7). `detail` is added only when `Debug` is on.
 A batch failure tied to one step also carries that step's zero-based index in
 a `step` field. Every response
 carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
@@ -310,8 +312,9 @@ and the version selection — plus conformance against `docs/openapi-v3.yaml`.
 - `insert_id` is read from the driver's well-known property
   (`LastInsertRowId` for SQLite, `LastInsertedId` for MySQL); providers
   without one report no `insert_id`, as the contract allows. v3 reports the
-  same value as `insertId` (a number, not a string) and omits it when the
-  driver has none.
+  same value as `insertId` (a number, not a string), only for an
+  `INSERT`/`REPLACE` write, and omits it when the driver has none. Insert ids
+  are assigned by the database; gaps after a rollback are normal.
 - v3 named parameters are rewritten from `:name` to `@name` and bound as
   `ParameterName = "@id"` for `:id` — the marker Microsoft.Data.Sqlite,
   Npgsql, MySqlConnector and Microsoft.Data.SqlClient all accept. The
