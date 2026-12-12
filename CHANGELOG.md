@@ -1,81 +1,6 @@
 # Changelog
 
-## Unreleased
-
-### Fixed
-
-* Classic ASP adapter: fixes from the second real IIS run (all 140 shared
-  conformance cases through IIS Express + SQLite ODBC; 17 passed before,
-  140/140 since). The generator's per-folder/per-type variables were never
-  `Dim`'d (every generated config failed under `Option Explicit`) and its
-  manifest path resolved against the wrong directory; the query endpoint
-  never included `ja_upload_helpers.asp`, so `JaRandomHex` was undefined
-  and every v3 query failed; the upload endpoint lacked the DB includes
-  its tracking code needs. The effective-timeout reader collided with the
-  config builder helper of the same name (VBScript keeps the last
-  definition) and is now `JaV3EffectiveTimeout`. Empty manifest lists
-  (`"params": []`) returned un-dimensioned arrays whose `UBound` throws,
-  killing the configuration check; the keyset condition's terms count was
-  never maintained (empty `WHERE`); keyset columns were `Set` from an
-  array (Err 424); base64url cursors went through `ADODB.Stream`, whose
-  byte elements VBScript cannot read — mint/decode now hand-roll UTF-8.
-  The manifest loader was not idempotent per config (a second load read
-  its own merged entries as inline duplicates) and its mtime comparison
-  ran the Then branch on conversion error, so a manifest that appeared
-  after a failed first read was never picked up until recycle — both
-  fixed and hand-verified on IIS (missing → restored → edited, no
-  recycle). Upload MIME detection read bytes via `AscB(stream.Read)`
-  (always empty); byte inspection now reads single bytes with
-  `AscB(MidB(head, i, 1))`/`LenB` over a prefix sliced once (array element reads still throw).
-  The multipart parser took file content out of its windows-1252 string
-  form and converted it back — a text round trip whose handling of the
-  charset's undefined bytes (0x81/8D/8F/90/9D, common in real
-  JPEG/PNG/PDF files and UTF-8 Korean text) is implementation-defined
-  and corrupts files on stacks that surface them as the replacement
-  character. The string form now only finds positions (one character
-  is one byte in a single-byte charset); file content is sliced from
-  one binary `ADODB.Stream` by byte offset (`CopyTo`), and text fields
-  are decoded as UTF-8 from their binary slice, so uploaded bytes are
-  stored byte-exact by construction (hand-verified on IIS: a
-  PNG-signature file carrying every byte value stores identical).
-  The `JaV3Utf8Bytes` cursor encoder also normalised its signed
-  `AscW` results: code units U+8000+ (all Hangul) previously emitted
-  negative "bytes". Upload claiming pre-seeded `res("paths")` then
-  `Add`ed it (raises), and `adExecuteNoRecords` fails through MSDASQL —
-  both claim/sweep executes are plain `Execute` now. Absent uploads
-  travel as `Empty`, never a `Nothing` object (ByRef entry raised 91).
-  `conformance/run-http.mjs` gains `--seed-uploads`: deployed runs now
-  seed `seed_uploads`/`seed_files` (cases 90–97) like the in-process
-  harnesses. `scripts/check-asp.py` guards each bug class. No client or
-  other-adapter behaviour changes; v2 responses are unchanged.
-
-* Build output names now match `package.json`. `npm run build` (tsup with
-  an unnamed `src/index.ts` entry) emitted `dist/index.mjs`,
-  `dist/index.cjs` and `dist/index.js`, while `main`, `module`,
-  `browser`, `unpkg`, `jsdelivr` and `exports` declare
-  `dist/json-adapter.mjs`, `dist/json-adapter.cjs` and
-  `dist/json-adapter.js` — the package entry points pointed at files
-  that did not exist. The tsup entry is now named (`json-adapter`), so
-  the build emits the declared names; declarations stay in
-  `dist/types/` where `types` points. `site/build.mjs` and
-  `examples/quickstart-php` (plus `site/README.md` and the quickstart
-  README) now reference `dist/json-adapter.js`. A new check
-  (`scripts/check-build-outputs.mjs`, run in CI after `npm run build`)
-  fails when any path named in `package.json` (`main`, `module`,
-  `browser`, `unpkg`, `jsdelivr`, `types`, every `exports` target and
-  every `bin` target) does not exist after the build. No client or
-  adapter behaviour changes. The root `json_adapter.js` shipped in
-  `files` is a stale v1.2 jQuery-era copy (see the pull request).
-* Demo site (Korean pages): the run result's "Request" and "Response"
-  headings stayed in English while "Output" was translated. The
-  headings now use the localized labels (요청/응답), and
-  `test/site-examples.test.ts` fails when a Korean UI string is left
-  untranslated or a Korean page title/intro/paragraph matches the
-  English one.
-* Demo site URL is now <https://gracefullight.dev/json-adapter/> (the
-  account's custom domain; `gracefullight.github.io/json-adapter`
-  redirects there) in `README.md`, `README.ko.md`, `site/README.md`
-  and this changelog, replacing the `github.io` URL.
+## 3.3.0
 
 ### Added
 
@@ -93,12 +18,14 @@
   fixture beside the manifest) runs in every harness and, in the
   generator's `manifest-duplicate` mode, on IIS. `scripts/check-asp.py`
   now refuses any Application write that is not provably a plain value.
+
 * A runnable `examples/quickstart-php/` example (PHP built-in server +
   SQLite, two commands) using the real PHP adapter referenced in place
   from `src/adapters/php`, with a seed script, a v3 config
   (listUsers with filter + paging, getUser, insertUser, updateUser, and a
   keyset list), one list/add/edit HTML page, and an auth-hook placeholder
   with a local-use safety note. No adapter or client behaviour changes.
+
 * A GitHub Pages demo site under `site/` (English and Korean), built by
   `npm run build:site` and deployed by `.github/workflows/pages.yml`.
   The site runs the real client from `src/` in the browser against a
@@ -109,6 +36,7 @@
   snippet against the simulation so the examples cannot rot. The
   simulated backend ships only in the site build, never in the npm
   package or the library bundle.
+
 * The shared query manifest and generated TypeScript types (contract
   B.3.2/B.3.3), in every adapter (PHP, .NET, JSP, Classic ASP) and the
   client. One neutral JSON file now holds the v3 query definitions only —
@@ -186,6 +114,7 @@
   forms, the refusals, malformed cursors, the size clamp) run in every
   harness; Classic ASP is covered by the same cases on IIS via the HTTP
   runner and by `scripts/check-asp.py` statically.
+
 * Per-query execution time limits and request ids (contract B.3.1/B.8), in
   every adapter (PHP, .NET, JSP, Classic ASP) and the client. A v3 query may
   declare `timeout` (whole seconds; PHP/JSP `timeout`, .NET `Timeout`,
@@ -223,6 +152,7 @@
   Shared conformance cases 131–137 cover the response header on a read, a
   write, a problem, an upload and a replay, a valid id echoed, an invalid
   one replaced, and the generated shape.
+
 * Reads in the request body and batch reads (contract B.2.5/B.2.6), in every
   adapter (PHP, .NET, JSP, Classic ASP) and the client. A v3 read may travel
   as `POST { "read": { name, params?, filter?, page?, size?, total? } }` with
@@ -248,6 +178,7 @@
   `JsonAdapterError` as usual. Shared conformance cases 98–114 cover both
   shapes in every harness, including a long filter list that would not fit
   in a URL.
+
 * Upload tracking and claiming (contract B.9, opt-in; a site that configures
   nothing behaves exactly as today, and v2 is untouched). The site creates a
   tracking table (`ja_uploads`: `path` primary key, `claimed` flag,
@@ -283,7 +214,7 @@
   and the shared cases 89–97 (plus the two new manual checks in
   `src/adapters/asp/README.md`) cover it on IIS.
 
-### Repository layout
+### Changed
 
 * The four backend adapters moved under `src/adapters/` with lowercase
   names. The protocol and behaviour are unchanged; this is a pure move
@@ -299,6 +230,81 @@
 
 ### Fixed
 
+* Classic ASP adapter: fixes from the second real IIS run (all 140 shared
+  conformance cases through IIS Express + SQLite ODBC; 17 passed before,
+  140/140 since). The generator's per-folder/per-type variables were never
+  `Dim`'d (every generated config failed under `Option Explicit`) and its
+  manifest path resolved against the wrong directory; the query endpoint
+  never included `ja_upload_helpers.asp`, so `JaRandomHex` was undefined
+  and every v3 query failed; the upload endpoint lacked the DB includes
+  its tracking code needs. The effective-timeout reader collided with the
+  config builder helper of the same name (VBScript keeps the last
+  definition) and is now `JaV3EffectiveTimeout`. Empty manifest lists
+  (`"params": []`) returned un-dimensioned arrays whose `UBound` throws,
+  killing the configuration check; the keyset condition's terms count was
+  never maintained (empty `WHERE`); keyset columns were `Set` from an
+  array (Err 424); base64url cursors went through `ADODB.Stream`, whose
+  byte elements VBScript cannot read — mint/decode now hand-roll UTF-8.
+  The manifest loader was not idempotent per config (a second load read
+  its own merged entries as inline duplicates) and its mtime comparison
+  ran the Then branch on conversion error, so a manifest that appeared
+  after a failed first read was never picked up until recycle — both
+  fixed and hand-verified on IIS (missing → restored → edited, no
+  recycle). Upload MIME detection read bytes via `AscB(stream.Read)`
+  (always empty); byte inspection now reads single bytes with
+  `AscB(MidB(head, i, 1))`/`LenB` over a prefix sliced once (array element reads still throw).
+  The multipart parser took file content out of its windows-1252 string
+  form and converted it back — a text round trip whose handling of the
+  charset's undefined bytes (0x81/8D/8F/90/9D, common in real
+  JPEG/PNG/PDF files and UTF-8 Korean text) is implementation-defined
+  and corrupts files on stacks that surface them as the replacement
+  character. The string form now only finds positions (one character
+  is one byte in a single-byte charset); file content is sliced from
+  one binary `ADODB.Stream` by byte offset (`CopyTo`), and text fields
+  are decoded as UTF-8 from their binary slice, so uploaded bytes are
+  stored byte-exact by construction (hand-verified on IIS: a
+  PNG-signature file carrying every byte value stores identical).
+  The `JaV3Utf8Bytes` cursor encoder also normalised its signed
+  `AscW` results: code units U+8000+ (all Hangul) previously emitted
+  negative "bytes". Upload claiming pre-seeded `res("paths")` then
+  `Add`ed it (raises), and `adExecuteNoRecords` fails through MSDASQL —
+  both claim/sweep executes are plain `Execute` now. Absent uploads
+  travel as `Empty`, never a `Nothing` object (ByRef entry raised 91).
+  `conformance/run-http.mjs` gains `--seed-uploads`: deployed runs now
+  seed `seed_uploads`/`seed_files` (cases 90–97) like the in-process
+  harnesses. `scripts/check-asp.py` guards each bug class. No client or
+  other-adapter behaviour changes; v2 responses are unchanged.
+
+* Build output names now match `package.json`. `npm run build` (tsup with
+  an unnamed `src/index.ts` entry) emitted `dist/index.mjs`,
+  `dist/index.cjs` and `dist/index.js`, while `main`, `module`,
+  `browser`, `unpkg`, `jsdelivr` and `exports` declare
+  `dist/json-adapter.mjs`, `dist/json-adapter.cjs` and
+  `dist/json-adapter.js` — the package entry points pointed at files
+  that did not exist. The tsup entry is now named (`json-adapter`), so
+  the build emits the declared names; declarations stay in
+  `dist/types/` where `types` points. `site/build.mjs` and
+  `examples/quickstart-php` (plus `site/README.md` and the quickstart
+  README) now reference `dist/json-adapter.js`. A new check
+  (`scripts/check-build-outputs.mjs`, run in CI after `npm run build`)
+  fails when any path named in `package.json` (`main`, `module`,
+  `browser`, `unpkg`, `jsdelivr`, `types`, every `exports` target and
+  every `bin` target) does not exist after the build. No client or
+  adapter behaviour changes. The root `json_adapter.js` shipped in
+  `files` is a stale v1.2 jQuery-era copy (see the pull request).
+
+* Demo site (Korean pages): the run result's "Request" and "Response"
+  headings stayed in English while "Output" was translated. The
+  headings now use the localized labels (요청/응답), and
+  `test/site-examples.test.ts` fails when a Korean UI string is left
+  untranslated or a Korean page title/intro/paragraph matches the
+  English one.
+
+* Demo site URL is now <https://gracefullight.dev/json-adapter/> (the
+  account's custom domain; `gracefullight.github.io/json-adapter`
+  redirects there) in `README.md`, `README.ko.md`, `site/README.md`
+  and this changelog, replacing the `github.io` URL.
+
 * Upload tracking portability (contract B.9): no tracking statement carries a
   SQL row limit any more — the sweep reads at most 100 rows in client code
   (a PDO fetch loop, a DbDataReader loop, JDBC `setMaxRows`, the Classic ASP
@@ -308,53 +314,6 @@
   INTEGER on SQLite), with every adapter statement using only the literals
   `0` and `1` — the JSP sweeps and claims no longer compare against
   `FALSE`/`TRUE`, which failed on integer and BIT columns.
-
-### Tests
-
-* The .NET and JSP upload sweep tests can no longer race each other (shared
-  conformance cases 95–96 flaked once in CI and passed on rerun with no code
-  change): the sweep's once-per-interval gate is a static in production
-  (`LastSweep` in .NET, `lastSweepMillis` in JSP), the tests reset it by
-  reflection, and xUnit runs test classes in parallel by default — so a
-  parallel class's reset could discard a sweep's slot claim, or its tracked
-  upload could stamp the gate inside the hour, and the sweep case's upload
-  then skipped its sweep. The two .NET classes that reset the gate
-  (`V3ConformanceTests`, `V3UploadTrackingTests`) now share one xUnit
-  collection with `DisableParallelization = true`, and the two JSP classes
-  (`V3ConformanceTest`, `UploadTrackingTest`) hold a shared test-only lock
-  across each case/test — JSP has no xUnit-style collection, and surefire
-  runs classes sequentially today, so the lock guards a future parallel
-  configuration. No adapter behaviour changes; the reflection resets and
-  the gate itself are untouched.
-* Shared v3 upload conformance cases (conformance/cases 70–88) in every
-  adapter's in-process harness (PHP, .NET, JSP) and the HTTP runner
-  (`conformance/run-http.mjs`): a valid image upload (201 with the stored
-  fields, matched only on the server-generated name and url), a valid
-  non-image upload, the auth outcomes (no hook configured 403, deny 403,
-  no identity 401), an unknown upload type, a disallowed extension and
-  content type, bytes that are not the image the extension claims, a file
-  over the size limit and an image over the dimension limit (both 413), a
-  non-multipart request and a missing file part (both 400), a file name
-  with path separators/dot segments and a double extension (stored under
-  a generated name inside the configured folder), an executable extension,
-  `X-JA-Version: 2` answering in the v2 shape, an unsupported version
-  (400), and an `Idempotency-Key` on an upload (400). The case format
-  gains a multipart `upload` block (form fields plus one file part: name,
-  content type, bytes as base64 or a named fixture under
-  `conformance/files/`); `conformance/fixture.json` gains the upload
-  policy the cases need (folders, allowed extensions/MIME types, size and
-  dimension limits) and each harness stores into a per-run scratch
-  directory it creates and removes. `conformance/run-http.mjs` derives
-  the upload endpoint from the query endpoint URL and sends real
-  multipart bodies; its reset hook now also clears the deployed upload
-  folders. `conformance/generate-asp-config.mjs` now generates the upload
-  policy from the fixture, and `conformance/README.md` documents the
-  Windows/IIS upload run (folders in the generated config, cleared by the
-  reset page). No adapter behaviour changes beyond the contract
-  clarifications below; existing v2/v3 requests and configurations keep
-  working unchanged.
-
-### Fixed
 
 * .NET v3 uploads: an upload whose `type` names no configured rule group
   now answers `415 unsupported_type` like PHP, JSP and Classic ASP (and a
@@ -393,6 +352,51 @@
     references this rule; it is now the only matcher the suite uses, the
     `problem` matcher being unnecessary once titles are fixed.
 
+### Tests
+
+* The .NET and JSP upload sweep tests can no longer race each other (shared
+  conformance cases 95–96 flaked once in CI and passed on rerun with no code
+  change): the sweep's once-per-interval gate is a static in production
+  (`LastSweep` in .NET, `lastSweepMillis` in JSP), the tests reset it by
+  reflection, and xUnit runs test classes in parallel by default — so a
+  parallel class's reset could discard a sweep's slot claim, or its tracked
+  upload could stamp the gate inside the hour, and the sweep case's upload
+  then skipped its sweep. The two .NET classes that reset the gate
+  (`V3ConformanceTests`, `V3UploadTrackingTests`) now share one xUnit
+  collection with `DisableParallelization = true`, and the two JSP classes
+  (`V3ConformanceTest`, `UploadTrackingTest`) hold a shared test-only lock
+  across each case/test — JSP has no xUnit-style collection, and surefire
+  runs classes sequentially today, so the lock guards a future parallel
+  configuration. No adapter behaviour changes; the reflection resets and
+  the gate itself are untouched.
+
+* Shared v3 upload conformance cases (conformance/cases 70–88) in every
+  adapter's in-process harness (PHP, .NET, JSP) and the HTTP runner
+  (`conformance/run-http.mjs`): a valid image upload (201 with the stored
+  fields, matched only on the server-generated name and url), a valid
+  non-image upload, the auth outcomes (no hook configured 403, deny 403,
+  no identity 401), an unknown upload type, a disallowed extension and
+  content type, bytes that are not the image the extension claims, a file
+  over the size limit and an image over the dimension limit (both 413), a
+  non-multipart request and a missing file part (both 400), a file name
+  with path separators/dot segments and a double extension (stored under
+  a generated name inside the configured folder), an executable extension,
+  `X-JA-Version: 2` answering in the v2 shape, an unsupported version
+  (400), and an `Idempotency-Key` on an upload (400). The case format
+  gains a multipart `upload` block (form fields plus one file part: name,
+  content type, bytes as base64 or a named fixture under
+  `conformance/files/`); `conformance/fixture.json` gains the upload
+  policy the cases need (folders, allowed extensions/MIME types, size and
+  dimension limits) and each harness stores into a per-run scratch
+  directory it creates and removes. `conformance/run-http.mjs` derives
+  the upload endpoint from the query endpoint URL and sends real
+  multipart bodies; its reset hook now also clears the deployed upload
+  folders. `conformance/generate-asp-config.mjs` now generates the upload
+  policy from the fixture, and `conformance/README.md` documents the
+  Windows/IIS upload run (folders in the generated config, cleared by the
+  reset page). No adapter behaviour changes beyond the contract
+  clarifications below; existing v2/v3 requests and configurations keep
+  working unchanged.
 ## 3.2.0
 
 ### Added
