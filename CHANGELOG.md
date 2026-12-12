@@ -26,7 +26,7 @@
   fixed and hand-verified on IIS (missing → restored → edited, no
   recycle). Upload MIME detection read bytes via `AscB(stream.Read)`
   (always empty); byte inspection now reads single bytes with
-  `AscB(MidB(bytes, i, 1))`/`LenB` (array element reads still throw).
+  `AscB(MidB(head, i, 1))`/`LenB` over a prefix sliced once (array element reads still throw).
   The multipart parser took file content out of its windows-1252 string
   form and converted it back — a text round trip whose handling of the
   charset's undefined bytes (0x81/8D/8F/90/9D, common in real

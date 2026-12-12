@@ -1278,14 +1278,30 @@ for needed in ("ja_db_exec.asp", "ja_v3_db.asp"):
 #    charset) and slices part content out of one binary ADODB.Stream
 #    by byte offset: files via CopyTo into a second binary stream,
 #    text fields decoded utf-8 from their slice. Byte inspection
-#    (MIME sniffing) reads single bytes with AscB(MidB(bytes, i, 1)) /
-#    LenB — array element reads still throw Err 13, MidB/AscB do not.
+#    (MIME sniffing) reads single bytes with AscB(MidB(head, i, 1)) /
+#    LenB over a prefix sliced ONCE before the loop — MidB(bytes, i, 1)
+#    inside the loop re-converts the whole upload on every iteration
+#    (up to 16 and 512 full copies per request; seconds of CPU on a
+#    few-MB file, measured on IIS). Array element reads still throw
+#    Err 13, MidB/AscB do not.
 helpers_path = os.path.join(ROOT, "inc", "ja_upload_helpers.asp")
 helpers_text = read_text(helpers_path)
 if "JaByteValueFrom1252Char" in helpers_text:
-    BAD.append(helpers_path + ": the windows-1252 reverse map is gone; byte inspection uses AscB(MidB(bytes, i, 1))")
-check(helpers_path, "AscB(MidB(bytes, i, 1))", "MidB/AscB byte inspection for MIME detection")
+    BAD.append(helpers_path + ": the windows-1252 reverse map is gone; byte inspection uses AscB(MidB(head, i, 1))")
+check(helpers_path, "AscB(MidB(head, i, 1))", "MidB/AscB byte inspection for MIME detection over the once-sliced prefix")
 check(helpers_path, "LenB(bytes)", "LenB byte length for MIME detection")
+check(helpers_path, "head = MidB(bytes, 1, limit)", "the inspection prefix must be sliced once before the loop")
+# The whole-upload form must never return inside a loop: MidB(bytes, i, 1)
+# converts the entire byte array on every call. Comments naming the banned
+# form (the rationale above) are excluded; both helpers must slice once.
+code_only_helpers = "\n".join(
+    re.sub(r'"(?:[^"]|"")*"', '""', line).split("'", 1)[0]
+    for line in helpers_text.splitlines()
+)
+if "MidB(bytes, i, 1)" in code_only_helpers:
+    BAD.append(helpers_path + ": MidB(bytes, i, 1) inside the inspection loop re-converts the whole upload per byte; slice the prefix once (head = MidB(bytes, 1, limit)) and read AscB(MidB(head, i, 1))")
+if helpers_text.count("head = MidB(bytes, 1, limit)") != 2:
+    BAD.append(helpers_path + ": JaBytesToHexPrefix and JaLooksLikeText must each slice the prefix once (head = MidB(bytes, 1, limit))")
 multipart_path = os.path.join(ROOT, "inc", "ja_upload_multipart.asp")
 multipart_text = read_text(multipart_path)
 for banned in ("JaIso8859ToBytes", "JaIso8859ToUtf8String"):

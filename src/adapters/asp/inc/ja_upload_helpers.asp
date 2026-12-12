@@ -241,14 +241,16 @@ Function JaDetectMime(bytes)
 End Function
 
 Function JaBytesToHexPrefix(bytes, n)
-    ' Single bytes read with AscB(MidB(bytes, i, 1)) over LenB(bytes):
+    ' Single bytes read with AscB(MidB(head, i, 1)) over LenB(bytes):
     ' the byte array's elements cannot be read back by index in
     ' VBScript (Err 13), but MidB/AscB on the array itself work on IIS,
     ' so byte inspection needs no string form and no charset at all —
     ' every byte value 0..255 reads back exactly, charset-undefined
-    ' bytes included.
+    ' bytes included. The prefix is sliced once before the loop:
+    ' MidB(bytes, i, 1) would re-convert the whole upload on every
+    ' iteration (seconds of CPU on a few-MB file).
     On Error Resume Next
-    Dim i, limit, hexStr, total
+    Dim i, limit, hexStr, total, head
     total = LenB(bytes)
     If Err.Number <> 0 Then
         Err.Clear
@@ -257,9 +259,10 @@ Function JaBytesToHexPrefix(bytes, n)
     End If
     limit = CLng(n)
     If total < limit Then limit = total
+    head = MidB(bytes, 1, limit)
     hexStr = ""
     For i = 1 To limit
-        hexStr = hexStr & Right("0" & Hex(AscB(MidB(bytes, i, 1))), 2)
+        hexStr = hexStr & Right("0" & Hex(AscB(MidB(head, i, 1))), 2)
     Next
     If Err.Number <> 0 Then
         Err.Clear
@@ -271,9 +274,11 @@ Function JaBytesToHexPrefix(bytes, n)
 End Function
 
 Function JaLooksLikeText(bytes)
-    ' Same MidB/AscB route as JaBytesToHexPrefix above.
+    ' Same MidB/AscB route as JaBytesToHexPrefix above, with the prefix
+    ' sliced once before the loop (MidB on the whole upload per byte
+    ' would re-convert it up to 512 times per request).
     On Error Resume Next
-    Dim i, limit, b, nonPrintable, total
+    Dim i, limit, b, nonPrintable, total, head
     total = LenB(bytes)
     If Err.Number <> 0 Then
         Err.Clear
@@ -282,10 +287,11 @@ Function JaLooksLikeText(bytes)
     End If
     limit = total
     If limit > 512 Then limit = 512
+    head = MidB(bytes, 1, limit)
     nonPrintable = 0
     JaLooksLikeText = False
     For i = 1 To limit
-        b = AscB(MidB(bytes, i, 1))
+        b = AscB(MidB(head, i, 1))
         If b = 0 Then Exit Function
         ' allow tab(9), LF(10), CR(13), and printable ASCII/UTF-8 lead bytes
         If b < 7 Or (b > 13 And b < 32) Then
