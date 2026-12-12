@@ -33,7 +33,12 @@ return [
     'auth' => [
         'hook' => null,
         // 'hook' => function (array $context): ?bool {
-        //     session_start();
+        //     // Read-and-close: session_start() without releasing the lock
+        //     // makes PHP serialize every later request from this user
+        //     // until this script ends. The hook only reads the session, so
+        //     // release the lock at once and let parallel requests run.
+        //     // (Equivalently: session_start(); ...; session_write_close().)
+        //     session_start(['read_and_close' => true]);
         //     if (empty($_SESSION['user'])) {
         //         // v3 maps null to 401; v2 refuses anything but true.
         //         return null;

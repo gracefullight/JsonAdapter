@@ -3,7 +3,6 @@ package com.jsonadapter;
 import jakarta.servlet.http.HttpServletRequest;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
@@ -458,17 +457,9 @@ public final class QueryEngine {
     }
 
     private Connection openConnection(AdapterConfig.HostConfig host) throws SQLException {
-        if (host.dsn == null || host.dsn.isBlank()) {
-            throw new JaException("server error", "host dsn is missing", 500);
-        }
-        try {
-            if (host.user == null) {
-                return DriverManager.getConnection(host.dsn);
-            }
-            return DriverManager.getConnection(host.dsn, host.user, host.password);
-        } catch (SQLException e) {
-            throw new JaException("server error", "database connection failed: " + e.getMessage(), 500);
-        }
+        // With jndiDataSource set this returns a pooled container connection;
+        // the try-with-resources close() in handle() returns it to the pool.
+        return ConnectionSources.open(host);
     }
 
     static boolean pagingRequested(Object value) {

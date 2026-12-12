@@ -6,7 +6,6 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import java.io.IOException;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
@@ -509,16 +508,14 @@ public final class V3Engine {
     }
 
     private Connection openConnection(AdapterConfig.HostConfig host) throws SQLException {
-        if (host.dsn == null || host.dsn.isBlank()) {
-            throw problem(500, "server_error", "Server error", "connection dsn is missing");
-        }
+        // ConnectionSources yields a container pool connection when the host
+        // sets jndiDataSource (its JaException carries the v2-style shape);
+        // translate that 500 onto the v3 problem shape, and let the caller's
+        // try-with-resources close() return pooled connections to the pool.
         try {
-            if (host.user == null) {
-                return DriverManager.getConnection(host.dsn);
-            }
-            return DriverManager.getConnection(host.dsn, host.user, host.password);
-        } catch (SQLException e) {
-            throw problem(500, "server_error", "Server error", "database connection failed: " + e.getMessage());
+            return ConnectionSources.open(host);
+        } catch (JaException e) {
+            throw problem(500, "server_error", "Server error", e.getLogDetail());
         }
     }
 

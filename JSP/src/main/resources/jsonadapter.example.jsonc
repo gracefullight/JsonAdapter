@@ -22,6 +22,15 @@
   },
   "hosts": {
     "main": {
+      // Connection source, two ways (unchanged configs keep working):
+      // 1) "jndiDataSource": name of a container DataSource (the servlet
+      //    container's connection pool), e.g. "jdbc/AppPool" or
+      //    "java:comp/env/jdbc/AppPool". When set, connections are borrowed
+      //    from that pool and returned on close(); dsn/user/password are
+      //    ignored for this host.
+      // 2) "dsn" + "user" + "password": a fresh DriverManager connection
+      //    per request (the original behaviour).
+      "jndiDataSource": null,
       "dsn": "jdbc:mysql://localhost:3306/app?useUnicode=true&characterEncoding=utf8",
       "user": "app",
       "password": "change-me",
@@ -56,7 +65,8 @@
 
         // --- v3 queries: selected by name with X-JA-Version: 3 ---
         // kind: "read" (GET) or "write" (POST JSON body).
-        // connection: host name whose dsn is used (default: defaultHost).
+        // connection: host name whose connection source is used
+        //      (default: defaultHost).
         // sql: fixed SQL with :name placeholders; {filters} marks the read
         //      filter position.
         // params: allowed parameter names (each must be sent).

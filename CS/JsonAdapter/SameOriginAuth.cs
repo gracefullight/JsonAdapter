@@ -15,6 +15,9 @@ public sealed class SameOriginAuth(IOptionsMonitor<JsonAdapterOptions> options) 
     public Task<bool> AuthorizeAsync(JsonAdapterAuthContext context, CancellationToken cancellationToken = default)
     {
         // Replace with the real session check of the integrating site.
+        // This example reads no session state, so it holds no session lock
+        // (unlike a PHP session_start() left open, which serializes the
+        // user's parallel requests); keep any session read read-only.
         if (!context.IsWrite)
         {
             return Task.FromResult(true);

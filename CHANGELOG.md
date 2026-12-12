@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+* Classic ASP (v2 and v3): on SQL Server the insert id now comes from
+  `SCOPE_IDENTITY()` appended to the write batch itself
+  (`; SELECT SCOPE_IDENTITY() AS insert_id`, read from the following
+  recordset), instead of a follow-up `SELECT @@IDENTITY`, which returns
+  the identity a trigger inserted into another table. A separate
+  `SCOPE_IDENTITY()` statement would run in another scope and return
+  `NULL`. SQL Server is detected narrowly from the open connection's
+  DBMS name (`Microsoft SQL Server` for OLE DB and ODBC-through-MSDASQL);
+  only when that property cannot be read does detection fall back to the
+  `Provider` value and the `Driver=` value of the connection string (not
+  a substring search over the whole string, and not
+  `paging.dialect = "offset_fetch"`, which Oracle, PostgreSQL and DB2
+  also accept). No new setting is required. Other databases keep the
+  previous follow-up behaviour, and the response shape is unchanged.
+* JSP adapter: a host may now set `jndiDataSource` (a container JNDI
+  `DataSource` name, e.g. `jdbc/AppPool`) instead of `dsn`/`user`/
+  `password`. Connections are then borrowed from the container's pool
+  and returned on `close()`. Existing `dsn` configs are unchanged.
+* Auth hook examples no longer hold a session lock while the adapter
+  runs: the PHP example (config and README) opens the session with
+  `read_and_close`, the Classic ASP README documents session-state
+  serialization and `EnableSessionState=False` for the endpoints, and
+  the JSP and .NET hook examples note their read-only/no-session
+  behaviour. Request and response shapes are unchanged everywhere.
+
 ## 3.1.0
 
 Protocol v3 is now the default and protocol v2 is opt-in. Previously a request

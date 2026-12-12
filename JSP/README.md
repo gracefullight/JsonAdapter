@@ -44,7 +44,15 @@ The JSON config mirrors the PHP reference (`PHP/config.example.php`). Comments a
 - `auth.hook`: fully qualified class name implementing `com.jsonadapter.JsonAdapterAuth` (boolean) or `com.jsonadapter.JsonAdapterAuthorizer` (three-value); if it implements both, the authorizer is used. When `null`, reads run without the hook but every write and every upload is refused. When set, the hook is called for reads, writes, and uploads.
 - `paging.defaultSize` / `paging.maxSize`: paging bounds (v2 caps the page at 10000; v3 validates page/size strictly).
 - `filters.maxInValues`: maximum values allowed in `in`/`notin` filters.
-- `hosts.<name>.dsn|user|password`: JDBC connection settings.
+- `hosts.<name>.dsn|user|password`: JDBC connection settings (a fresh
+  `DriverManager` connection per request). Or set
+  `hosts.<name>.jndiDataSource` to the JNDI name of a container
+  `DataSource` (for example `"jdbc/AppPool"` or
+  `"java:comp/env/jdbc/AppPool"`): connections then come from the
+  container's connection pool and are returned on `close()`, and
+  `dsn`/`user`/`password` are ignored for that host. Existing `dsn`
+  configs keep working unchanged; the properties format accepts either
+  `host.dsn`/`host.user`/`host.password` or `host.jndiDataSource`.
 - `hosts.<name>.queries.<name>`: allowlisted SQL (`sql`) plus, for v2, `write`, `custom`, and `filters` (allowed columns for dynamic filters); for v3, `kind` (`read`/`write`), `connection`, `params` (allowed parameter names) and `filters` (allowed filter columns).
 
 ### Auth hook
@@ -74,6 +82,7 @@ package com.example;
 import com.jsonadapter.AuthResult;
 import com.jsonadapter.JsonAdapterAuthorizer;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
 import java.net.URI;
 import java.util.Map;
 import java.util.Set;
@@ -83,7 +92,11 @@ public class OriginAuth implements JsonAdapterAuthorizer {
 
   @Override
   public AuthResult authorize(Map<String, Object> context, HttpServletRequest request) {
-    Object user = request.getSession(false) == null ? null : request.getSession(false).getAttribute("user");
+    // Read-only session check: getSession(false) never creates a session,
+    // so it neither starts one nor holds a session lock. Do not call
+    // getSession() (which creates one) just to read the user here.
+    HttpSession session = request.getSession(false);
+    Object user = session == null ? null : session.getAttribute("user");
     if (user == null) {
       return AuthResult.UNAUTHENTICATED;
     }
@@ -130,7 +143,7 @@ A v3 query is a normal entry in `hosts.<name>.queries` that declares `kind`:
 | Field | Meaning |
 | --- | --- |
 | `kind` | `read` (GET) or `write` (POST JSON body) |
-| `connection` | host name whose `dsn` is used; defaults to `defaultHost` |
+| `connection` | host name whose connection source (`jndiDataSource` pool or `dsn`) is used; defaults to `defaultHost` |
 | `sql` | fixed SQL with `:name` placeholders (`{filters}` marks the filter position in reads) |
 | `params` | allowed parameter names; every declared name must be sent |
 | `filters` | allowed filter columns (read queries only) |
