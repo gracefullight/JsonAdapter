@@ -54,9 +54,7 @@ describe('upload tracking portability (contract B.9)', () => {
     expect(readSource('src/adapters/php/src/upload_handler.php')).toMatch(
       /while \(count\(\$paths\) < 100\)/,
     );
-    expect(
-      readSource('src/adapters/cs/JsonAdapter/UploadHandler.cs'),
-    ).toMatch(
+    expect(readSource('src/adapters/cs/JsonAdapter/UploadHandler.cs')).toMatch(
       /paths\.Count < 100/,
     );
     expect(

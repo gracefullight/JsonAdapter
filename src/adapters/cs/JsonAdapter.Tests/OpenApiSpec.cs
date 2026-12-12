@@ -114,7 +114,7 @@ internal static class OpenApiSpec
     private static string FindSpec(string fileName)
     {
         var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 8; i++)
+        while (!string.IsNullOrEmpty(dir))
         {
             var candidate = Path.Combine(dir, "docs", fileName);
             if (File.Exists(candidate))
