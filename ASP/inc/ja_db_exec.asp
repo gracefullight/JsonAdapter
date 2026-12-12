@@ -14,56 +14,138 @@ Function JaOpenConnection(hostDef)
 End Function
 
 ' True when the open ADO connection talks to SQL Server. Detection needs no
-' new setting: the provider/connection string SQLOLEDB, MSOLEDBSQL, SQLNCLI
-' or the ODBC driver name identify SQL Server, and the existing
-' paging.dialect "offset_fetch" (documented as SQL Server 2012+) is the
-' fallback for DSN connections whose provider stays opaque (MSDASQL).
+' new setting and must stay narrow: appending T-SQL to a write on any other
+' database fails the whole write (Oracle 12c+, PostgreSQL and DB2 also
+' accept OFFSET ... FETCH, so paging.dialect says nothing about the DBMS).
+' First choice is the connection's DBMS name ("Microsoft SQL Server" for
+' OLE DB providers and for ODBC through MSDASQL). Only when that property
+' cannot be read do we fall back to the Provider value and the Driver=
+' value of the connection string -- never a substring search over the
+' whole connection string, where a database name or password could match.
+' When neither says SQL Server the legacy path runs unchanged.
 Function JaIsSqlServerConnection(conn, config)
-    Dim probe, dialect
+    Dim dbmsName, provider, driverValue
     JaIsSqlServerConnection = False
-    probe = ""
+    dbmsName = ""
     On Error Resume Next
-    probe = LCase(CStr(conn.Provider) & " " & CStr(conn.ConnectionString))
+    dbmsName = LCase(CStr(conn.Properties("DBMS Name").Value))
+    If Err.Number = 0 Then
+        If InStr(dbmsName, "microsoft sql server") > 0 Then
+            JaIsSqlServerConnection = True
+        End If
+        On Error GoTo 0
+        Exit Function
+    End If
     Err.Clear
     On Error GoTo 0
-    If InStr(probe, "sqloledb") > 0 Then JaIsSqlServerConnection = True
-    If InStr(probe, "msoledb") > 0 Then JaIsSqlServerConnection = True
-    If InStr(probe, "sqlncli") > 0 Then JaIsSqlServerConnection = True
-    If InStr(probe, "sqlsrv") > 0 Then JaIsSqlServerConnection = True
-    If InStr(probe, "sql server") > 0 Then JaIsSqlServerConnection = True
-    If InStr(probe, "sqlclient") > 0 Then JaIsSqlServerConnection = True
-    If InStr(probe, "microsoft.sqlserver") > 0 Then JaIsSqlServerConnection = True
-    If JaIsSqlServerConnection Then Exit Function
-    If Not config Is Nothing Then
-        If config.Exists("paging") Then
-            If JaIsDict(config("paging")) Then
-                dialect = LCase(JaToString(JaDictGet(config("paging"), "dialect", "limit")))
-                If dialect = "offset_fetch" Then JaIsSqlServerConnection = True
+
+    provider = ""
+    On Error Resume Next
+    provider = LCase(CStr(conn.Provider))
+    Err.Clear
+    On Error GoTo 0
+    If JaIsSqlServerProvider(provider) Then
+        JaIsSqlServerConnection = True
+        Exit Function
+    End If
+
+    driverValue = ""
+    On Error Resume Next
+    driverValue = JaConnStringValue(CStr(conn.ConnectionString), "driver")
+    Err.Clear
+    On Error GoTo 0
+    If JaIsSqlServerProvider(driverValue) Then
+        JaIsSqlServerConnection = True
+        Exit Function
+    End If
+End Function
+
+' Deliberately exact needles for a Provider or Driver= value only (the
+' caller passes a single value, never the whole connection string).
+Function JaIsSqlServerProvider(value)
+    Dim probe
+    JaIsSqlServerProvider = False
+    probe = LCase(Trim(CStr(value)))
+    If probe = "sqloledb" Then JaIsSqlServerProvider = True
+    If probe = "sqloledb.1" Then JaIsSqlServerProvider = True
+    If probe = "msoledbsql" Then JaIsSqlServerProvider = True
+    If InStr(probe, "msoledbsql.") = 1 Then JaIsSqlServerProvider = True
+    If probe = "sqlncli" Then JaIsSqlServerProvider = True
+    If InStr(probe, "sqlncli") = 1 Then JaIsSqlServerProvider = True
+    If probe = "sqlsrv32.dll" Then JaIsSqlServerProvider = True
+    If probe = "sql server" Then JaIsSqlServerProvider = True
+    If InStr(probe, "sql server") = 1 Then JaIsSqlServerProvider = True
+    If InStr(probe, "sqlsrv") = 1 Then JaIsSqlServerProvider = True
+    If InStr(probe, "sqlclient") = 1 Then JaIsSqlServerProvider = True
+    If InStr(probe, "microsoft.sqlserver") = 1 Then JaIsSqlServerProvider = True
+End Function
+
+' Reads one key's value out of an ADO connection string ("Driver={...};..."
+' or "Driver=...;..."), case-insensitively by key. Only the named key's
+' value is returned -- callers must not substring-search other keys
+' (database names, passwords, ...).
+Function JaConnStringValue(connStr, key)
+    Dim rest, eqPos, semiPos, k, v
+    JaConnStringValue = ""
+    rest = CStr(connStr)
+    Do While Len(rest) > 0
+        eqPos = InStr(rest, "=")
+        If eqPos = 0 Then Exit Do
+        k = Trim(Left(rest, eqPos - 1))
+        rest = Mid(rest, eqPos + 1)
+        If Left(rest, 1) = "{" Then
+            semiPos = InStr(rest, "};")
+            If semiPos = 0 Then
+                v = rest
+                rest = ""
+            Else
+                v = Left(rest, semiPos)
+                rest = Mid(rest, semiPos + 2)
+            End If
+        Else
+            semiPos = InStr(rest, ";")
+            If semiPos = 0 Then
+                v = rest
+                rest = ""
+            Else
+                v = Left(rest, semiPos - 1)
+                rest = Mid(rest, semiPos + 1)
             End If
         End If
-    End If
+        If LCase(k) = LCase(CStr(key)) Then
+            JaConnStringValue = Trim(v)
+            Exit Function
+        End If
+    Loop
 End Function
 
 ' Walks the recordsets of a multi-statement batch and returns the first
 ' "insert_id" column value found (Null when the batch produced none).
 ' SCOPE_IDENTITY() is appended to the write itself, so it comes back as a
-' later recordset of the same batch/scope.
+' recordset of the same batch/scope. Closed recordsets are skipped, never
+' treated as the end: for "INSERT ...; SELECT ..." ADO returns the INSERT's
+' row-count result first as a CLOSED recordset (State 0) and the SELECT as
+' the next recordset; with NOCOUNT ON the SELECT can come first instead.
+' We only read fields on an open recordset and always advance with
+' NextRecordset, stopping when it returns Nothing or raises.
 Function JaFindInsertId(rs)
     Dim i, dummy
     JaFindInsertId = Null
     On Error Resume Next
     Do While Not rs Is Nothing
-        If rs.State = 0 Then Exit Do
-        If Not rs.EOF Then
-            For i = 0 To rs.Fields.Count - 1
-                If LCase(CStr(rs.Fields(i).Name)) = "insert_id" Then
-                    JaFindInsertId = rs.Fields(i).Value
-                    Err.Clear
-                    On Error GoTo 0
-                    Exit Function
-                End If
-            Next
+        If rs.State <> 0 Then
+            If Not rs.EOF Then
+                For i = 0 To rs.Fields.Count - 1
+                    If LCase(CStr(rs.Fields(i).Name)) = "insert_id" Then
+                        JaFindInsertId = rs.Fields(i).Value
+                        Err.Clear
+                        On Error GoTo 0
+                        Exit Function
+                    End If
+                Next
+            End If
         End If
+        Err.Clear
         Set rs = rs.NextRecordset(dummy)
         If Err.Number <> 0 Then
             Err.Clear

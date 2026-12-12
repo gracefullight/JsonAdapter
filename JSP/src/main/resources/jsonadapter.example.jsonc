@@ -25,7 +25,7 @@
       // Connection source, two ways (unchanged configs keep working):
       // 1) "jndiDataSource": name of a container DataSource (the servlet
       //    container's connection pool), e.g. "jdbc/AppPool" or
-      //    "java:/comp/env/jdbc/AppPool". When set, connections are borrowed
+      //    "java:comp/env/jdbc/AppPool". When set, connections are borrowed
       //    from that pool and returned on close(); dsn/user/password are
       //    ignored for this host.
       // 2) "dsn" + "user" + "password": a fresh DriverManager connection

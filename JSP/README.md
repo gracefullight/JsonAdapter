@@ -48,7 +48,7 @@ The JSON config mirrors the PHP reference (`PHP/config.example.php`). Comments a
   `DriverManager` connection per request). Or set
   `hosts.<name>.jndiDataSource` to the JNDI name of a container
   `DataSource` (for example `"jdbc/AppPool"` or
-  `"java:/comp/env/jdbc/AppPool"`): connections then come from the
+  `"java:comp/env/jdbc/AppPool"`): connections then come from the
   container's connection pool and are returned on `close()`, and
   `dsn`/`user`/`password` are ignored for that host. Existing `dsn`
   configs keep working unchanged; the properties format accepts either

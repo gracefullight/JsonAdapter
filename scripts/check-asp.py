@@ -53,7 +53,35 @@ for path in (exec_path, v3_path):
     elif "Else" not in text[max(0, idx - 400):idx]:
         BAD.append(path + ": @@IDENTITY follow-up must stay in the non-SQL-Server branch")
 
+# JaFindInsertId must skip closed recordsets: ADO returns the INSERT's
+# row-count result first as a CLOSED recordset (State 0) and the SELECT as
+# the next recordset. Exiting the loop on a closed recordset loses the id.
+exec_text = read_text(exec_path)
+loop_match = re.search(r"Function JaFindInsertId.*?End Function", exec_text, re.S)
+if not loop_match:
+    BAD.append(exec_path + ": JaFindInsertId not found")
+else:
+    loop = loop_match.group(0)
+    if re.search(r"State\s*=\s*0\s+Then\s+Exit", loop):
+        BAD.append(exec_path + ": JaFindInsertId must not exit on a closed (State 0) recordset; skip it and advance")
+    if "State <> 0" not in loop and "State = 1" not in loop:
+        BAD.append(exec_path + ": JaFindInsertId must only read fields on an open recordset")
+    if "NextRecordset" not in loop:
+        BAD.append(exec_path + ": JaFindInsertId must advance with NextRecordset")
+
+# SQL Server detection must stay narrow: DBMS name first, then only the
+# Provider value and the Driver= value -- no paging.dialect fallback and no
+# substring search over the whole connection string.
+if "DBMS Name" not in exec_text:
+    BAD.append(exec_path + ": SQL Server detection must read conn.Properties(\"DBMS Name\") first")
+if "offset_fetch" in exec_text:
+    BAD.append(exec_path + ": paging.dialect offset_fetch must not be used for SQL Server detection")
+if re.search(r'InStr\([^)]*ConnectionString[^)]*\)\s*>\s*0', exec_text):
+    BAD.append(exec_path + ": SQL Server detection must not substring-search the whole connection string")
+if "JaConnStringValue" not in exec_text:
+    BAD.append(exec_path + ": Driver= fallback must read only the Driver= value")
+
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP insert_id checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only")
+print("ASP insert_id checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first")

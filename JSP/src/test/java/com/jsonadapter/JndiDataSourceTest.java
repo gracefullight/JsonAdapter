@@ -45,14 +45,14 @@ public class JndiDataSourceTest {
             }
         }
         pool = new FakeDataSource(URL, "sa", "");
-        ConnectionSources.testDataSource = pool;
+        ConnectionSources.registerForTest("jdbc/AppPool", pool);
         servlet = new JsonAdapterServlet();
         servlet.initForTestAuthorizer(baseConfig(), (ctx, req) -> AuthResult.ALLOW);
     }
 
     @AfterEach
     void tearDown() {
-        ConnectionSources.testDataSource = null;
+        ConnectionSources.clearCacheForTest();
     }
 
     private AdapterConfig baseConfig() {
@@ -144,12 +144,12 @@ public class JndiDataSourceTest {
 
     @Test
     void failingDataSourceSurfacesAsServerError() {
-        ConnectionSources.testDataSource = new FakeDataSource(URL, "sa", "") {
+        ConnectionSources.registerForTest("jdbc/AppPool", new FakeDataSource(URL, "sa", "") {
             @Override
             public Connection getConnection() throws SQLException {
                 throw new SQLException("pool exhausted");
             }
-        };
+        });
         try {
             AdapterConfig.HostConfig host = new AdapterConfig.HostConfig();
             host.jndiDataSource = "jdbc/AppPool";

@@ -10,11 +10,14 @@
   recordset), instead of a follow-up `SELECT @@IDENTITY`, which returns
   the identity a trigger inserted into another table. A separate
   `SCOPE_IDENTITY()` statement would run in another scope and return
-  `NULL`. SQL Server is detected from the connection's
-  provider/connection string (`SQLOLEDB`/`MSOLEDBSQL`/`SQLNCLI`/...) with
-  the existing `paging.dialect = "offset_fetch"` setting as the fallback
-  for DSN connections; no new setting is required. Other databases keep
-  the previous follow-up behaviour, and the response shape is unchanged.
+  `NULL`. SQL Server is detected narrowly from the open connection's
+  DBMS name (`Microsoft SQL Server` for OLE DB and ODBC-through-MSDASQL);
+  only when that property cannot be read does detection fall back to the
+  `Provider` value and the `Driver=` value of the connection string (not
+  a substring search over the whole string, and not
+  `paging.dialect = "offset_fetch"`, which Oracle, PostgreSQL and DB2
+  also accept). No new setting is required. Other databases keep the
+  previous follow-up behaviour, and the response shape is unchanged.
 * JSP adapter: a host may now set `jndiDataSource` (a container JNDI
   `DataSource` name, e.g. `jdbc/AppPool`) instead of `dsn`/`user`/
   `password`. Connections are then borrowed from the container's pool
