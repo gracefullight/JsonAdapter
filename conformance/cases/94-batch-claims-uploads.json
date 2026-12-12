@@ -1,0 +1,86 @@
+{
+  "name": "94-batch-claims-uploads",
+  "description": "A batch carrying `uploads` claims several rows inside the batch transaction (contract B.9): every step applies and the after read shows all rows claimed.",
+  "state": "seed",
+  "seed_uploads": [
+    {
+      "path": "doc/first.txt",
+      "claimed": 0
+    },
+    {
+      "path": "doc/second.txt",
+      "claimed": 0
+    }
+  ],
+  "request": {
+    "method": "POST",
+    "body": {
+      "batch": [
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "eve",
+            "age": 22,
+            "status": "active"
+          }
+        },
+        {
+          "name": "insertUser",
+          "params": {
+            "name": "mallory",
+            "age": 33,
+            "status": "inactive"
+          }
+        }
+      ],
+      "uploads": ["doc/first.txt", "doc/second.txt"]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "body": {
+      "results": [
+        {
+          "affected": 1,
+          "insertId": 5
+        },
+        {
+          "affected": 1,
+          "insertId": 6
+        }
+      ]
+    }
+  },
+  "after": {
+    "method": "GET",
+    "query": {
+      "name": "listUploads",
+      "params": {}
+    }
+  },
+  "expect_after": {
+    "status": 200,
+    "body": {
+      "data": [
+        {
+          "path": "doc/first.txt",
+          "claimed": {
+            "$matcher": "truthy"
+          },
+          "created_at": {
+            "$matcher": "anyTimestamp"
+          }
+        },
+        {
+          "path": "doc/second.txt",
+          "claimed": {
+            "$matcher": "truthy"
+          },
+          "created_at": {
+            "$matcher": "anyTimestamp"
+          }
+        }
+      ]
+    }
+  }
+}

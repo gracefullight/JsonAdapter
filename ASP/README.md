@@ -175,6 +175,23 @@ same clock, e.g. deleting rows older than seven local days. Cross-origin,
 allow the header in `Access-Control-Allow-Headers` wherever
 `X-JA-Version` is allowed. See contract B.2.4.
 
+Upload tracking (contract B.9) is opt-in: set `tracking_connection`,
+`tracking_table` (and optionally `tracking_ttl_hours`) on the uploads
+dictionary (or a `tracking` sub-dictionary with `connection`, `table`,
+`ttl_hours`) — the site creates the table (path primary key, `claimed` as
+an integer 0/1 flag, created-at; see contract B.9.1 for the CREATE TABLE
+examples) and the adapter never creates it. A tracked v3 upload inserts its row before
+answering `201` (a failed insert deletes the file and answers `500`) and
+the body gains `path` (`<folder>/<file>`); a write or batch body
+`"uploads": ["<path>", ...]` (1 to 50) claims those rows inside its
+transaction — an unknown or already-claimed path rolls everything back
+with `409 upload_unclaimed`, and `uploads` without tracking for the
+write's connection is `400 bad_request`. Each v3 upload also sweeps
+unclaimed files older than the TTL (24 hours by default; at most once per
+hour via Application state, at most 100 per sweep) without ever failing
+the upload. `created_at` is local server time (`"YYYY-MM-DD HH:MM:SS"`),
+like the idempotency rows. Without the tracking entries nothing changes.
+
 ### v3 responses
 
 - Read: `{ "data": [ ... ] }`, plus `"page": { "page", "size", "total" }` when paged, or `"page": { "page", "size", "hasMore" }` with `total=false` (no COUNT runs).
@@ -317,6 +334,8 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 - [ ] Missing file field is refused.
 - [ ] Unknown type is refused.
 - [ ] Missing type falls back to configured default type.
+- [ ] Upload tracking (with `tracking_connection`/`tracking_table` set and the table created): an accepted v3 upload inserts its row (path `<folder>/<file>`, unclaimed) and the body gains `path`; a write with `"uploads": ["<path>"]` claims the row in its transaction; an unknown or already-claimed path is `409 upload_unclaimed` with nothing written; `uploads` on a connection without tracking is `400 bad_request`; a keyed write with `uploads` replays without claiming twice.
+- [ ] Upload sweep: seed an old unclaimed row + file (and an old claimed row, a fresh unclaimed row, and a row pointing outside the folders), then upload once — the old unclaimed file and row are gone, the claimed and fresh rows stay, the outside row stays and is logged, and the upload still answers `201`.
 - [ ] Upload error shape is consistent (`{code:0,message:"upload refused"}` etc.).
 
 ### Transport / response checks

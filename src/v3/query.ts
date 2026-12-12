@@ -183,6 +183,8 @@ function idempotencyHeaders(
  * `options.idempotencyKey` the request carries an Idempotency-Key header
  * and the result gains `replayed` — true when the server answered the
  * stored response instead of running the write again (contract B.2.4).
+ * With `options.uploads` the body also carries the claimed upload paths,
+ * marked claimed in the same transaction (contract B.9).
  */
 export async function mutate(
   name: string,
@@ -190,10 +192,17 @@ export async function mutate(
   options?: MutateOptions,
 ): Promise<MutateResult> {
   const opts = options || {};
+  const payload: { name: string; params: QueryParams; uploads?: string[] } = {
+    name,
+    params: params || {},
+  };
+  if (opts.uploads !== undefined) {
+    payload.uploads = opts.uploads;
+  }
   const { body, replayed } = await sendWithReplay<MutateResult>({
     method: 'POST',
     url: queryEndpoint(),
-    body: JSON.stringify({ name, params: params || {} }),
+    body: JSON.stringify(payload),
     contentType: 'application/json; charset=utf-8',
     signal: opts.signal,
     timeout: opts.timeout,
@@ -247,17 +256,23 @@ export type BatchOptions = MutateOptions;
  * on the same connection; the auth hook runs for every step before anything
  * executes. Resolves with one result per step, in order. A failure rejects
  * with a JsonAdapterError whose `step` names the failing step when the failure
- * is tied to one, and the transaction is rolled back.
+ * is tied to one, and the transaction is rolled back. With `options.uploads`
+ * the body also carries the claimed upload paths, marked claimed in the same
+ * transaction (contract B.9).
  */
 export async function batch(
   steps: BatchStep[],
   options?: BatchOptions,
 ): Promise<MutateResult[]> {
   const opts = options || {};
+  const payload: { batch: BatchStep[]; uploads?: string[] } = { batch: steps };
+  if (opts.uploads !== undefined) {
+    payload.uploads = opts.uploads;
+  }
   const { body, replayed } = await sendWithReplay<{ results: MutateResult[] }>({
     method: 'POST',
     url: queryEndpoint(),
-    body: JSON.stringify({ batch: steps }),
+    body: JSON.stringify(payload),
     contentType: 'application/json; charset=utf-8',
     signal: opts.signal,
     timeout: opts.timeout,

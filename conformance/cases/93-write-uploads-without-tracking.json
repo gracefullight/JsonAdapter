@@ -1,0 +1,26 @@
+{
+  "name": "93-write-uploads-without-tracking",
+  "description": "A write on the `other` connection (no tracking configured for it) carrying `uploads` is 400 bad_request and nothing runs (contract B.9): the tracking table lives on main, so other cannot claim.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "body": {
+      "name": "insertUserOther",
+      "params": {
+        "name": "eve",
+        "age": 22,
+        "status": "active"
+      },
+      "uploads": ["images/seeded-photo.png"]
+    }
+  },
+  "expect": {
+    "status": 400,
+    "body": {
+      "type": "about:blank",
+      "title": "Bad request",
+      "status": 400,
+      "code": "bad_request"
+    }
+  }
+}

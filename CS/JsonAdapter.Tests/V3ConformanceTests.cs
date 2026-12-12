@@ -59,6 +59,7 @@ public sealed class V3ConformanceTests
         // request headers itself, so repeat/after steps can run against the
         // same adapter and observe the state the first request left behind.
         // Reseed once, before the first step only.
+        ResetSweepGate();
         var probe = new JsonAdapterFactory(configureServices: _ => { });
         var dbFile = probe.DbFile;
         var otherFile = dbFile + ".other";
@@ -66,12 +67,65 @@ public sealed class V3ConformanceTests
         Reseed(dbFile);
         Reseed(otherFile);
 
+        // Generated upload paths captured from earlier steps of this case,
+        // by "<folder>|<extension>", so a later exact expectation can name
+        // the file an earlier upload stored (contract B.9).
+        var generatedPaths = new Dictionary<string, string>(StringComparer.Ordinal);
+        JsonNode? SubstituteGenerated(JsonNode? node)
+        {
+            // Work on a deep clone: a JsonNode that already has a parent
+            // cannot be reassigned into another slot, and mutating the
+            // parsed case would corrupt later steps.
+            node = node?.DeepClone();
+            if (node is JsonObject obj)
+            {
+                foreach (var key in obj.Select(pair => pair.Key).ToList())
+                {
+                    obj[key] = SubstituteGenerated(obj[key]);
+                }
+                return obj;
+            }
+            if (node is JsonArray arr)
+            {
+                for (var i = 0; i < arr.Count; i++)
+                {
+                    arr[i] = SubstituteGenerated(arr[i]);
+                }
+                return arr;
+            }
+            if (node is JsonValue value && value.TryGetValue(out string? text) && text is not null
+                && text.Contains("$GENERATED_", StringComparison.Ordinal))
+            {
+                // The token may be embedded ("doc/$GENERATED_DOC_TXT"):
+                // replace it with the captured path's file name.
+                var replaced = System.Text.RegularExpressions.Regex.Replace(
+                    text,
+                    @"\$GENERATED_([A-Za-z0-9]+)_([A-Za-z0-9]+)",
+                    match =>
+                    {
+                        var key = match.Groups[1].Value.ToLowerInvariant() + "|" + match.Groups[2].Value.ToLowerInvariant();
+                        if (generatedPaths.TryGetValue(key, out var captured))
+                        {
+                            var slash = captured.LastIndexOf('/');
+                            return slash < 0 ? captured : captured[(slash + 1)..];
+                        }
+                        return match.Value;
+                    });
+                if (replaced != text)
+                {
+                    return JsonValue.Create(replaced);
+                }
+            }
+            return node?.DeepClone();
+        }
+
         var uploadScratch = Path.Combine(Path.GetTempPath(), "ja_conf_uploads_" + Guid.NewGuid().ToString("N"));
         using var factory = new JsonAdapterFactory(
             configureServices: services => services.AddSingleton<IJsonAdapterAuth>(_ => new HeaderAuth()),
             extraConfig: BuildExtraConfig(dbFile, otherFile, uploadScratch),
             isolateConfig: true);
         using var client = factory.CreateClient();
+        SeedCaseUploads(caseJson, dbFile, uploadScratch);
 
         async Task RunStepAsync(JsonObject? request, JsonObject? expect, string label)
         {
@@ -82,6 +136,17 @@ public sealed class V3ConformanceTests
             using var httpRequest = BuildRequest(request);
             using var response = await client.SendAsync(httpRequest);
             var body = JsonNode.Parse(await response.Content.ReadAsStringAsync());
+            if (body is JsonObject bodyObject)
+            {
+                var generatedPath = (string?)bodyObject["path"];
+                var folderName = (string?)bodyObject["folder"];
+                var storedFile = (string?)bodyObject["file"];
+                if (!string.IsNullOrEmpty(generatedPath) && !string.IsNullOrEmpty(folderName) && !string.IsNullOrEmpty(storedFile))
+                {
+                    var extension = Path.GetExtension(storedFile).TrimStart('.');
+                    generatedPaths[folderName.ToLowerInvariant() + "|" + extension.ToLowerInvariant()] = generatedPath;
+                }
+            }
             if ((int)response.StatusCode != (int?)expect["status"])
             {
                 failures.Add($"{fileName} ({label}): status {(int)response.StatusCode}, expected {(int?)expect["status"]}; body {body}");
@@ -104,7 +169,8 @@ public sealed class V3ConformanceTests
                     }
                 }
             }
-            if (!Matches(expect["body"], body))
+            var expectedBody = SubstituteGenerated(expect["body"]?.DeepClone());
+            if (!Matches(expectedBody, body, generatedPaths))
             {
                 failures.Add($"{fileName} ({label}): body {body}, expected {expect["body"]}");
             }
@@ -129,6 +195,65 @@ public sealed class V3ConformanceTests
         }
 
         Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// Seeds a case's tracking rows (<c>seed_uploads</c>: path, claimed, and
+    /// an optional created_at — an old created_at drives the sweep without a
+    /// production seam) and its files in the scratch folders
+    /// (<c>seed_files</c>), so claim and sweep cases start from a known
+    /// uploads table (contract B.9). Rows go into the <c>main</c> database
+    /// the tracking connection names.
+    /// </summary>
+    private static void SeedCaseUploads(JsonObject caseJson, string dbFile, string uploadScratch)
+    {
+        if (caseJson["seed_uploads"] is JsonArray rows && rows.Count > 0)
+        {
+            using var connection = new SqliteConnection("Data Source=" + dbFile + ";Pooling=False");
+            connection.Open();
+            foreach (var rowNode in rows)
+            {
+                var row = rowNode!.AsObject();
+                var createdAt = (string?)row["created_at"] ?? DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                using var command = connection.CreateCommand();
+                command.CommandText = "INSERT INTO ja_uploads (path, claimed, created_at) VALUES ($path, $claimed, $created_at)";
+                var pathParam = command.CreateParameter();
+                pathParam.ParameterName = "$path";
+                pathParam.Value = (string?)row["path"] ?? "";
+                command.Parameters.Add(pathParam);
+                var claimedParam = command.CreateParameter();
+                claimedParam.ParameterName = "$claimed";
+                claimedParam.Value = (int?)row["claimed"] ?? 0;
+                command.Parameters.Add(claimedParam);
+                var createdParam = command.CreateParameter();
+                createdParam.ParameterName = "$created_at";
+                createdParam.Value = createdAt;
+                command.Parameters.Add(createdParam);
+                command.ExecuteNonQuery();
+            }
+        }
+        if (caseJson["seed_files"] is JsonArray files)
+        {
+            foreach (var fileNode in files)
+            {
+                var file = fileNode!.AsObject();
+                var dir = Path.Combine(uploadScratch, (string?)file["folder"] ?? "");
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, (string?)file["name"] ?? ""), "seeded");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Resets the upload sweep's once-per-interval gate (a static in
+    /// production) by reflection, so each case's sweep can run in this test
+    /// process without a production test seam (contract B.9.3).
+    /// </summary>
+    private static void ResetSweepGate()
+    {
+        var field = typeof(UploadHandler).GetField("LastSweep",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        field?.SetValue(null, DateTimeOffset.MinValue);
     }
 
     private static void Reseed(string path)
@@ -220,6 +345,15 @@ public sealed class V3ConformanceTests
                 config[$"JsonAdapter:Uploads:Folders:{folderName}:Url"] = (string?)folder["url"];
             }
             config["JsonAdapter:Uploads:DefaultType"] = (string?)uploads["default_type"];
+            if (uploads["tracking"] is JsonObject tracking)
+            {
+                config["JsonAdapter:Uploads:Tracking:Connection"] = (string?)tracking["connection"];
+                config["JsonAdapter:Uploads:Tracking:Table"] = (string?)tracking["table"];
+                if (tracking["ttl_hours"] is not null)
+                {
+                    config["JsonAdapter:Uploads:Tracking:TtlHours"] = tracking["ttl_hours"]!.ToString();
+                }
+            }
             foreach (var (typeName, typeNode) in uploads["types"]!.AsObject())
             {
                 var type = typeNode!.AsObject();
@@ -393,7 +527,7 @@ public sealed class V3ConformanceTests
         return Convert.FromBase64String((string?)file["bytes_base64"] ?? "");
     }
 
-    private static bool Matches(JsonNode? expected, JsonNode? actual)
+    private static bool Matches(JsonNode? expected, JsonNode? actual, IReadOnlyDictionary<string, string>? generatedPaths = null)
     {
         if (expected is JsonObject expectedObject && expectedObject.TryGetPropertyValue("$matcher", out var matcherNode))
         {
@@ -417,6 +551,60 @@ public sealed class V3ConformanceTests
                     && name[(dot + 1)..] == extension
                     && name[..dot].Length >= 8
                     && name[..dot].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+            }
+            if (matcher == "generatedUploadPath")
+            {
+                if (actual is not JsonValue pathValue || !pathValue.TryGetValue(out string? path) || path is null)
+                {
+                    return false;
+                }
+                var folder = (string?)expectedObject["folder"] ?? "";
+                var extension = (string?)expectedObject["extension"] ?? "";
+                var key = folder.ToLowerInvariant() + "|" + extension.ToLowerInvariant();
+                if (generatedPaths is not null && generatedPaths.TryGetValue(key, out var captured))
+                {
+                    return string.Equals(path, captured, StringComparison.Ordinal);
+                }
+                // Before any capture (a body that IS the upload response) the
+                // shape alone proves the matcher: <folder>/<hex>.<ext>.
+                var prefix = folder + "/";
+                if (!path.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                var tail = path[prefix.Length..];
+                var dot = tail.LastIndexOf('.');
+                return dot > 0
+                    && tail[..dot].Length >= 8
+                    && tail[..dot].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
+                    && tail[(dot + 1)..] == extension;
+            }
+            if (matcher == "falsy")
+            {
+                // claimed is an integer-like 0/1 column on every database
+                // (contract B.9.1); only falsiness is checked.
+                return actual is JsonValue falsyValue
+                    && (falsyValue.TryGetValue(out bool flag) && !flag
+                        || falsyValue.TryGetValue(out long number) && number == 0
+                        || falsyValue.TryGetValue(out string? text) && text == "0");
+            }
+            if (matcher == "truthy")
+            {
+                // claimed is an integer-like 0/1 column on every database
+                // (contract B.9.1); only truthiness is checked.
+                return actual is JsonValue truthyValue
+                    && (truthyValue.TryGetValue(out bool flag) && flag
+                        || truthyValue.TryGetValue(out long number) && number == 1
+                        || truthyValue.TryGetValue(out string? text) && text == "1");
+            }
+            if (matcher == "anyTimestamp")
+            {
+                // created_at is adapter-written "now" text (or a driver
+                // timestamp); only its presence is checked.
+                return actual is JsonValue timestampValue
+                    && (timestampValue.TryGetValue(out string? timestamp) && !string.IsNullOrEmpty(timestamp)
+                        || timestampValue.TryGetValue(out long _)
+                        || timestampValue.TryGetValue(out double _));
             }
             if (matcher == "generatedUrl")
             {
@@ -453,12 +641,12 @@ public sealed class V3ConformanceTests
             {
                 return false;
             }
-            return expectedObj.All(pair => actualObj.TryGetPropertyValue(pair.Key, out var value) && Matches(pair.Value, value));
+            return expectedObj.All(pair => actualObj.TryGetPropertyValue(pair.Key, out var value) && Matches(pair.Value, value, generatedPaths));
         }
         if (expected is JsonArray expectedArr)
         {
             return actual is JsonArray actualArr && actualArr.Count == expectedArr.Count
-                && expectedArr.Zip(actualArr).All(pair => Matches(pair.First, pair.Second));
+                && expectedArr.Zip(actualArr).All(pair => Matches(pair.First, pair.Second, generatedPaths));
         }
         if (expected is null)
         {

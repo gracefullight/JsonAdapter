@@ -73,8 +73,10 @@ final class V3ConformanceTest extends TestCase
     #[DataProvider('caseProvider')]
     public function testConformanceCase(string $file): void
     {
+        $this->generatedPaths = [];
         $this->reseed();
         $case = json_decode((string) file_get_contents($file), true, 512, JSON_THROW_ON_ERROR);
+        $this->seedCaseUploads($case);
         $this->runStep($case, $case['request'], $case['expect'] ?? null, basename($file));
 
         if (isset($case['repeat'])) {
@@ -82,6 +84,52 @@ final class V3ConformanceTest extends TestCase
         }
         if (isset($case['after'])) {
             $this->runStep($case, $case['after'], $case['expect_after'] ?? null, basename($file) . ' (after)');
+        }
+    }
+
+    /**
+     * Seeds a case's tracking rows (`seed_uploads`: path, claimed, and an
+     * optional created_at — an old created_at drives the sweep without a
+     * production seam) and its files in the scratch folders (`seed_files`),
+     * so claim and sweep cases start from a known uploads table (contract
+     * B.9). Rows go into the `main` database the tracking connection names.
+     */
+    private function seedCaseUploads(array $case): void
+    {
+        $rows = $case['seed_uploads'] ?? [];
+        if (is_array($rows) && $rows !== []) {
+            $pdo = new PDO('sqlite:' . $this->dbFile);
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $statement = $pdo->prepare('INSERT INTO ja_uploads (path, claimed, created_at) VALUES (?, ?, ?)');
+            foreach ($rows as $row) {
+                $createdAt = is_array($row) && isset($row['created_at']) && is_string($row['created_at'])
+                    ? $row['created_at']
+                    : gmdate('Y-m-d H:i:s');
+                $statement->execute([
+                    (string) ($row['path'] ?? ''),
+                    (int) ($row['claimed'] ?? 0),
+                    $createdAt,
+                ]);
+            }
+        }
+        $files = $case['seed_files'] ?? [];
+        if (is_array($files)) {
+            foreach ($files as $file) {
+                if (!is_array($file)) {
+                    continue;
+                }
+                $dir = $this->uploadScratch . DIRECTORY_SEPARATOR . (string) ($file['folder'] ?? '');
+                if (!is_dir($dir)) {
+                    mkdir($dir, 0777, true);
+                }
+                file_put_contents($dir . DIRECTORY_SEPARATOR . (string) ($file['name'] ?? ''), 'seeded');
+            }
+        }
+        // A fresh scratch per case must not inherit a sweep stamp: delete any
+        // stamp an earlier case sharing this run's scratch left behind would
+        // suppress the sweep cases (they need the sweep to run).
+        foreach (glob($this->uploadScratch . '/*/ja_sweep_stamp') ?: [] as $stamp) {
+            @unlink($stamp);
         }
     }
 
@@ -190,6 +238,9 @@ final class V3ConformanceTest extends TestCase
                 'default_type' => $uploads['default_type'] ?? 'document',
                 'types' => $uploads['types'] ?? [],
             ];
+            if (isset($uploads['tracking']) && is_array($uploads['tracking'])) {
+                $uploadConfig['tracking'] = $uploads['tracking'];
+            }
         }
 
         return [
@@ -208,9 +259,22 @@ final class V3ConformanceTest extends TestCase
         ];
     }
 
+    /** Generated upload paths captured from earlier steps of the current case. */
+    private array $generatedPaths = [];
+
     private function runStep(array $case, array $request, ?array $expect, string $label): array
     {
         [$status, $body, $contentType, $headers] = $this->dispatch($case, $request);
+        // Remember every generated upload path this case produced, by folder
+        // and extension, so a later step can name it (the sweep cases prove
+        // the triggering upload's own row survived its sweep).
+        if (is_array($body) && isset($body['path']) && is_string($body['path'])) {
+            $folder = is_string($body['folder'] ?? null) ? $body['folder'] : '';
+            $extension = is_string($body['file'] ?? null) ? substr(strrchr($body['file'], '.'), 1) : '';
+            $extension = ltrim($extension, '.');
+            $this->generatedPaths[$folder . '|' . $extension] = $body['path'];
+            $this->generatedPaths['file|' . $body['file']] = $body['file'];
+        }
         if ($expect === null) {
             return [$status, $body];
         }
@@ -227,7 +291,7 @@ final class V3ConformanceTest extends TestCase
                 self::assertSame($value, $actual, $label . ': header ' . $name);
             }
         }
-        self::assertMatches($expect['body'], $body, $label);
+        self::assertMatches($this->substituteGenerated($expect['body']), $body, $label);
         return [$status, $body];
     }
 
@@ -469,6 +533,38 @@ final class V3ConformanceTest extends TestCase
         return $out;
     }
 
+    /**
+     * Replaces "$GENERATED_<FOLDER>_<EXTENSION>" strings with the upload
+     * path captured from an earlier step of this case (contract B.9).
+     */
+    private function substituteGenerated(mixed $value): mixed
+    {
+        if (is_array($value)) {
+            $out = [];
+            foreach ($value as $key => $item) {
+                $out[$key] = $this->substituteGenerated($item);
+            }
+            return $out;
+        }
+        if (is_string($value) && str_contains($value, '$GENERATED_')) {
+            // The token may be embedded ("doc/$GENERATED_DOC_TXT"): replace
+            // it with the captured path's file name.
+            return preg_replace_callback(
+                '/\$GENERATED_([A-Za-z0-9]+)_([A-Za-z0-9]+)/',
+                function (array $match): string {
+                    $captured = $this->generatedPaths[strtolower($match[1]) . '|' . strtolower($match[2])] ?? null;
+                    if (!is_string($captured)) {
+                        return $match[0];
+                    }
+                    $slash = strrpos($captured, '/');
+                    return $slash === false ? $captured : substr($captured, $slash + 1);
+                },
+                $value,
+            ) ?? $value;
+        }
+        return $value;
+    }
+
     private function assertMatches(mixed $expected, mixed $actual, string $path): void
     {
         if (is_array($expected) && isset($expected['$matcher'])) {
@@ -490,6 +586,45 @@ final class V3ConformanceTest extends TestCase
                     return;
                 }
                 self::fail($path . ': expected a generated file name ending .' . $extension . ', got ' . json_encode($actual));
+            }
+            if ($kind === 'generatedUploadPath') {
+                $folder = (string) ($expected['folder'] ?? '');
+                $extension = (string) ($expected['extension'] ?? '');
+                $expectedPath = $this->generatedPaths[$folder . '|' . $extension] ?? null;
+                if (is_string($actual) && $expectedPath !== null && $actual === $expectedPath) {
+                    return;
+                }
+                // Before any capture (a body that IS the upload response),
+                // the shape alone proves the matcher: <folder>/<hex>.<ext>.
+                if (is_string($actual) && preg_match('/^' . preg_quote($folder, '/') . '\/[0-9a-f]{8,}\.' . preg_quote($extension, '/') . '$/', $actual) === 1) {
+                    return;
+                }
+                self::fail($path . ': expected the generated upload path for folder ' . $folder . ', got ' . json_encode($actual));
+            }
+            if ($kind === 'falsy') {
+                // claimed is an integer-like 0/1 column on every database
+                // (contract B.9.1); only falsiness is checked.
+                if ($actual === 0 || $actual === false || $actual === '0' || $actual === 0.0) {
+                    return;
+                }
+                self::fail($path . ': expected a falsy claimed value, got ' . json_encode($actual));
+            }
+            if ($kind === 'truthy') {
+                // claimed is an integer-like 0/1 column on every database
+                // (contract B.9.1); only truthiness is checked.
+                if ($actual === 1 || $actual === true || $actual === '1' || $actual === 1.0) {
+                    return;
+                }
+                self::fail($path . ': expected a truthy claimed value, got ' . json_encode($actual));
+            }
+            if ($kind === 'anyTimestamp') {
+                // created_at is adapter-written "now" text (or a driver
+                // timestamp); only its presence as a non-empty string/number
+                // is checked — the exact clock is volatile.
+                if ((is_string($actual) && $actual !== '') || is_int($actual) || is_float($actual)) {
+                    return;
+                }
+                self::fail($path . ': expected a timestamp value, got ' . json_encode($actual));
             }
             if ($kind === 'generatedUrl') {
                 $prefix = (string) ($expected['prefix'] ?? '');

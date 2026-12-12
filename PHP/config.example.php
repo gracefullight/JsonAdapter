@@ -228,6 +228,22 @@ return [
         ],
         // type hint used when the client sends no type
         'default_type' => 'document',
+        // Upload tracking for v3 (contract B.9): opt-in. The site creates
+        // the table in the named connection's database; a successful v3
+        // upload then inserts its row (path, unclaimed, now) before
+        // answering 201, the response gains a `path` field ("<folder>/<file>")
+        // a later write/batch claims with its top-level "uploads" array, and
+        // each v3 upload opportunistically sweeps unclaimed files older than
+        // ttl_hours (default 24; sweep interval and per-sweep bound are fixed
+        // by the contract). Without this block nothing changes: no `path`
+        // field, and a write carrying "uploads" is refused with 400.
+        //     CREATE TABLE ja_uploads (
+        //       path VARCHAR(512) NOT NULL PRIMARY KEY,
+        //       claimed TINYINT NOT NULL DEFAULT 0,
+        //       created_at TIMESTAMP NOT NULL
+        //     );
+        'tracking' => null,
+        // 'tracking' => ['connection' => 'main', 'table' => 'ja_uploads', 'ttl_hours' => 24],
         // rule groups keyed by the client type hint
         'types' => [
             'image' => [

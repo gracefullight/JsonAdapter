@@ -1,0 +1,70 @@
+{
+  "name": "91-write-unknown-upload-path",
+  "description": "A write claiming an unknown path answers 409 upload_unclaimed and nothing is written: the transaction rolls back (contract B.9). The after read proves the write never landed.",
+  "state": "seed",
+  "seed_uploads": [
+    {
+      "path": "images/real-photo.png",
+      "claimed": 0
+    }
+  ],
+  "request": {
+    "method": "POST",
+    "body": {
+      "name": "insertUser",
+      "params": {
+        "name": "eve",
+        "age": 22,
+        "status": "active"
+      },
+      "uploads": ["images/real-photo.png", "images/ghost.png"]
+    }
+  },
+  "expect": {
+    "status": 409,
+    "body": {
+      "type": "about:blank",
+      "title": "Upload not claimable",
+      "status": 409,
+      "code": "upload_unclaimed"
+    }
+  },
+  "after": {
+    "method": "GET",
+    "query": {
+      "name": "listUsers",
+      "params": {}
+    }
+  },
+  "expect_after": {
+    "status": 200,
+    "body": {
+      "data": [
+        {
+          "id": 1,
+          "name": "alice",
+          "age": 30,
+          "status": "active"
+        },
+        {
+          "id": 2,
+          "name": "bob",
+          "age": 40,
+          "status": "active"
+        },
+        {
+          "id": 3,
+          "name": "carol",
+          "age": 20,
+          "status": "inactive"
+        },
+        {
+          "id": 4,
+          "name": "dave",
+          "age": 50,
+          "status": "active"
+        }
+      ]
+    }
+  }
+}

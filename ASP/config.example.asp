@@ -226,6 +226,26 @@ Function JaConfig()
     types.Add "document", docType
 
     uploads.Add "types", types
+
+    ' Upload tracking for v3 (contract B.9): opt-in. The site creates the
+    ' table in the named connection's database; a successful v3 upload then
+    ' inserts its row (path, unclaimed, now) before answering 201, the
+    ' response gains a "path" field ("<folder>/<file>") a later write/batch
+    ' claims with its top-level "uploads" array, and each v3 upload
+    ' opportunistically sweeps unclaimed files older than the TTL (sweep
+    ' interval and per-sweep bound are fixed by the contract). Without these
+    ' entries nothing changes: no "path" field, and a write carrying
+    ' "uploads" is refused with 400.
+    '     CREATE TABLE ja_uploads (
+    '       path NVARCHAR(512) NOT NULL PRIMARY KEY,
+    '       claimed BIT NOT NULL DEFAULT 0,
+    '       created_at VARCHAR(19) NOT NULL
+    '     );
+    ' created_at is "YYYY-MM-DD HH:MM:SS" LOCAL server time (Classic ASP has
+    ' no reliable UTC clock; the sweep compares against the same clock).
+    '     uploads.Add "tracking_connection", "main"
+    '     uploads.Add "tracking_table", "ja_uploads"
+    '     uploads.Add "tracking_ttl_hours", 24
     cfg.Add "uploads", uploads
 
     Set JaConfig = cfg

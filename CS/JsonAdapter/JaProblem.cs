@@ -24,6 +24,7 @@ public static class JaProblem
         ["batch_failed"] = "Batch failed",
         ["idempotency_mismatch"] = "Idempotency mismatch",
         ["idempotency_in_progress"] = "Idempotency in progress",
+        ["upload_unclaimed"] = "Upload not claimable",
         ["too_large"] = "Upload too large",
         ["unsupported_type"] = "Unsupported type",
         ["server_error"] = "Server error",

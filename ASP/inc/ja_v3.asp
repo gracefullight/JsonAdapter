@@ -133,6 +133,28 @@ Function JaHandleQueryV3(config, method)
             Set JaHandleQueryV3 = result
             Exit Function
         End If
+        ' Upload claiming (contract B.9): the shape is checked before auth,
+        ' like the rest of the body; an explicit null is treated as absent.
+        ' Table resolution happens once the write's connection is known, in
+        ' JaV3RunWrite / JaV3RunBatch.
+        Dim uploadsPresent, uploadsValue, uploadsParsed, uploadsPaths, uploadsCount
+        uploadsPresent = False
+        uploadsPaths = Nothing
+        uploadsCount = 0
+        If payload.Exists("uploads") Then
+            JaAssign uploadsValue, payload("uploads")
+            If Not IsNull(uploadsValue) Then
+                Set uploadsParsed = JaV3ParseUploadsClaim(uploadsValue)
+                If Not uploadsParsed("ok") Then
+                    JaV3Result config, result, 400, "bad_request", "Bad request", "uploads must hold 1 to 50 non-empty string paths"
+                    Set JaHandleQueryV3 = result
+                    Exit Function
+                End If
+                uploadsPresent = True
+                uploadsPaths = uploadsParsed("paths")
+                uploadsCount = CLng(uploadsParsed("count"))
+            End If
+        End If
         If payload.Exists("batch") Then
             ' Batch write (contract B.2.3): dispatched before the single-write
             ' shape below, which keeps its existing rules unchanged.
@@ -150,14 +172,23 @@ Function JaHandleQueryV3(config, method)
                 Set JaHandleQueryV3 = result
                 Exit Function
             End If
-            Set body = JaV3RunBatch(config, batchValue)
+            Set body = JaV3RunBatch(config, batchValue, uploadsPresent, uploadsPaths, uploadsCount)
         Else
             If CStr(JaDictGet(payload, "name", "")) = "" Then
                 JaV3Result config, result, 400, "bad_request", "Bad request", "name is required"
                 Set JaHandleQueryV3 = result
                 Exit Function
             End If
-            Set body = JaV3RunWrite(config, CStr(JaDictGet(payload, "name", "")), JaDictGet(payload, "params", Nothing))
+            ' An unknown top-level field is refused, except the one the
+            ' claiming rules above accepted ("uploads").
+            Dim singleUnexpected
+            singleUnexpected = JaV3SingleUnexpectedField(payload)
+            If singleUnexpected <> "" Then
+                JaV3Result config, result, 400, "bad_request", "Bad request", "unexpected body field " & singleUnexpected
+                Set JaHandleQueryV3 = result
+                Exit Function
+            End If
+            Set body = JaV3RunWrite(config, CStr(JaDictGet(payload, "name", "")), JaDictGet(payload, "params", Nothing), uploadsPresent, uploadsPaths, uploadsCount)
         End If
         End If
     End If

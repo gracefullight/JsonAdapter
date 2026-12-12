@@ -268,8 +268,280 @@ Function JaHandleUploadV3(config)
         End If
     End If
 
+    ' Upload tracking (contract B.9): record the row before answering, so a
+    ' tracked file never exists without its row. A recording failure
+    ' deletes the file just stored and answers 500. A sweep failure is
+    ' logged and never fails the upload.
+    If JaUploadTrackingConfigured(config) Then
+        Dim trackedPath, recordErr
+        trackedPath = folderName & "/" & storedName
+        body.Add "path", trackedPath
+        recordErr = JaV3RecordUpload(config, trackedPath)
+        If recordErr <> "" Then
+            JaLog config, "v3 upload recording failed", recordErr
+            JaV3DeleteStoredUpload config, trackedPath
+            JaV3Result config, result, 500, "server_error", "Server error", "recording the upload failed"
+            Set JaHandleUploadV3 = result
+            Exit Function
+        End If
+        JaV3SweepUploads config
+    End If
+
     result.Add "status", 201
     result.Add "body", body
     Set JaHandleUploadV3 = result
+End Function
+
+' Inserts the tracking row (path, unclaimed, now) on the tracking
+' connection (contract B.9). Returns "" on success, the error text on
+' failure (the caller deletes the stored file and answers 500).
+Function JaV3RecordUpload(config, trackedPath)
+    Dim connStr, conn, cmd, resErr
+    JaV3RecordUpload = ""
+    On Error Resume Next
+    connStr = JaUploadTrackingConnectionString(config, JaUploadTrackingConnection(config))
+    If connStr = "" Then
+        JaV3RecordUpload = "uploads tracking connection is not configured"
+        Exit Function
+    End If
+    Set conn = Server.CreateObject("ADODB.Connection")
+    conn.Open connStr
+    If Err.Number <> 0 Then
+        JaV3RecordUpload = Err.Description
+        Err.Clear
+        Set conn = Nothing
+        On Error GoTo 0
+        Exit Function
+    End If
+    Set cmd = Server.CreateObject("ADODB.Command")
+    cmd.ActiveConnection = conn
+    cmd.CommandType = 1 ' adCmdText
+    cmd.CommandText = "INSERT INTO " & JaUploadTrackingTable(config) & " (path, claimed, created_at) VALUES (?, 0, ?)"
+    cmd.Parameters.Append JaCreateParam(cmd, "p", CStr(trackedPath))
+    cmd.Parameters.Append JaCreateParam(cmd, "c", JaV3IdempotencyCreatedAt())
+    cmd.Execute
+    If Err.Number <> 0 Then
+        resErr = Err.Description
+        Err.Clear
+        Set cmd = Nothing
+        conn.Close
+        Set conn = Nothing
+        On Error GoTo 0
+        JaV3RecordUpload = resErr
+        Exit Function
+    End If
+    On Error GoTo 0
+    Set cmd = Nothing
+    conn.Close
+    Set conn = Nothing
+End Function
+
+' Deletes the file a stored upload just wrote (recording failed, B.9),
+' resolving its path inside the configured folders first.
+Sub JaV3DeleteStoredUpload(config, trackedPath)
+    Dim targetPath
+    targetPath = JaV3ResolveUploadPath(config, CStr(trackedPath))
+    If targetPath <> "" Then
+        If JaFileExists(targetPath) Then
+            On Error Resume Next
+            Dim fso
+            Set fso = Server.CreateObject("Scripting.FileSystemObject")
+            fso.DeleteFile targetPath, False
+            If Err.Number <> 0 Then Err.Clear
+            Set fso = Nothing
+            On Error GoTo 0
+        End If
+    End If
+End Sub
+
+' The opportunistic unclaimed-file sweep (contract B.9.3): at most once per
+' fixed 1-hour interval (Application state here), delete unclaimed files
+' older than the time-to-live and their rows, at most 100 per sweep,
+' oldest first. Failures are logged and never fail the upload; one bad
+' row does not stop the sweep. The slot is claimed before the sweep runs,
+' so a failing sweep does not retry on every upload.
+Sub JaV3SweepUploads(config)
+    On Error Resume Next
+    Dim lastSweep, nowValue, due
+    lastSweep = Application("ja_uploads_last_sweep")
+    nowValue = Now()
+    due = True
+    If Not IsEmpty(lastSweep) Then
+        If Not IsNull(lastSweep) Then
+            If DateDiff("h", CDate(lastSweep), nowValue) < 1 Then due = False
+        End If
+    End If
+    If Not due Then
+        On Error GoTo 0
+        Exit Sub
+    End If
+    Application.Lock
+    If Err.Number <> 0 Then Err.Clear
+    Application("ja_uploads_last_sweep") = nowValue
+    If Err.Number <> 0 Then Err.Clear
+    Application.Unlock
+    If Err.Number <> 0 Then Err.Clear
+    On Error GoTo 0
+
+    On Error Resume Next
+    Dim connStr, conn, cmd, rs, pathCount, paths, i
+    connStr = JaUploadTrackingConnectionString(config, JaUploadTrackingConnection(config))
+    If connStr = "" Then
+        On Error GoTo 0
+        Exit Sub
+    End If
+    Set conn = Server.CreateObject("ADODB.Connection")
+    conn.Open connStr
+    If Err.Number <> 0 Then
+        JaLog config, "v3 upload sweep failed", Err.Description
+        Err.Clear
+        Set conn = Nothing
+        On Error GoTo 0
+        Exit Sub
+    End If
+    Set cmd = Server.CreateObject("ADODB.Command")
+    cmd.ActiveConnection = conn
+    cmd.CommandType = 1 ' adCmdText
+    cmd.CommandText = "SELECT path FROM " & JaUploadTrackingTable(config) & " WHERE claimed = 0 AND created_at < ? ORDER BY created_at ASC"
+    cmd.Parameters.Append JaCreateParam(cmd, "cutoff", JaV3SweepCutoff(config))
+    Set rs = cmd.Execute
+    If Err.Number <> 0 Then
+        JaLog config, "v3 upload sweep failed", Err.Description
+        Err.Clear
+        Set cmd = Nothing
+        conn.Close
+        Set conn = Nothing
+        On Error GoTo 0
+        Exit Sub
+    End If
+    pathCount = 0
+    ReDim paths(99)
+    Do While Not rs.EOF
+        If pathCount >= 100 Then Exit Do
+        Dim pathVal
+        JaAssign pathVal, rs.Fields(0).Value
+        paths(pathCount) = CStr(pathVal)
+        pathCount = pathCount + 1
+        rs.MoveNext
+        If Err.Number <> 0 Then
+            Err.Clear
+            Exit Do
+        End If
+    Loop
+    rs.Close
+    Set rs = Nothing
+    Set cmd = Nothing
+    On Error GoTo 0
+
+    For i = 0 To pathCount - 1
+        JaV3SweepOne config, conn, CStr(paths(i))
+    Next
+    conn.Close
+    Set conn = Nothing
+End Sub
+
+' One sweep row: resolve inside the folders, delete the file, then the row.
+' A path outside the folders is logged and skipped, never followed, and
+' its row is left in place.
+Sub JaV3SweepOne(config, conn, trackedPath)
+    Dim targetPath
+    targetPath = JaV3ResolveUploadPath(config, CStr(trackedPath))
+    If targetPath = "" Then
+        JaLog config, "v3 upload sweep skipped a path outside the upload folders", CStr(trackedPath)
+        Exit Sub
+    End If
+    Dim deleteErr
+    deleteErr = ""
+    If JaFileExists(targetPath) Then
+        On Error Resume Next
+        Dim fso
+        Set fso = Server.CreateObject("Scripting.FileSystemObject")
+        fso.DeleteFile targetPath, False
+        If Err.Number <> 0 Then
+            deleteErr = Err.Description
+            Err.Clear
+        End If
+        Set fso = Nothing
+        On Error GoTo 0
+    End If
+    If deleteErr <> "" Then
+        JaLog config, "v3 upload sweep could not delete a file", CStr(trackedPath) & ": " & deleteErr
+        Exit Sub
+    End If
+    JaV3DeleteTrackingRow conn, CStr(trackedPath), JaUploadTrackingTable(config)
+End Sub
+
+' Deletes one tracking row (claimed rows are never selected by the sweep).
+Sub JaV3DeleteTrackingRow(conn, trackedPath, tableValue)
+    Dim cmd
+    Set cmd = Server.CreateObject("ADODB.Command")
+    cmd.ActiveConnection = conn
+    cmd.CommandType = 1 ' adCmdText
+    cmd.CommandText = "DELETE FROM " & CStr(tableValue) & " WHERE path = ? AND claimed = 0"
+    cmd.Parameters.Append JaCreateParam(cmd, "p", CStr(trackedPath))
+    On Error Resume Next
+    cmd.Execute , , 128 ' adExecuteNoRecords
+    If Err.Number <> 0 Then Err.Clear
+    On Error GoTo 0
+    Set cmd = Nothing
+End Sub
+
+' The sweep cutoff in the same "YYYY-MM-DD HH:MM:SS" shape the tracking
+' rows are written with (LOCAL server time, like JaV3IdempotencyCreatedAt).
+Function JaV3SweepCutoff(config)
+    Dim cutoffDate
+    cutoffDate = DateAdd("h", -CLng(JaUploadTrackingTtlHours(config)), Now())
+    JaV3SweepCutoff = Year(cutoffDate) & "-" & Right("0" & Month(cutoffDate), 2) & "-" & Right("0" & Day(cutoffDate), 2) & _
+        " " & Right("0" & Hour(cutoffDate), 2) & ":" & Right("0" & Minute(cutoffDate), 2) & ":" & Right("0" & Second(cutoffDate), 2)
+End Function
+
+' Resolves a tracking row's path (<folder>/<file>) to a filesystem path
+' inside the configured upload folders, or "" when it points elsewhere
+' (contract B.9.3): the folder name must be configured and the file name a
+' plain name resolving directly inside that folder's directory. The
+' parent folder is compared as a normalized absolute path (GetAbsolutePath-
+' Name through the FSO), so a ".." segment never resolves inside.
+Function JaV3ResolveUploadPath(config, trackedPath)
+    Dim slashPos, folderName, fileName, uploads, folders, folderDef, folderDir
+    JaV3ResolveUploadPath = ""
+    slashPos = InStr(1, CStr(trackedPath), "/", vbBinaryCompare)
+    If slashPos <= 1 Then Exit Function
+    folderName = Left(CStr(trackedPath), slashPos - 1)
+    fileName = Mid(CStr(trackedPath), slashPos + 1)
+    If fileName = "" Then Exit Function
+    If InStr(1, fileName, "/", vbBinaryCompare) > 0 Then Exit Function
+    If InStr(1, fileName, "\", vbBinaryCompare) > 0 Then Exit Function
+    If Not config.Exists("uploads") Then Exit Function
+    Set uploads = config("uploads")
+    If Not JaIsDict(uploads) Then Exit Function
+    If Not uploads.Exists("folders") Then Exit Function
+    Set folders = uploads("folders")
+    If Not JaIsDict(folders) Then Exit Function
+    If Not folders.Exists(folderName) Then Exit Function
+    Set folderDef = folders(folderName)
+    folderDir = CStr(JaDictGet(folderDef, "dir", ""))
+    If folderDir = "" Then Exit Function
+    Dim fso, rootPath, targetPath, parentPath
+    Set fso = Server.CreateObject("Scripting.FileSystemObject")
+    On Error Resume Next
+    rootPath = fso.GetAbsolutePathName(folderDir)
+    If Err.Number <> 0 Then
+        Err.Clear
+        Set fso = Nothing
+        On Error GoTo 0
+        Exit Function
+    End If
+    targetPath = fso.GetAbsolutePathName(rootPath & "\" & fileName)
+    If Err.Number <> 0 Then
+        Err.Clear
+        Set fso = Nothing
+        On Error GoTo 0
+        Exit Function
+    End If
+    parentPath = fso.GetParentFolderName(targetPath)
+    Set fso = Nothing
+    On Error GoTo 0
+    If LCase(CStr(parentPath)) <> LCase(CStr(rootPath)) Then Exit Function
+    JaV3ResolveUploadPath = CStr(targetPath)
 End Function
 %>

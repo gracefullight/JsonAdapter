@@ -489,6 +489,12 @@ Cache-Control: no-store
 }
 ```
 
+A write body MAY also carry a top-level `"uploads": ["<path>", ...]` field that
+claims previously uploaded files in the same transaction as the write (B.9):
+1 to 50 paths, each the exact `path` value an upload response returned. While
+the field is absent the request runs exactly as before. The full claim and
+cleanup rules are in B.9.
+
 The configured query MUST declare `kind: write` (or equivalent). A write query
 called with `GET` is refused with `405 wrong_method`. A POST whose `Content-Type`
 is not `application/json` (or a JSON media type with that base type) is refused
@@ -560,7 +566,9 @@ entity tracking; the client sends plain write steps, in order.
   `{ "name": "...", "params": { ... }, "expect": { "affected": n } }`
   (`params` and `expect` are optional; a step with no `expect` accepts any
   affected count). A body that carries `batch` MUST NOT also carry `name` or
-  `params` at the top level — that is `400 bad_request`.
+  `params` at the top level — that is `400 bad_request`. A batch body MAY also
+  carry a top-level `"uploads": ["<path>", ...]` (1 to 50 paths), claimed inside
+  the batch transaction exactly like a single write (B.9).
 - The batch holds **1 to 50 steps**. The bound is fixed by this contract; there
   is no setting for it. Zero steps or more than 50 is `400 bad_request`.
 
@@ -726,7 +734,8 @@ Flow for a keyed request:
    validates every step first, B.2.3), and the adapter computes a request
    **fingerprint** covering: the query name or the ordered batch step names,
    the client parameter values (batch `$insertId` references and `expect`
-   values included), and the **server-supplied parameter values** bound for
+   values included), the claimed `uploads` paths when the body carries them
+   (B.9), and the **server-supplied parameter values** bound for
    this request — so one user can never replay another user's stored response.
    The fingerprint is adapter-defined and opaque (a hash of a canonical
    encoding in PHP/.NET/JSP; Classic ASP MAY store the canonical text itself
@@ -875,7 +884,9 @@ A v3 query definition MUST declare:
 
 The connection a query names MAY declare an idempotency table for keyed writes
 (B.2.4) — the name of a table the site created in that connection's database,
-in the adapter's config idiom for that connection.
+in the adapter's config idiom for that connection. An upload tracking table
+(B.9) is declared in the adapter's upload configuration instead: it names the
+one connection whose database holds the table, so it is not per-query.
 
 Rules:
 
@@ -1180,6 +1191,7 @@ that code in every adapter, on the query and upload endpoints alike:
 | `batch_failed` | `Batch failed` |
 | `idempotency_mismatch` | `Idempotency mismatch` |
 | `idempotency_in_progress` | `Idempotency in progress` |
+| `upload_unclaimed` | `Upload not claimable` |
 | `too_large` | `Upload too large` |
 | `unsupported_type` | `Unsupported type` |
 | `server_error` | `Server error` |
@@ -1196,6 +1208,7 @@ Error mapping:
 | 409 | `batch_failed` | a batch step's `expect.affected` differed from the actual affected count, or a step referenced the insert id of a step that reported none; the whole transaction was rolled back (B.2.3) |
 | 409 | `idempotency_mismatch` | the `Idempotency-Key` was already used with a different request fingerprint; the stored body is never returned (B.2.4) |
 | 409 | `idempotency_in_progress` | another request with the same `Idempotency-Key` is still running and has not committed yet; the client should retry later (B.2.4) |
+| 409 | `upload_unclaimed` | a write/batch `uploads` path is unknown to the tracking table or already claimed; nothing was written — the whole transaction rolled back (B.9) |
 | 413 | `too_large` | upload exceeds configured size limit |
 | 415 | `unsupported_type` | non-JSON `Content-Type` for a v3 write body, or upload content type/extension not allowed / content sniffing rejects the file |
 | 500 | `server_error` | unexpected/internal failure |
@@ -1516,12 +1529,181 @@ Cache-Control: no-store
   "file": "f3a1c2.png",
   "folder": "images",
   "size": 12345,
-  "url": "https://cdn.example.com/images/f3a1c2.png"
+  "url": "https://cdn.example.com/images/f3a1c2.png",
+  "path": "images/f3a1c2.png"
 }
 ```
 
 `url` is included when the adapter can produce a safe public URL; otherwise it
 is omitted.
+
+`path` — the exact value a later write or batch claims with its top-level
+`uploads` field (B.2.2/B.2.3, below) — is included **only when upload tracking
+is configured** (below). It is the configured folder name and the generated
+file name joined by one `/` (`<folder>/<file>`), never a filesystem path and
+never the `url`. While tracking is not configured the success body is exactly
+as before.
+
+#### B.9.1. Upload tracking (opt-in)
+
+An upload and the write that stores its path are two requests. When the write
+fails, or never comes, the file would stay on disk forever with nothing
+knowing it is unused. Tracking ties the two together: the upload records the
+file, the write that uses it claims it, and a periodic sweep removes what
+nobody claimed. It is **opt-in**: a site that configures no tracking behaves
+exactly as today (no `path` field, no rows, writes carrying `uploads` refused).
+
+The site creates a tracking table in its application database and names it,
+with its connection, in the adapter's upload configuration — one config idiom
+per adapter, the same concept:
+
+- PHP: `uploads.tracking` — `{ "connection": "main", "table":
+  "ja_uploads", "ttl_hours": 24 }` (the `connection` key names a `hosts`
+  entry).
+- .NET: `Uploads.Tracking` — `{ "Connection": "main", "Table": "ja_uploads",
+  "TtlHours": 24 }` (the connection is a `V3.Connections` name).
+- JSP: `uploads.tracking` — `{ "connection": "main", "table": "ja_uploads",
+  "ttl_hours": 24 }` (the connection is a host name).
+- Classic ASP: the uploads dictionary carries `tracking_connection`,
+  `tracking_table` and `tracking_ttl_hours` entries (or a `tracking`
+  dictionary with `connection`, `table`, `ttl_hours`).
+
+The table name MUST match
+`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$` (a plain or
+schema-qualified identifier), exactly like the idempotency table: a
+configured name that does not match is `500 server_error` when a tracking
+operation runs, and the configuration check reports it. The tracking table
+MUST live on the connection the tracking configuration names; a write on any
+other connection cannot claim from it (below). The adapter never creates the
+table.
+
+The table (the site creates it; column names are fixed by this contract):
+
+| Column | Meaning |
+| --- | --- |
+| `path` | the stored path (`<folder>/<file>`, the upload response's `path` value); the primary key |
+| `claimed` | `0` while unclaimed, `1` once a write has claimed it — an integer-like 0/1 column on every database (never a native boolean), and every tracking statement uses only the literals `0` and `1` |
+| `created_at` | when the upload was recorded (UTC) |
+
+```sql
+-- MySQL
+CREATE TABLE ja_uploads (
+  path VARCHAR(512) NOT NULL PRIMARY KEY,
+  claimed TINYINT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP NOT NULL
+);
+
+-- PostgreSQL
+CREATE TABLE ja_uploads (
+  path VARCHAR(512) PRIMARY KEY,
+  claimed SMALLINT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+-- SQL Server
+CREATE TABLE ja_uploads (
+  path NVARCHAR(512) NOT NULL PRIMARY KEY,
+  claimed BIT NOT NULL DEFAULT 0,
+  created_at DATETIME2 NOT NULL
+);
+
+-- SQLite
+CREATE TABLE ja_uploads (
+  path TEXT PRIMARY KEY,
+  claimed INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+```
+
+`ttl_hours` is the time-to-live for unclaimed files (B.9.3): the site MAY set
+it in the tracking configuration; the default is 24 hours. A non-positive or
+non-numeric value is a configuration error (the configuration check reports
+it; at request time it is treated as the default rather than failing uploads
+or writes).
+
+When tracking is configured, a successful v3 upload inserts its row
+(`path`, not claimed, now) **before** answering `201`. If the insert fails,
+the adapter deletes the file it just stored and answers `500 server_error`:
+a tracked file must never exist without its row. (The insert runs on the
+tracking connection, outside any write — an upload has no write transaction.)
+
+#### B.9.2. Claiming uploads in a write or batch
+
+A v3 write body and a v3 batch body MAY carry a top-level
+`"uploads": ["<path>", ...]` — 1 to 50 paths, each the exact `path` value an
+upload response returned (B.2.2/B.2.3). While the field is absent the request
+runs exactly as before. The adapter then:
+
+- validates the shape before anything runs: `uploads` MUST be a JSON array of
+  1 to 50 non-empty strings; duplicates collapse (claiming the same path
+  twice in one request is one claim). Anything else is `400 bad_request`.
+- refuses with `400 bad_request` when tracking is not configured for the
+  write's connection — the tracking configuration names a different
+  connection than the write's, or no tracking is configured at all: the
+  caller asked to claim files the server cannot tie to this write.
+- runs the write exactly as before, and marks those rows claimed **inside the
+  same transaction** as the write or the batch, after the write's statements.
+  A single write carrying `uploads` runs in a transaction like a keyed write
+  does (B.2.4), even without an idempotency key. The claim is verified by its
+  effect: one `UPDATE … SET claimed = 1 WHERE claimed = 0 AND path IN (…)` over
+  the deduplicated paths must affect exactly as many rows as there are paths —
+  if any path is unknown or already claimed it affects fewer, nothing is
+  written, the transaction rolls back (the write's effects included) and the
+  adapter answers `409 upload_unclaimed` (title `Upload not claimable`). A
+  batch claim failure rolls the whole batch back the same way; it is not tied
+  to one step, so it carries no `step` field. A database error while claiming
+  (missing table, broken connection) rolls back and answers `500
+  server_error`, never a partial claim.
+- keeps idempotency working: a keyed write or batch carrying `uploads`
+  claims inside the same transaction as the key row, and the fingerprint
+  covers `uploads` (B.2.4) — a replay answers the stored body without
+  claiming twice (the rows are already claimed), and the same key with
+  different `uploads` is `409 idempotency_mismatch`, never a second claim.
+
+A failed write (database error, failed `expect.affected`, auth refusal)
+leaves the named files unclaimed, so the caller may fix the write and retry
+with the same paths — until the sweep removes them (B.9.3). Claiming does not
+check that the file still exists on disk; the row is the record.
+
+#### B.9.3. Cleaning up unclaimed files (the sweep)
+
+No always-on component runs: on a v3 upload request, when tracking is
+configured, the adapter opportunistically sweeps unclaimed files older than
+the time-to-live. The sweep is opportunistic and bounded:
+
+- At most once per interval: the adapter remembers the last sweep time where
+  its platform allows — Application state in Classic ASP, a static in .NET
+  and JSP, a small timestamp file beside the uploads in PHP (one file,
+  `ja_sweep_stamp` in the first configured upload folder's directory). The
+  interval is fixed by this contract at **1 hour**; there is no setting for
+  it. A sweep that fails to record its time (unwritable stamp location)
+  simply does not run that time.
+- At most **100 files per sweep** (fixed by this contract; no setting). The
+  adapter selects unclaimed rows older than `ttl_hours` (oldest first, at
+  most the bound), deletes each file, then deletes its row. No tracking
+  statement uses a SQL row limit (`LIMIT` is a syntax error on SQL Server
+  and Oracle): the sweep reads at most 100 rows in client code.
+- Deleting stays inside the configured upload folders: the row's `path` is
+  `<folder>/<file>`; the adapter resolves the folder name against the
+  configured folders and the file name against the folder directory (a
+  resolved path must sit directly inside that directory — no separators, no
+  `..`). A row whose path does not resolve inside a configured folder is
+  logged and skipped, never followed, and its row is left in place (the next
+  sweep retries it the same way). A claimed row is never selected.
+- A sweep failure (database error, one undeletable file) is logged and never
+  fails the upload that triggered it; the upload proceeds exactly as it
+  would without tracking. One bad row does not stop the rest of the sweep.
+- A file that is already gone from disk is not an error: its row is deleted.
+- The sweep runs on the tracking connection with its own short transaction
+  per row handled, never inside the upload's own recording.
+
+Because uploads are the trigger, cleanup cadence follows upload traffic: a
+site with no uploads runs no sweep. Sites needing a guaranteed cadence MAY
+call the upload endpoint periodically with the site's own credentials.
+
+v2 uploads never record, claim, or sweep: tracking is a v3 feature, and a v2
+upload on a tracking-configured site stores its file without a row, exactly
+as today.
 
 Error examples:
 
@@ -1577,6 +1759,9 @@ every adapter:
   reports it instead of letting a binding be overwritten silently.
 - A configured idempotency table name and the paging dialect have valid
   values.
+- A configured upload tracking table name is a valid identifier, its
+  connection exists, and its `ttl_hours` (when set) is a positive number
+  (B.9.1).
 
 Where the check runs is adapter-defined, but per-request behaviour never
 changes: a valid query keeps working while another is broken, and a broken
@@ -1602,5 +1787,7 @@ no new settings, environment variables or switches.
 10. Emit `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response.
 11. Batch writes (B.2.3): accept `{ "batch": [...] }` with 1–50 steps and no top-level `name`/`params`; every step must be a `kind: write` query on one shared connection; run the auth hook per step and validate every step's parameters (server/array parameters and `$insertId` references included) before the transaction starts; then run all steps in order in one transaction, bind each `$insertId` reference to the earlier step's insert id, roll back on any database error, failed `expect.affected`, or missing referenced insert id, and commit or roll back on every path — never leaving a transaction open. Failed expectations answer `409 batch_failed`; every batch failure tied to one step carries its zero-based `step` index.
 12. Configuration check: provide one validation routine checking every v3 query definition ahead of requests (kind/sql/connection, placeholder and declaration agreement ignoring `::` casts, params/server_params/array_params overlap rules, `{filters}` marker rules for reads and writes, filter column identifiers, engine-generated `ja_*` name collisions, idempotency table name and paging dialect) and returning the complete list of problems (query name plus a plain sentence each); run it at application start (logged, never fatal), as an exit-code script, or once per application start as the adapter's idiom requires — per-request behaviour never changes.
-13. Idempotency keys (B.2.4): a v3 write/batch `POST` may carry `Idempotency-Key` (1–128 visible ASCII, else `400 bad_request`); reads ignore it and uploads refuse it with `400`. The connection's configured idempotency table (identifier pattern, else `500 server_error` when a keyed request arrives; absent, `400 bad_request` and nothing runs) stores the key with a fingerprint covering the query/step names, client parameters (with batch `$insertId` references and `expect` values) and the bound server-supplied values. Run the auth hook first on every request, replays included. In one transaction on the write's connection: insert the key row, run the write/batch, store the success body, commit — any failure rolls back and leaves no key. A repeat with the same fingerprint answers the stored body with `Idempotency-Replayed: true` and runs nothing; a different fingerprint answers `409 idempotency_mismatch` and never the stored body. When the key insert fails, roll back and look the key up to decide replay / mismatch / `409 idempotency_in_progress` instead of trusting driver duplicate-key codes; no row found means answer the original error. The adapter never creates or cleans the table.
+13. Idempotency keys (B.2.4): a v3 write/batch `POST` may carry `Idempotency-Key` (1–128 visible ASCII, else `400 bad_request`); reads ignore it and uploads refuse it with `400`. The connection's configured idempotency table (identifier pattern, else `500 server_error` when a keyed request arrives; absent, `400 bad_request` and nothing runs) stores the key with a fingerprint covering the query/step names, client parameters (with batch `$insertId` references and `expect` values), any `uploads`, and the bound server-supplied values. Run the auth hook first on every request, replays included. In one transaction on the write's connection: insert the key row, run the write/batch, store the success body, commit — any failure rolls back and leaves no key. A repeat with the same fingerprint answers the stored body with `Idempotency-Replayed: true` and runs nothing; a different fingerprint answers `409 idempotency_mismatch` and never the stored body. When the key insert fails, roll back and look the key up to decide replay / mismatch / `409 idempotency_in_progress` instead of trusting driver duplicate-key codes; no row found means answer the original error. The adapter never creates or cleans the table.
 14. Body reads and batch reads (B.2.5/B.2.6): accept `{ "read": { ... } }` and `{ "reads": [ entry, ... ] }` (1–20 entries) on the query endpoint's `POST`, with real JSON types for `params`/`filter`/`page`/`size`/`total` and the same validation, authorization, responses and errors as the GET read. A body carries exactly one of `read`, `reads`, `batch`, `name` — any combination (or none, or `uploads` beside `read`/`reads`) is `400 bad_request`; `Idempotency-Key` is ignored. A write query named in `read`/`reads` is `405 wrong_method` (a read query as a single write stays `405` too). The auth hook runs per read with operation `read`, `is_write` false and `method` `POST` — document that hooks must key on the operation, not the method. Batch-read entries are independent (no transaction across entries): each is authorized, validated and run on its own in order, and the response is `200 { "results": [ { "status": n, "body": ... }, ... ] }` with that entry's problem body on failure; only a malformed envelope (not an array, 0 or more than 20 entries, a non-object entry) is a whole-request `400`.
+15. Upload tracking and claiming (B.9): opt-in via the upload configuration naming the tracking table and its connection (identifier pattern, else `500 server_error` when a tracking operation runs; the configuration check reports it, a missing connection, and a non-positive `ttl_hours`). A tracked v3 upload inserts its row before answering `201` (delete the file and answer `500` when the insert fails) and its success body gains `path` (`<folder>/<file>`); untracked uploads and v2 uploads are unchanged. A write/batch body `uploads` (1–50 non-empty strings, duplicates collapse, else `400 bad_request`) claims inside the write's transaction — a single write with `uploads` runs in a transaction like a keyed write — verifying by affected count: unknown or already-claimed paths roll everything back with `409 upload_unclaimed` (title `Upload not claimable`, no `step` for batches); tracking absent or on another connection is `400 bad_request`. Keyed writes claim in the key transaction and cover `uploads` in the fingerprint, so replays never claim twice.
+16. Unclaimed cleanup (B.9.3): on a v3 upload, at most once per fixed 1-hour interval (Application state in Classic ASP, a static in .NET/JSP, a stamp file beside the uploads in PHP), delete at most 100 unclaimed rows older than `ttl_hours` (default 24) and their files, oldest first. Resolve each row's path inside the configured folders before unlinking (directly inside the folder directory; a row pointing elsewhere is logged and skipped, never followed); a missing file still loses its row. A sweep failure is logged and never fails the upload; no always-on component exists.

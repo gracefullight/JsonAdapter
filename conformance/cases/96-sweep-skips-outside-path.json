@@ -1,0 +1,89 @@
+{
+  "name": "96-sweep-skips-outside-path",
+  "description": "A tracking row whose path points outside the configured upload folders is logged and skipped by the sweep, never followed (contract B.9.3): an old unclaimed row naming a path outside every folder stays in place while a normal old unclaimed row is removed; the triggering upload still answers 201.",
+  "state": "seed",
+  "seed_uploads": [
+    {
+      "path": "../outside-secret.txt",
+      "claimed": 0,
+      "created_at": "2020-01-01 00:00:00"
+    },
+    {
+      "path": "images/old-unclaimed.png",
+      "claimed": 0,
+      "created_at": "2020-01-01 00:00:00"
+    }
+  ],
+  "seed_files": [
+    {
+      "folder": "images",
+      "name": "old-unclaimed.png"
+    }
+  ],
+  "request": {
+    "method": "POST",
+    "upload": {
+      "fields": {
+        "folder": "doc",
+        "type": "document"
+      },
+      "file": {
+        "name": "note.txt",
+        "content_type": "text/plain",
+        "bytes_base64": "aGVsbG8="
+      }
+    }
+  },
+  "expect": {
+    "status": 201,
+    "body": {
+      "file": {
+        "$matcher": "generatedFileName",
+        "extension": "txt"
+      },
+      "folder": "doc",
+      "size": 5,
+      "url": {
+        "$matcher": "generatedUrl",
+        "prefix": "/storage/doc/"
+      },
+      "path": {
+        "$matcher": "generatedUploadPath",
+        "folder": "doc",
+        "extension": "txt"
+      }
+    }
+  },
+  "after": {
+    "method": "GET",
+    "query": {
+      "name": "listUploads",
+      "params": {}
+    }
+  },
+  "expect_after": {
+    "status": 200,
+    "body": {
+      "data": [
+        {
+          "path": "../outside-secret.txt",
+          "claimed": {
+            "$matcher": "falsy"
+          },
+          "created_at": {
+            "$matcher": "anyTimestamp"
+          }
+        },
+        {
+          "path": "doc/$GENERATED_DOC_TXT",
+          "claimed": {
+            "$matcher": "falsy"
+          },
+          "created_at": {
+            "$matcher": "anyTimestamp"
+          }
+        }
+      ]
+    }
+  }
+}

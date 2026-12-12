@@ -29,6 +29,52 @@
   `JsonAdapterError` as usual. Shared conformance cases 98–114 cover both
   shapes in every harness, including a long filter list that would not fit
   in a URL.
+* Upload tracking and claiming (contract B.9, opt-in; a site that configures
+  nothing behaves exactly as today, and v2 is untouched). The site creates a
+  tracking table (`ja_uploads`: `path` primary key, `claimed` flag,
+  `created_at`; CREATE TABLE examples for MySQL, PostgreSQL, SQL Server and
+  SQLite in the contract) and names it with its connection in the adapter's
+  upload config (PHP `uploads.tracking`, .NET `Uploads.Tracking`, JSP
+  `uploads.tracking`, Classic ASP `tracking_connection` / `tracking_table` /
+  `tracking_ttl_hours` on the uploads dictionary; an invalid identifier is
+  `500 server_error` and the configuration check reports it, a missing
+  connection, and a non-positive TTL). A tracked v3 upload inserts its row
+  before answering `201` — a failed insert deletes the file just stored and
+  answers `500`, so a file never exists without its row — and gains a `path`
+  field (`<folder>/<file>`), the value to pass back. A v3 write or batch body
+  may carry `"uploads": ["<path>", ...]` (1 to 50 paths): the rows are marked
+  claimed inside the same transaction as the write or batch (a single write
+  with `uploads` runs in a transaction like a keyed write), verified by
+  affected count — an unknown or already-claimed path rolls everything back
+  with the new `409 upload_unclaimed` code (title `Upload not claimable`),
+  and `uploads` without tracking for the write's connection is `400
+  bad_request`. Keyed writes claim in the key transaction and cover
+  `uploads` in the fingerprint, so replays never claim twice. On each v3
+  upload the adapter also sweeps unclaimed files older than the TTL
+  (`ttl_hours`, default 24) — at most once per fixed 1-hour interval
+  (Application state in Classic ASP, a static in .NET/JSP, a `ja_sweep_stamp`
+  file beside the uploads in PHP) and at most 100 files per sweep, resolving
+  each path inside the configured folders before unlinking (a row pointing
+  elsewhere is logged and skipped, never followed); a sweep failure is
+  logged and never fails the upload. The client (`src/v3`) accepts
+  `uploads: string[]` on `mutate`/`batch` and documents `UploadResult.path`
+  as the claim value. Shared conformance cases 89–97 pin every adapter to
+  the same behaviour, with per-adapter unit tests beside them. Classic ASP
+  cannot run in CI: `scripts/check-asp.py` guards the new code statically,
+  and the shared cases 89–97 (plus the two new manual checks in
+  `ASP/README.md`) cover it on IIS.
+
+### Fixed
+
+* Upload tracking portability (contract B.9): no tracking statement carries a
+  SQL row limit any more — the sweep reads at most 100 rows in client code
+  (a PDO fetch loop, a DbDataReader loop, JDBC `setMaxRows`, the Classic ASP
+  recordset counter), so it no longer fails on SQL Server and Oracle, which
+  reject `LIMIT`; and `claimed` is an integer-like 0/1 column on every
+  database (TINYINT on MySQL, SMALLINT on PostgreSQL, BIT on SQL Server,
+  INTEGER on SQLite), with every adapter statement using only the literals
+  `0` and `1` — the JSP sweeps and claims no longer compare against
+  `FALSE`/`TRUE`, which failed on integer and BIT columns.
 
 ### Tests
 

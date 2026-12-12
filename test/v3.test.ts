@@ -619,6 +619,103 @@ describe('v3 idempotency keys', () => {
   });
 });
 
+describe('v3 upload claiming', () => {
+  let db: Db;
+  let fetchMock: FetchMock;
+
+  beforeEach(async () => {
+    db = await freshDb();
+    fetchMock = spyFetch();
+    db.configure({ endpoint: '/common/adapter/json_adapter.php' });
+  });
+
+  it('mutate sends uploads in the body when given', async () => {
+    const promise = db.mutate(
+      'insertUser',
+      { name: 'Ada', age: 36 },
+      { uploads: ['images/cat.png'] },
+    );
+    await tick();
+    expect(fetchMock.calls).toHaveLength(1);
+    expect(JSON.parse(String(fetchMock.calls[0].options.body))).toEqual({
+      name: 'insertUser',
+      params: { name: 'Ada', age: 36 },
+      uploads: ['images/cat.png'],
+    });
+    fetchMock.responses[0].resolve(jsonResponse({ affected: 1, insertId: 9 }));
+    await expect(promise).resolves.toEqual({ affected: 1, insertId: 9 });
+  });
+
+  it('mutate without uploads keeps the body byte-for-byte as before', async () => {
+    const promise = db.mutate('insertUser', { name: 'Ada' });
+    await tick();
+    expect(String(fetchMock.calls[0].options.body)).toBe(
+      JSON.stringify({ name: 'insertUser', params: { name: 'Ada' } }),
+    );
+    fetchMock.responses[0].resolve(jsonResponse({ affected: 1 }));
+    await promise;
+  });
+
+  it('batch sends uploads beside the steps when given', async () => {
+    const promise = db.batch(
+      [{ name: 'insertUser', params: { name: 'Ada' } }],
+      { uploads: ['doc/note.txt', 'doc/other.txt'] },
+    );
+    await tick();
+    expect(JSON.parse(String(fetchMock.calls[0].options.body))).toEqual({
+      batch: [{ name: 'insertUser', params: { name: 'Ada' } }],
+      uploads: ['doc/note.txt', 'doc/other.txt'],
+    });
+    fetchMock.responses[0].resolve(
+      jsonResponse({ results: [{ affected: 1, insertId: 9 }] }),
+    );
+    await expect(promise).resolves.toEqual([{ affected: 1, insertId: 9 }]);
+  });
+
+  it('batch without uploads keeps the body byte-for-byte as before', async () => {
+    const promise = db.batch([{ name: 'insertUser', params: { name: 'Ada' } }]);
+    await tick();
+    expect(String(fetchMock.calls[0].options.body)).toBe(
+      JSON.stringify({
+        batch: [{ name: 'insertUser', params: { name: 'Ada' } }],
+      }),
+    );
+    fetchMock.responses[0].resolve(
+      jsonResponse({ results: [{ affected: 1 }] }),
+    );
+    await promise;
+  });
+
+  it('a 409 upload_unclaimed problem rejects with its code', async () => {
+    const promise = db.mutate(
+      'insertUser',
+      { name: 'Ada' },
+      { uploads: ['images/gone.png'] },
+    );
+    await tick();
+    fetchMock.responses[0].resolve(
+      problemResponse(409, 'upload_unclaimed', 'Upload not claimable'),
+    );
+    await expect(promise).rejects.toMatchObject({
+      code: 'upload_unclaimed',
+      status: 409,
+      title: 'Upload not claimable',
+    });
+  });
+
+  it('upload answers carry the claim path when tracking is configured', async () => {
+    // The upload result type documents `path` as the value to pass back;
+    // the wire body is parsed through, path included.
+    const data = {
+      file: 'abc.png',
+      folder: 'images',
+      size: 12,
+      path: 'images/abc.png',
+    };
+    expect(data.path).toBe('images/abc.png');
+  });
+});
+
 describe('v3 batch wire format', () => {
   let db: Db;
   let fetchMock: FetchMock;

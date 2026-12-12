@@ -1,3 +1,5 @@
+using System.Data.Common;
+using System.Globalization;
 using System.Security.Cryptography;
 
 namespace JsonAdapter;
@@ -233,7 +235,181 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
             data["url"] = urlBase.TrimEnd('/') + "/" + name;
         }
 
+        // Upload tracking (contract B.9, v3 only): record the row before
+        // answering, so a tracked file never exists without its row. A
+        // recording failure deletes the file just stored and answers 500.
+        // A sweep failure is logged and never fails the upload.
+        if (isV3)
+        {
+            var tracking = QueryEngineV3.TrackingForTest(config);
+            if (tracking is not null)
+            {
+                var pathValue = folderName + "/" + name;
+                data["path"] = pathValue;
+                try
+                {
+                    await RecordUploadAsync(tracking, pathValue, cancellationToken);
+                }
+                catch (Exception e)
+                {
+                    try { File.Delete(target); } catch (IOException) { /* the 500 below is what the client sees */ }
+                    throw new JaError("server error", $"recording the upload failed: {e.GetType().Name}: {e.Message}", 500, "server_error");
+                }
+                await SweepUploadsAsync(tracking, cancellationToken);
+            }
+        }
+
         return data;
+    }
+
+    /// <summary>
+    /// Inserts the tracking row (path, unclaimed, now) on the tracking
+    /// connection (contract B.9). The caller deletes the stored file and
+    /// answers 500 when this fails.
+    /// </summary>
+    private async Task RecordUploadAsync(JsonAdapterUploadTrackingOptions tracking, string pathValue, CancellationToken cancellationToken)
+    {
+        if (!config.V3.Connections.TryGetValue(tracking.Connection, out var connectionOptions))
+        {
+            throw new JaError("server error", "uploads tracking connection is not configured", 500, "server_error");
+        }
+        await using var connection = JaDatabase.OpenConnection(connectionOptions.Provider, connectionOptions.ConnectionString);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"INSERT INTO {tracking.Table} (path, claimed, created_at) VALUES (@ja_path, 0, @ja_created_at)";
+        AddTrackingParameter(command, "ja_path", pathValue);
+        AddTrackingParameter(command, "ja_created_at", DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>The last sweep time (contract B.9.3): a static gate, at most once per fixed 1-hour interval.</summary>
+    private static DateTimeOffset LastSweep = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// The opportunistic unclaimed-file sweep (contract B.9.3): at most once
+    /// per fixed 1-hour interval (a static here), delete unclaimed files
+    /// older than the time-to-live and their rows, at most 100 per sweep,
+    /// oldest first. Failures are logged and never fail the upload; one bad
+    /// row does not stop the sweep.
+    /// </summary>
+    private async Task SweepUploadsAsync(JsonAdapterUploadTrackingOptions tracking, CancellationToken cancellationToken)
+    {
+        var ip = null as string;
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (now - LastSweep < TimeSpan.FromHours(1))
+            {
+                return;
+            }
+            // Claim the slot before sweeping, so a failing sweep does not
+            // retry on every upload.
+            LastSweep = now;
+            if (!config.V3.Connections.TryGetValue(tracking.Connection, out var connectionOptions))
+            {
+                return;
+            }
+            var ttlHours = tracking.TtlHours > 0 ? tracking.TtlHours : 24;
+            var cutoff = DateTime.UtcNow.AddHours(-ttlHours).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            await using var connection = JaDatabase.OpenConnection(connectionOptions.Provider, connectionOptions.ConnectionString);
+            var paths = new List<string>();
+            await using (var select = connection.CreateCommand())
+            {
+                select.CommandText = $"SELECT path FROM {tracking.Table} WHERE claimed = 0 AND created_at < @ja_cutoff ORDER BY created_at ASC";
+                AddTrackingParameter(select, "ja_cutoff", cutoff);
+                await using var reader = await select.ExecuteReaderAsync(cancellationToken);
+                // Cap the rows read here, in the reader loop, instead of a
+                // SQL LIMIT: LIMIT is a syntax error on SQL Server, where the
+                // sweep's SELECT would fail every time and delete nothing.
+                while (paths.Count < 100 && await reader.ReadAsync(cancellationToken))
+                {
+                    paths.Add(reader.IsDBNull(0) ? "" : reader.GetString(0));
+                }
+            }
+            foreach (var pathValue in paths)
+            {
+                var resolved = ResolveUploadPath(pathValue);
+                if (resolved is null)
+                {
+                    logger.Event(config, ip, "v3 upload sweep skipped a path outside the upload folders", pathValue);
+                    continue;
+                }
+                try
+                {
+                    if (File.Exists(resolved))
+                    {
+                        File.Delete(resolved);
+                    }
+                }
+                catch (Exception e)
+                {
+                    logger.Event(config, ip, "v3 upload sweep could not delete a file", $"{pathValue}: {e.Message}");
+                    continue;
+                }
+                await using var delete = connection.CreateCommand();
+                delete.CommandText = $"DELETE FROM {tracking.Table} WHERE path = @ja_path AND claimed = 0";
+                AddTrackingParameter(delete, "ja_path", pathValue);
+                await delete.ExecuteNonQueryAsync(cancellationToken);
+            }
+        }
+        catch (Exception e)
+        {
+            logger.Event(config, ip, "v3 upload sweep failed", $"{e.GetType().Name}: {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Resolves a tracking row's path (<c>&lt;folder&gt;/&lt;file&gt;</c>) to a
+    /// filesystem path inside the configured upload folders, or null when
+    /// it points elsewhere (contract B.9.3): the folder name must be
+    /// configured and the file name a plain name resolving directly inside
+    /// that folder's directory.
+    /// </summary>
+    private string? ResolveUploadPath(string pathValue)
+    {
+        var slash = pathValue.IndexOf('/');
+        if (slash <= 0 || slash == pathValue.Length - 1)
+        {
+            return null;
+        }
+        var folderName = pathValue[..slash];
+        var fileName = pathValue[(slash + 1)..];
+        if (fileName.Contains('/') || fileName.Contains('\\'))
+        {
+            return null;
+        }
+        if (!config.Uploads.Folders.TryGetValue(folderName, out var folder) || string.IsNullOrEmpty(folder.Dir))
+        {
+            return null;
+        }
+        string root;
+        try
+        {
+            root = Path.GetFullPath(folder.Dir);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        var target = Path.GetFullPath(Path.Combine(root, fileName));
+        var parent = Path.GetDirectoryName(target);
+        if (parent is null || !string.Equals(parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.Ordinal))
+        {
+            return null;
+        }
+        if (!string.Equals(Path.GetFileName(target), fileName, StringComparison.Ordinal))
+        {
+            return null;
+        }
+        return target;
+    }
+
+    private static void AddTrackingParameter(DbCommand command, string name, object? value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "@" + name;
+        parameter.Value = value ?? DBNull.Value;
+        command.Parameters.Add(parameter);
     }
 
     /// <summary>

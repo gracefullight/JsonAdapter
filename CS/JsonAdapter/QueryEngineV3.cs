@@ -153,6 +153,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
 
         string name;
+        List<string>? uploadsClaim = null;
         Dictionary<string, object?> requestParams = [];
         List<object?>? rawFilters = null;
         string? pageText = null;
@@ -201,6 +202,14 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             // shapes; a malformed body is refused here, exactly as before.
             var body = parsedPostBody
                 ?? throw new JaError("bad request", "request body is not a JSON object", 400, "bad_request");
+            // Upload claiming (contract B.9): the shape is checked before
+            // auth, like the rest of the body; anything but null/absent means
+            // the caller asked to claim files. Table resolution happens once
+            // the write's connection is known, below and in the batch path.
+            if (body.TryGetValue("uploads", out var uploadsValue))
+            {
+                uploadsClaim = ParseUploadsClaim(uploadsValue);
+            }
             if (body.ContainsKey("batch"))
             {
                 // Batch write (contract B.2.3): dispatched before the single-write
@@ -211,16 +220,16 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 }
                 foreach (var key in body.Keys)
                 {
-                    if (key != "batch")
+                    if (key is not ("batch" or "uploads"))
                     {
                         throw new JaError("bad request", $"unexpected body field {key}", 400, "bad_request");
                     }
                 }
-                return await RunBatchAsync(http, method, body["batch"], idempotencyKey, cancellationToken);
+                return await RunBatchAsync(http, method, body["batch"], idempotencyKey, uploadsClaim, cancellationToken);
             }
             foreach (var key in body.Keys)
             {
-                if (key is not ("name" or "params"))
+                if (key is not ("name" or "params" or "uploads"))
                 {
                     throw new JaError("bad request", $"unexpected body field {key}", 400, "bad_request");
                 }
@@ -241,7 +250,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             }
         }
 
-        return await ExecuteSingleAsync(http, method, name, requestParams, rawFilters, pageText, sizeText, totalText, idempotencyKey, cancellationToken);
+        return await ExecuteSingleAsync(http, method, name, requestParams, rawFilters, pageText, sizeText, totalText, idempotencyKey, cancellationToken, uploadsClaim: uploadsClaim);
     }
 
     /// <summary>
@@ -258,7 +267,8 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         string? pageText, string? sizeText, string? totalText,
         string? idempotencyKey, CancellationToken cancellationToken,
         Func<(Dictionary<string, object?> Params, List<object?>? Filters, bool Paged, long? Page, long? Size, bool? WantTotal)>? deferredParse = null,
-        bool isBodyRead = false)
+        bool isBodyRead = false,
+        List<string>? uploadsClaim = null)
     {
 
         if (name.Length == 0 || !config.V3.Queries.TryGetValue(name, out var queryDef))
@@ -356,25 +366,68 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
 
         if (kind == "write")
         {
-            if (idempotencyKey is null)
+            // Upload claiming (contract B.9): resolved after auth and
+            // parameter validation, before anything runs — absent tracking
+            // or tracking on another connection refuses the request (400).
+            string? uploadsTable = null;
+            if (uploadsClaim is not null)
+            {
+                uploadsTable = UploadsTableFor(queryDef.Connection);
+            }
+            if (idempotencyKey is null && uploadsTable is null)
             {
                 return await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken);
+            }
+            if (idempotencyKey is null)
+            {
+                // Claiming write without a key: still transactional, so the
+                // write and its claims commit or roll back together (B.9).
+                await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+                var committed = false;
+                try
+                {
+                    var response = await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken, transaction);
+                    await ClaimUploadsAsync(connection, transaction, uploadsTable!, uploadsClaim!, cancellationToken);
+                    await transaction.CommitAsync(cancellationToken);
+                    committed = true;
+                    return response;
+                }
+                catch
+                {
+                    if (!committed)
+                    {
+                        await transaction.RollbackAsync(CancellationToken.None);
+                    }
+                    throw;
+                }
             }
             // Keyed write (contract B.2.4): auth and validation already ran
             // above, so a replay reaches here only for an allowed caller. The
             // key row and the write commit or roll back together.
             var table = IdempotencyTableFor(connectionOptions);
-            var fingerprint = Fingerprint([new Dictionary<string, object?>
+            var fingerprintStep = new Dictionary<string, object?>
             {
                 ["name"] = name,
                 ["params"] = requestParams,
                 ["server"] = BoundServerValues(queryDef, serverParams),
-            }]);
+            };
+            if (uploadsClaim is not null)
+            {
+                // The fingerprint covers `uploads`, so the same key with
+                // different paths is a mismatch and a replay never claims
+                // twice (contract B.9).
+                fingerprintStep["uploads"] = uploadsClaim.Cast<object?>().ToList();
+            }
+            var fingerprint = Fingerprint([fingerprintStep]);
             var body = await RunIdempotentAsync(
                 connection, table, idempotencyKey, fingerprint,
                 async transaction =>
                 {
                     var response = await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken, transaction);
+                    if (uploadsTable is not null)
+                    {
+                        await ClaimUploadsAsync(connection, transaction, uploadsTable, uploadsClaim!, cancellationToken);
+                    }
                     return response.Body;
                 },
                 cancellationToken);
@@ -1160,7 +1213,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// failed expect.affected, or a missing referenced insert id rolls the
     /// whole batch back; refusals carry the failing step index.
     /// </summary>
-    private async Task<JaV3Response> RunBatchAsync(HttpContext http, string method, object? batchValue, string? idempotencyKey, CancellationToken cancellationToken)
+    private async Task<JaV3Response> RunBatchAsync(HttpContext http, string method, object? batchValue, string? idempotencyKey, List<string>? uploadsClaim, CancellationToken cancellationToken)
     {
         if (batchValue is not List<object?> steps)
         {
@@ -1191,6 +1244,14 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             }
         }
 
+        // Upload claiming (contract B.9): resolved for the batch's shared
+        // connection before anything runs.
+        string? uploadsTable = null;
+        if (uploadsClaim is not null)
+        {
+            uploadsTable = UploadsTableFor(connectionName!);
+        }
+
         // Phase 2: one transaction on the shared connection. Every failure
         // rolls back; the transaction never stays open. A keyed batch inserts
         // its key row inside this same transaction (contract B.2.4).
@@ -1199,7 +1260,15 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         if (idempotencyKey is not null)
         {
             idempotencyTable = IdempotencyTableFor(connectionOptions!);
-            fingerprint = Fingerprint(prepared.Select(step => step.FingerprintStep).ToList());
+            var fingerprintSteps = prepared.Select(step => step.FingerprintStep).ToList();
+            if (uploadsClaim is not null)
+            {
+                fingerprintSteps.Add(new Dictionary<string, object?>
+                {
+                    ["uploads"] = uploadsClaim.Cast<object?>().ToList(),
+                });
+            }
+            fingerprint = Fingerprint(fingerprintSteps);
         }
         await using var connection = JaDatabase.OpenConnection(connectionOptions!.Provider, connectionOptions.ConnectionString);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -1270,6 +1339,10 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                     throw new JaError("batch failed", $"step {index} affected {result["affected"]} rows, expected {step.ExpectedAffected.Value}", 409, "batch_failed", 409, index);
                 }
                 results.Add(result);
+            }
+            if (uploadsTable is not null)
+            {
+                await ClaimUploadsAsync(connection, transaction, uploadsTable, uploadsClaim!, cancellationToken);
             }
             if (idempotencyKey is not null)
             {
@@ -1384,6 +1457,117 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         };
         var preparedStep = new PreparedBatchStep(queryDef.Sql, validated.Bindings, validated.ArrayValues, validated.InsertIdRefs, expectedAffected, fingerprintStep);
         return (preparedStep, connectionName, connectionOptions);
+    }
+
+    // --- upload claiming (contract B.9) -------------------------------------
+
+    /// <summary>
+    /// The <c>uploads</c> field of a v3 write/batch body (contract B.9): 1
+    /// to 50 non-empty string paths, duplicates collapsed (claiming the same
+    /// path twice in one request is one claim). An explicit null is treated
+    /// as absent; any other shape is 400 bad_request before anything runs.
+    /// </summary>
+    private static List<string>? ParseUploadsClaim(object? value)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+        if (value is not List<object?> items || items.Count < 1 || items.Count > 50)
+        {
+            throw new JaError("bad request", "uploads must hold 1 to 50 paths", 400, "bad_request");
+        }
+        var paths = new List<string>();
+        foreach (var item in items)
+        {
+            if (item is not string path || path.Length == 0)
+            {
+                throw new JaError("bad request", "uploads entries must be non-empty strings", 400, "bad_request");
+            }
+            if (!paths.Contains(path))
+            {
+                paths.Add(path);
+            }
+        }
+        return paths;
+    }
+
+    /// <summary>
+    /// The configured upload tracking (contract B.9), or null when tracking
+    /// is not configured: Uploads.Tracking names its connection and table.
+    /// A table name that is not a plain or schema-qualified identifier is a
+    /// configuration error (500) here, so the upload recorder, the claim
+    /// path and the config check share one ruling; a non-positive
+    /// TtlHours falls back to 24 (the check reports it).
+    /// </summary>
+    private static JsonAdapterUploadTrackingOptions? UploadTracking(JsonAdapterOptions config)
+    {
+        var tracking = config.Uploads.Tracking;
+        if (tracking is null
+            || string.IsNullOrEmpty(tracking.Connection)
+            || string.IsNullOrEmpty(tracking.Table))
+        {
+            return null;
+        }
+        if (!V3ConfigCheck.IdempotencyTableValid(tracking.Table))
+        {
+            throw new JaError("server error", "configured uploads tracking table name is not a valid identifier", 500, "server_error");
+        }
+        return tracking;
+    }
+
+    /// <summary>Test seam mirror of the tracking read, for the upload handler.</summary>
+    internal static JsonAdapterUploadTrackingOptions? TrackingForTest(JsonAdapterOptions config) => UploadTracking(config);
+
+    /// <summary>
+    /// The tracking table for a write on <paramref name="connection"/>
+    /// (contract B.9): no tracking configured, or tracking on another
+    /// connection, refuses the claim with 400 bad_request before anything
+    /// runs. An invalid identifier answers 500 (see UploadTracking).
+    /// </summary>
+    private string UploadsTableFor(string connection)
+    {
+        var tracking = UploadTracking(config);
+        if (tracking is null || tracking.Connection != connection)
+        {
+            throw new JaError("bad request", "uploads sent but upload tracking is not configured for this connection", 400, "bad_request");
+        }
+        return tracking.Table;
+    }
+
+    /// <summary>
+    /// Marks the named rows claimed inside the caller's transaction (contract
+    /// B.9). One UPDATE over the deduplicated paths must affect exactly as
+    /// many rows as there are paths: an unknown or already-claimed path
+    /// affects fewer, so the caller rolls back and answers 409
+    /// upload_unclaimed. A database error answers 500 server_error.
+    /// </summary>
+    private static async Task ClaimUploadsAsync(DbConnection connection, DbTransaction transaction, string table, List<string> paths, CancellationToken cancellationToken)
+    {
+        var placeholders = new List<string>(paths.Count);
+        for (var i = 0; i < paths.Count; i++)
+        {
+            placeholders.Add($"@ja_upload_{i}");
+        }
+        int affected;
+        try
+        {
+            await using var command = IdempotencyCommand(connection, transaction,
+                $"UPDATE {table} SET claimed = 1 WHERE claimed = 0 AND path IN ({string.Join(", ", placeholders)})");
+            for (var i = 0; i < paths.Count; i++)
+            {
+                AddParameter(command, $"ja_upload_{i}", paths[i]);
+            }
+            affected = await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+        catch (Exception e)
+        {
+            throw new JaError("server error", $"database error: {e.GetType().Name}: {e.Message}", 500, "server_error");
+        }
+        if (affected != paths.Count)
+        {
+            throw new JaError("upload not claimable", "an uploads path is unknown or already claimed", 409, "upload_unclaimed", 409);
+        }
     }
 
     // --- idempotency keys (contract B.2.4) -----------------------------------

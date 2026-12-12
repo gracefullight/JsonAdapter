@@ -175,6 +175,34 @@ public sealed class JsonAdapterUploadsOptions
 
     /// <summary>Rule groups keyed by the client type hint.</summary>
     public Dictionary<string, JsonAdapterUploadTypeOptions> Types { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Opt-in upload tracking for v3 (contract B.9): the site creates the
+    /// table in the named connection's database. While set, a successful v3
+    /// upload inserts its row before answering 201 (the response gains a
+    /// <c>path</c> field a later write/batch claims), a write carrying
+    /// <c>uploads</c> claims those rows in its transaction, and each v3
+    /// upload opportunistically sweeps unclaimed files older than the TTL.
+    /// Null while unset: uploads behave exactly as before.
+    /// </summary>
+    public JsonAdapterUploadTrackingOptions? Tracking { get; set; }
+}
+
+/// <summary>
+/// Upload tracking configuration (contract B.9): the tracking table and the
+/// connection whose database holds it (a V3.Connections name), plus the
+/// unclaimed-file time-to-live in hours (default 24).
+/// </summary>
+public sealed class JsonAdapterUploadTrackingOptions
+{
+    /// <summary>The V3.Connections name whose database holds the tracking table.</summary>
+    public string Connection { get; set; } = "";
+
+    /// <summary>The tracking table the site created; an invalid identifier is 500 (and the configuration check reports it).</summary>
+    public string Table { get; set; } = "";
+
+    /// <summary>Hours an unclaimed file lives before the sweep removes it; 24 by default. A non-positive value falls back to the default at request time (the check reports it).</summary>
+    public double TtlHours { get; set; } = 24;
 }
 
 public sealed class JsonAdapterFolderOptions

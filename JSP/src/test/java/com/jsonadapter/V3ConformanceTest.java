@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -67,11 +68,13 @@ public class V3ConformanceTest {
             for (Path file : stream.filter(p -> p.getFileName().toString().endsWith(".json")).sorted().toList()) {
                 JsonNode kase = MAPPER.readTree(Files.readString(file));
                 String name = file.getFileName().toString();
+                resetSweepGate();
                 reseed(fixture);
                 // Uploads land in a per-case scratch directory, removed when
                 // the case (and its repeat/after observations) is done.
                 Path scratch = Files.createTempDirectory("ja_conf_uploads_");
                 try {
+                    seedCaseUploads(kase, scratch);
                     runStep(fixture, name, kase, kase.get("request"), kase.get("expect"), failures, "request", scratch);
                     if (kase.has("repeat")) {
                         runStep(fixture, name, kase, kase.get("repeat"), kase.get("expect_repeat"), failures, "repeat", scratch);
@@ -86,6 +89,9 @@ public class V3ConformanceTest {
         }
         assertTrue(failures.isEmpty(), String.join("\n", failures));
     }
+
+    /** Generated upload paths captured from earlier steps of the current case. */
+    private final Map<String, String> generatedPaths = new LinkedHashMap<>();
 
     private void runStep(JsonNode fixture, String fileName, JsonNode kase, JsonNode request, JsonNode expect,
                          List<String> failures, String label, Path scratch) throws Exception {
@@ -138,7 +144,21 @@ public class V3ConformanceTest {
             failures.add(prefix + ": body is not JSON: " + resp.body());
             return;
         }
-        if (!matches(expect.get("body"), actualBody)) {
+        // Remember every generated upload path this case produced, by folder
+        // and extension, so a later step can name it (the sweep cases prove
+        // the triggering upload's own row survived its sweep).
+        if (actualBody != null && actualBody.hasNonNull("path") && actualBody.hasNonNull("folder")
+                && actualBody.hasNonNull("file")) {
+            String folderName = actualBody.get("folder").asText();
+            String storedFile = actualBody.get("file").asText();
+            int dot = storedFile.lastIndexOf('.');
+            if (dot > 0) {
+                generatedPaths.put(folderName.toLowerCase(Locale.ROOT) + "|"
+                        + storedFile.substring(dot + 1).toLowerCase(Locale.ROOT),
+                        actualBody.get("path").asText());
+            }
+        }
+        if (!matches(substituteGenerated(expect.get("body")), actualBody)) {
             failures.add(prefix + ": body " + actualBody + ", expected " + expect.get("body"));
         }
     }
@@ -229,6 +249,102 @@ public class V3ConformanceTest {
         return fixture.path("auth").path("default").asText("allow");
     }
 
+    /**
+     * Seeds a case's tracking rows ({@code seed_uploads}: path, claimed, and
+     * an optional created_at — an old created_at drives the sweep without a
+     * production seam) and its files in the scratch folders
+     * ({@code seed_files}), so claim and sweep cases start from a known
+     * uploads table (contract B.9). Rows go into the shared H2 database the
+     * tracking connection names.
+     */
+    private void seedCaseUploads(JsonNode kase, Path scratch) throws Exception {
+        JsonNode rows = kase.get("seed_uploads");
+        if (rows != null && rows.isArray() && !rows.isEmpty()) {
+            String url = "jdbc:h2:mem:v3conformance;DB_CLOSE_DELAY=-1";
+            try (Connection conn = DriverManager.getConnection(url, "sa", "");
+                 java.sql.PreparedStatement stmt = conn.prepareStatement(
+                         "INSERT INTO ja_uploads (path, claimed, created_at) VALUES (?, ?, ?)")) {
+                for (JsonNode row : rows) {
+                    stmt.setString(1, row.path("path").asText(""));
+                    stmt.setInt(2, row.path("claimed").asInt(0));
+                    String createdAt = row.hasNonNull("created_at")
+                            ? row.get("created_at").asText()
+                            : java.time.LocalDateTime.now().toString().replace('T', ' ').substring(0, 19);
+                    stmt.setTimestamp(3, Timestamp.valueOf(createdAt));
+                    stmt.executeUpdate();
+                }
+            }
+        }
+        JsonNode files = kase.get("seed_files");
+        if (files != null && files.isArray()) {
+            for (JsonNode file : files) {
+                Path dir = scratch.resolve(file.path("folder").asText(""));
+                Files.createDirectories(dir);
+                Files.writeString(dir.resolve(file.path("name").asText("")), "seeded");
+            }
+        }
+    }
+
+    /** Replaces "$GENERATED_<FOLDER>_<EXTENSION>" strings with captured paths. */
+    private JsonNode substituteGenerated(JsonNode node) {
+        if (node == null) {
+            return null;
+        }
+        if (node.isObject()) {
+            com.fasterxml.jackson.databind.node.ObjectNode copy = MAPPER.createObjectNode();
+            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                copy.set(field.getKey(), substituteGenerated(field.getValue()));
+            }
+            return copy;
+        }
+        if (node.isArray()) {
+            com.fasterxml.jackson.databind.node.ArrayNode copy = MAPPER.createArrayNode();
+            for (JsonNode item : node) {
+                copy.add(substituteGenerated(item));
+            }
+            return copy;
+        }
+        if (node.isTextual() && node.asText().contains("$GENERATED_")) {
+            // The token may be embedded ("doc/$GENERATED_DOC_TXT"): replace
+            // it with the captured path's file name.
+            String text = node.asText();
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("\\$GENERATED_([A-Za-z0-9]+)_([A-Za-z0-9]+)")
+                    .matcher(text);
+            StringBuffer replaced = new StringBuffer();
+            boolean changed = false;
+            while (matcher.find()) {
+                String captured = generatedPaths.get(matcher.group(1).toLowerCase(Locale.ROOT)
+                        + "|" + matcher.group(2).toLowerCase(Locale.ROOT));
+                String replacement = matcher.group(0);
+                if (captured != null) {
+                    int slash = captured.lastIndexOf('/');
+                    replacement = slash < 0 ? captured : captured.substring(slash + 1);
+                    changed = true;
+                }
+                matcher.appendReplacement(replaced, java.util.regex.Matcher.quoteReplacement(replacement));
+            }
+            matcher.appendTail(replaced);
+            if (changed) {
+                return MAPPER.getNodeFactory().textNode(replaced.toString());
+            }
+        }
+        return node;
+    }
+
+    /**
+     * Resets the upload sweep's once-per-interval gate (a static in
+     * production) by reflection, so each case's sweep can run in this test
+     * process without a production test seam (contract B.9.3).
+     */
+    private static void resetSweepGate() throws Exception {
+        java.lang.reflect.Field field = UploadHandler.class.getDeclaredField("lastSweepMillis");
+        field.setAccessible(true);
+        field.setLong(null, 0L);
+    }
+
     private void reseed(JsonNode fixture) throws Exception {
         String dialectFile = fixture.path("schema").path("dialects").path("h2").asText(
                 fixture.path("schema").path("file").asText("test/conformance-schema.sql"));
@@ -303,6 +419,13 @@ public class V3ConformanceTest {
         // upload into a folder that does not exist.
         JsonNode uploads = fixture.path("uploads");
         cfg.uploadDefaultType = uploads.path("default_type").asText("document");
+        JsonNode tracking = uploads.path("tracking");
+        if (tracking.isObject()) {
+            cfg.uploadTrackingConnection = tracking.path("connection").asText(null);
+            cfg.uploadTrackingTable = tracking.path("table").asText(null);
+            cfg.uploadTrackingTtlHours = tracking.hasNonNull("ttl_hours")
+                    ? tracking.get("ttl_hours").asDouble() : 24;
+        }
         Iterator<Map.Entry<String, JsonNode>> folders = uploads.path("folders").fields();
         while (folders.hasNext()) {
             Map.Entry<String, JsonNode> folder = folders.next();
@@ -447,6 +570,49 @@ public class V3ConformanceTest {
                 return dot > 0
                         && name.substring(dot + 1).equals(extension)
                         && name.substring(0, dot).matches("[0-9a-f]{8,}");
+            }
+            if ("generatedUploadPath".equals(matcher)) {
+                if (actual == null || !actual.isTextual()) return false;
+                String path = actual.asText();
+                String folder = expected.path("folder").asText("");
+                String extension = expected.path("extension").asText("");
+                String captured = generatedPaths.get(folder.toLowerCase(Locale.ROOT)
+                        + "|" + extension.toLowerCase(Locale.ROOT));
+                if (captured != null) {
+                    return path.equals(captured);
+                }
+                // Before any capture (a body that IS the upload response) the
+                // shape alone proves the matcher: <folder>/<hex>.<ext>.
+                String prefix = folder + "/";
+                if (!path.startsWith(prefix)) return false;
+                String tail = path.substring(prefix.length());
+                int dot = tail.lastIndexOf('.');
+                return dot > 0
+                        && tail.substring(0, dot).matches("[0-9a-f]{8,}")
+                        && tail.substring(dot + 1).equals(extension);
+            }
+            if ("falsy".equals(matcher)) {
+                // claimed is an integer-like 0/1 column on every database
+                // (contract B.9.1); only falsiness is checked.
+                if (actual == null) return false;
+                if (actual.isBoolean()) return !actual.asBoolean();
+                if (actual.isNumber()) return actual.longValue() == 0;
+                if (actual.isTextual()) return "0".equals(actual.asText());
+                return false;
+            }
+            if ("truthy".equals(matcher)) {
+                // claimed is an integer-like 0/1 column on every database
+                // (contract B.9.1); only truthiness is checked.
+                if (actual == null) return false;
+                if (actual.isBoolean()) return actual.asBoolean();
+                if (actual.isNumber()) return actual.longValue() == 1;
+                if (actual.isTextual()) return "1".equals(actual.asText());
+                return false;
+            }
+            if ("anyTimestamp".equals(matcher)) {
+                if (actual == null) return false;
+                if (actual.isTextual()) return !actual.asText().isEmpty();
+                return actual.isNumber();
             }
             if ("generatedUrl".equals(matcher)) {
                 if (actual == null || !actual.isTextual()) return false;

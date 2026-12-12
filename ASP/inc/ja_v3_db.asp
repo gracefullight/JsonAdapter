@@ -433,6 +433,289 @@ Function JaV3IdempotencyTableOrProblem(config, queryDef)
     End If
 End Function
 
+' --- upload tracking (contract B.9) ----------------------------------------
+' The tracking configuration lives in the uploads dictionary: a "tracking"
+' sub-dictionary { connection, table, ttl_hours } when present, else the
+' flat "tracking_connection" / "tracking_table" / "tracking_ttl_hours"
+' entries. The table is created by the site; the adapter never creates it.
+
+' The configured tracking connection name, or "" when tracking is not
+' configured (no connection, table or sub-dictionary entry).
+Function JaUploadTrackingConnection(config)
+    Dim uploads, tracking
+    JaUploadTrackingConnection = ""
+    If Not config.Exists("uploads") Then Exit Function
+    Set uploads = config("uploads")
+    If Not JaIsDict(uploads) Then Exit Function
+    If uploads.Exists("tracking") Then
+        JaAssign tracking, uploads("tracking")
+        If JaIsDict(tracking) Then
+            JaUploadTrackingConnection = CStr(JaDictGet(tracking, "connection", ""))
+            Exit Function
+        End If
+    End If
+    JaUploadTrackingConnection = CStr(JaDictGet(uploads, "tracking_connection", ""))
+End Function
+
+' The configured tracking table name, or "" when tracking is not configured.
+Function JaUploadTrackingTable(config)
+    Dim uploads, tracking
+    JaUploadTrackingTable = ""
+    If Not config.Exists("uploads") Then Exit Function
+    Set uploads = config("uploads")
+    If Not JaIsDict(uploads) Then Exit Function
+    If uploads.Exists("tracking") Then
+        JaAssign tracking, uploads("tracking")
+        If JaIsDict(tracking) Then
+            JaUploadTrackingTable = CStr(JaDictGet(tracking, "table", ""))
+            Exit Function
+        End If
+    End If
+    JaUploadTrackingTable = CStr(JaDictGet(uploads, "tracking_table", ""))
+End Function
+
+' The configured tracking time-to-live in hours: the configured value when
+' it is a positive number, else the contract default of 24 (the
+' configuration check reports a non-positive value; VBScript has no way to
+' distinguish an unset key from a bad one here without extra plumbing, and
+' a bad value must never fail uploads or writes).
+Function JaUploadTrackingTtlHours(config)
+    Dim uploads, tracking, rawValue, ttlValue
+    JaUploadTrackingTtlHours = 24
+    If Not config.Exists("uploads") Then Exit Function
+    Set uploads = config("uploads")
+    If Not JaIsDict(uploads) Then Exit Function
+    rawValue = Empty
+    If uploads.Exists("tracking") Then
+        JaAssign tracking, uploads("tracking")
+        If JaIsDict(tracking) Then
+            If tracking.Exists("ttl_hours") Then rawValue = tracking("ttl_hours")
+        End If
+    End If
+    If IsEmpty(rawValue) Then
+        rawValue = JaDictGet(uploads, "tracking_ttl_hours", Empty)
+    End If
+    If IsEmpty(rawValue) Or IsNull(rawValue) Then Exit Function
+    On Error Resume Next
+    ttlValue = CDbl(rawValue)
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+    If ttlValue > 0 Then JaUploadTrackingTtlHours = ttlValue
+End Function
+
+' True when upload tracking is configured (a connection and a table named).
+Function JaUploadTrackingConfigured(config)
+    JaUploadTrackingConfigured = False
+    If JaUploadTrackingConnection(config) <> "" Then
+        If JaUploadTrackingTable(config) <> "" Then
+            JaUploadTrackingConfigured = True
+        End If
+    End If
+End Function
+
+' The tracking connection string for a named connection: the connections
+' map entry (a plain string, or a JaV3ConnectionDef Dictionary), exactly as
+' JaV3ConnectionString resolves a query's connection. "" when the name is
+' not configured.
+Function JaUploadTrackingConnectionString(config, connectionName)
+    Dim connections, entry
+    JaUploadTrackingConnectionString = ""
+    If CStr(connectionName) = "" Then Exit Function
+    If Not config.Exists("connections") Then Exit Function
+    Set connections = config("connections")
+    If Not connections.Exists(CStr(connectionName)) Then Exit Function
+    JaAssign entry, connections(CStr(connectionName))
+    If JaIsDict(entry) Then
+        JaUploadTrackingConnectionString = CStr(JaDictGet(entry, "connection_string", ""))
+    Else
+        JaUploadTrackingConnectionString = CStr(entry)
+    End If
+End Function
+
+' The configured tracking table for a write on a query's connection
+' (contract B.9.2): returns { ok, table } or a problem Dictionary body.
+' No tracking configured, or tracking on another connection, refuses the
+' claim with 400 bad_request; an invalid identifier is 500 server_error,
+' like the idempotency table.
+Function JaUploadsTableFor(config, queryDef)
+    Dim res, connectionName, tableValue
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    res.Add "ok", False
+    res.Add "table", ""
+    Set res("problem") = Nothing
+    If Not JaUploadTrackingConfigured(config) Then
+        Set res("problem") = JaProblemBody(config, 400, "bad_request", "Bad request", "uploads sent but upload tracking is not configured for this connection")
+        Set JaUploadsTableFor = res
+        Exit Function
+    End If
+    connectionName = CStr(JaDictGet(queryDef, "connection", ""))
+    If connectionName = "" Then
+        connectionName = CStr(JaDictGet(queryDef, "connection_string", ""))
+    End If
+    If connectionName <> JaUploadTrackingConnection(config) Then
+        Set res("problem") = JaProblemBody(config, 400, "bad_request", "Bad request", "uploads sent but upload tracking is not configured for this connection")
+        Set JaUploadsTableFor = res
+        Exit Function
+    End If
+    tableValue = JaUploadTrackingTable(config)
+    If Not JaV3IdempotencyTableValid(tableValue) Then
+        Set res("problem") = JaProblemBody(config, 500, "server_error", "Server error", "configured uploads tracking table name is not a valid identifier")
+        Set JaUploadsTableFor = res
+        Exit Function
+    End If
+    res("ok") = True
+    res("table") = tableValue
+    Set JaUploadsTableFor = res
+End Function
+
+' Batch variant of JaUploadsTableFor on the shared connection key.
+Function JaUploadsTableForKey(config, connectionKeyValue)
+    Dim res
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    res.Add "ok", False
+    res.Add "table", ""
+    Set res("problem") = Nothing
+    Dim trackingConnection
+    trackingConnection = JaUploadTrackingConnection(config)
+    If Not JaUploadTrackingConfigured(config) Then
+        Set res("problem") = JaProblemBody(config, 400, "bad_request", "Bad request", "uploads sent but upload tracking is not configured for this connection")
+        Set JaUploadsTableForKey = res
+        Exit Function
+    End If
+    If Left(CStr(connectionKeyValue), 5) <> "name:" Then
+        Set res("problem") = JaProblemBody(config, 400, "bad_request", "Bad request", "uploads sent but upload tracking is not configured for this connection")
+        Set JaUploadsTableForKey = res
+        Exit Function
+    End If
+    If Mid(CStr(connectionKeyValue), 6) <> trackingConnection Then
+        Set res("problem") = JaProblemBody(config, 400, "bad_request", "Bad request", "uploads sent but upload tracking is not configured for this connection")
+        Set JaUploadsTableForKey = res
+        Exit Function
+    End If
+    Dim tableValue
+    tableValue = JaUploadTrackingTable(config)
+    If Not JaV3IdempotencyTableValid(tableValue) Then
+        Set res("problem") = JaProblemBody(config, 500, "server_error", "Server error", "configured uploads tracking table name is not a valid identifier")
+        Set JaUploadsTableForKey = res
+        Exit Function
+    End If
+    res("ok") = True
+    res("table") = tableValue
+    Set JaUploadsTableForKey = res
+End Function
+
+' The `uploads` field of a v3 write/batch body (contract B.9.2): 1 to 50
+' non-empty string paths, duplicates collapsed. Returns { ok, paths } where
+' paths is a VBScript array (Nothing while ok is False; the caller answers
+' 400 bad_request). The caller gates on the field being present with a
+' Dictionary Exists test, never a read.
+Function JaV3ParseUploadsClaim(value)
+    Dim res, paths, i, item, count, found
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    res.Add "ok", False
+    Set res("paths") = Nothing
+    If IsNull(value) Or IsEmpty(value) Then
+        res("ok") = True
+        Set JaV3ParseUploadsClaim = res
+        Exit Function
+    End If
+    If Not IsArray(value) Then
+        Set JaV3ParseUploadsClaim = res
+        Exit Function
+    End If
+    count = UBound(value) - LBound(value) + 1
+    If count < 1 Or count > 50 Then
+        Set JaV3ParseUploadsClaim = res
+        Exit Function
+    End If
+    ReDim paths(49)
+    Dim kept
+    kept = 0
+    For i = LBound(value) To UBound(value)
+        JaAssign item, value(i)
+        If VarType(item) <> vbString Then
+            Set JaV3ParseUploadsClaim = res
+            Exit Function
+        End If
+        If CStr(item) = "" Then
+            Set JaV3ParseUploadsClaim = res
+            Exit Function
+        End If
+        found = False
+        Dim j
+        For j = 0 To kept - 1
+            If paths(j) = CStr(item) Then found = True
+        Next
+        If Not found Then
+            paths(kept) = CStr(item)
+            kept = kept + 1
+        End If
+    Next
+    If kept = 0 Then
+        Set JaV3ParseUploadsClaim = res
+        Exit Function
+    End If
+    ReDim Preserve paths(kept - 1)
+    res("ok") = True
+    res.Add "count", kept
+    res.Add "paths", paths
+    Set JaV3ParseUploadsClaim = res
+End Function
+
+' Marks the named rows claimed inside the caller's transaction (contract
+' B.9.2) on conn. One UPDATE over the deduplicated paths must affect
+' exactly as many rows as there are paths: an unknown or already-claimed
+' path affects fewer. Returns { ok, affected, error }: ok False with
+' error "" means the claim failed verification (409 upload_unclaimed); a
+' non-empty error means the database itself failed (500 server_error).
+Function JaV3ClaimUploads(conn, tableValue, paths, pathCount)
+    Dim res, cmd, sqlText, i, affected
+    Set res = Server.CreateObject("Scripting.Dictionary")
+    res.Add "ok", False
+    res.Add "affected", 0
+    res.Add "error", ""
+    sqlText = "UPDATE " & tableValue & " SET claimed = 1 WHERE claimed = 0 AND path IN ("
+    For i = 0 To CLng(pathCount) - 1
+        If i > 0 Then sqlText = sqlText & ", "
+        sqlText = sqlText & "?"
+    Next
+    sqlText = sqlText & ")"
+    Set cmd = Server.CreateObject("ADODB.Command")
+    cmd.ActiveConnection = conn
+    cmd.CommandType = 1 ' adCmdText
+    cmd.CommandText = sqlText
+    For i = 0 To CLng(pathCount) - 1
+        cmd.Parameters.Append JaCreateParam(cmd, "u" & CStr(i), CStr(paths(i)))
+    Next
+    On Error Resume Next
+    cmd.Execute , affected, 128 ' adExecuteNoRecords
+    If Err.Number <> 0 Then
+        res("error") = Err.Description
+        Err.Clear
+        Set cmd = Nothing
+        On Error GoTo 0
+        Set JaV3ClaimUploads = res
+        Exit Function
+    End If
+    On Error GoTo 0
+    Set cmd = Nothing
+    res("affected") = CLng(affected)
+    If CLng(affected) = CLng(pathCount) Then res("ok") = True
+    Set JaV3ClaimUploads = res
+End Function
+
+' Adds one "uploads" fingerprint element to a fingerprint step (contract
+' B.9): the deduplicated paths array is stored as sent (order preserved),
+' so the same key with different paths is a mismatch and a replay never
+' claims twice. JaDictSet, never JaAssign (a Dictionary item is a snapshot).
+Sub JaV3FingerprintAddUploads(ByVal step, ByVal paths)
+    JaDictSet step, "uploads", paths
+End Sub
+
 ' The request fingerprint steps of one validated write (contract B.2.4):
 ' the query name, the client parameters as sent, the expectation when
 ' present, and the server values actually bound. The stored fingerprint is
@@ -745,7 +1028,7 @@ Function JaV3ResolveIdempotency(conn, tableValue, keyValue, fingerprint, origina
 End Function
 
 ' Runs a v3 write (B.2.2). Returns the success body or a problem Dictionary.
-Function JaV3RunWrite(config, name, paramsObj)
+Function JaV3RunWrite(config, name, paramsObj, uploadsPresent, uploadsPaths, uploadsCount)
     Dim queryDef, authRes, sql, bindRes, conn, execRes, serverParams
 
     Set queryDef = JaV3FindQuery(config, name)
@@ -785,6 +1068,21 @@ Function JaV3RunWrite(config, name, paramsObj)
         Exit Function
     End If
 
+    ' Upload claiming (contract B.9): resolved after auth and parameter
+    ' validation, before anything runs — absent tracking or tracking on
+    ' another connection refuses the request (400 bad_request).
+    Dim uploadsTable, uploadsGate
+    uploadsTable = ""
+    uploadsCount = CLng(uploadsCount)
+    If uploadsPresent Then
+        Set uploadsGate = JaUploadsTableFor(config, queryDef)
+        If Not uploadsGate("ok") Then
+            Set JaV3RunWrite = uploadsGate("problem")
+            Exit Function
+        End If
+        uploadsTable = CStr(uploadsGate("table"))
+    End If
+
     ' Idempotency (contract B.2.4): auth and validation already ran above,
     ' so a replay reaches here only for an allowed caller. A keyed request
     ' whose connection has no table configured is refused before anything
@@ -800,6 +1098,12 @@ Function JaV3RunWrite(config, name, paramsObj)
         idemTable = JaV3IdempotencyTable(config, queryDef)
         ReDim fpSteps(0)
         Set fpSteps(0) = JaV3FingerprintStep(name, paramsObj, serverParams, queryDef, Nothing, False)
+        If uploadsPresent Then
+            ' The fingerprint covers `uploads`, so the same key with
+            ' different paths is a mismatch and a replay never claims twice
+            ' (contract B.9).
+            JaV3FingerprintAddUploads fpSteps(0), uploadsPaths
+        End If
         fingerprint = JaV3CanonicalText(fpSteps)
     End If
 
@@ -817,16 +1121,88 @@ Function JaV3RunWrite(config, name, paramsObj)
     On Error GoTo 0
 
     If Not idemPresent Then
-        Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config)
-        conn.Close
-        Set conn = Nothing
+        If Not uploadsPresent Then
+            Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config)
+            conn.Close
+            Set conn = Nothing
 
-        If execRes("error") <> "" Then
-            JaLog config, "v3 write failed", execRes("error")
-            Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", execRes("error"))
+            If execRes("error") <> "" Then
+                JaLog config, "v3 write failed", execRes("error")
+                Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", execRes("error"))
+                Exit Function
+            End If
+            Set JaV3RunWrite = execRes("body")
             Exit Function
         End If
-        Set JaV3RunWrite = execRes("body")
+
+        ' Claiming write without a key: still transactional, so the write
+        ' and its claims commit or roll back together (contract B.9).
+        On Error Resume Next
+        conn.BeginTrans
+        If Err.Number <> 0 Then
+            Dim claimBeginErr
+            claimBeginErr = Err.Description
+            Err.Clear
+            On Error GoTo 0
+            JaLog config, "v3 claiming write begin transaction failed", claimBeginErr
+            conn.Close
+            Set conn = Nothing
+            Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", "database connection failed")
+            Exit Function
+        End If
+        On Error GoTo 0
+
+        Set execRes = JaV3ExecuteWrite(conn, sql, bindRes("bindings"), config)
+        Dim claimWriteBody, claimRes
+        If execRes("error") <> "" Then
+            On Error Resume Next
+            conn.RollbackTrans
+            Err.Clear
+            On Error GoTo 0
+            conn.Close
+            Set conn = Nothing
+            JaLog config, "v3 claiming write failed", CStr(execRes("error"))
+            Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", CStr(execRes("error")))
+            Exit Function
+        End If
+        Set claimWriteBody = execRes("body")
+
+        Set claimRes = JaV3ClaimUploads(conn, uploadsTable, uploadsPaths, uploadsCount)
+        If Not claimRes("ok") Then
+            On Error Resume Next
+            conn.RollbackTrans
+            Err.Clear
+            On Error GoTo 0
+            conn.Close
+            Set conn = Nothing
+            If CStr(claimRes("error")) <> "" Then
+                JaLog config, "v3 claiming write claim failed", CStr(claimRes("error"))
+                Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", CStr(claimRes("error")))
+            Else
+                Set JaV3RunWrite = JaProblemBody(config, 409, "upload_unclaimed", "Upload not claimable", "an uploads path is unknown or already claimed")
+            End If
+            Exit Function
+        End If
+
+        On Error Resume Next
+        conn.CommitTrans
+        If Err.Number <> 0 Then
+            Dim claimCommitErr
+            claimCommitErr = Err.Description
+            Err.Clear
+            conn.RollbackTrans
+            If Err.Number <> 0 Then Err.Clear
+            On Error GoTo 0
+            JaLog config, "v3 claiming write commit failed", claimCommitErr
+            conn.Close
+            Set conn = Nothing
+            Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", "commit failed: " & claimCommitErr)
+            Exit Function
+        End If
+        On Error GoTo 0
+        conn.Close
+        Set conn = Nothing
+        Set JaV3RunWrite = claimWriteBody
         Exit Function
     End If
 
@@ -888,6 +1264,27 @@ Function JaV3RunWrite(config, name, paramsObj)
     End If
     Set writeBody = writeRes("body")
 
+    If uploadsPresent Then
+        Dim keyedClaimRes
+        Set keyedClaimRes = JaV3ClaimUploads(conn, uploadsTable, uploadsPaths, uploadsCount)
+        If Not keyedClaimRes("ok") Then
+            On Error Resume Next
+            conn.RollbackTrans
+            Err.Clear
+            On Error GoTo 0
+            inTrans = False
+            conn.Close
+            Set conn = Nothing
+            If CStr(keyedClaimRes("error")) <> "" Then
+                JaLog config, "v3 keyed write claim failed", CStr(keyedClaimRes("error"))
+                Set JaV3RunWrite = JaProblemBody(config, 500, "server_error", "Server error", CStr(keyedClaimRes("error")))
+            Else
+                Set JaV3RunWrite = JaProblemBody(config, 409, "upload_unclaimed", "Upload not claimable", "an uploads path is unknown or already claimed")
+            End If
+            Exit Function
+        End If
+    End If
+
     If Not JaV3StoreIdempotencyBody(conn, idemTable, JaIdempotencyKey(), JaJsonStringify(writeBody)) Then
         On Error Resume Next
         conn.RollbackTrans
@@ -922,6 +1319,23 @@ Function JaV3RunWrite(config, name, paramsObj)
     Set JaV3RunWrite = writeBody
 End Function
 
+' First top-level single-write body key that is neither "name", "params" nor
+' the claiming field "uploads", or "" when only those are present.
+Function JaV3SingleUnexpectedField(payload)
+    Dim k
+    JaV3SingleUnexpectedField = ""
+    For Each k In payload.Keys
+        If CStr(k) <> "name" Then
+            If CStr(k) <> "params" Then
+                If CStr(k) <> "uploads" Then
+                    JaV3SingleUnexpectedField = CStr(k)
+                    Exit Function
+                End If
+            End If
+        End If
+    Next
+End Function
+
 ' First top-level body key that is neither "batch" nor the refused
 ' name/params pair (checked by the caller), or "" when only "batch" is present.
 Function JaV3BatchUnexpectedField(payload)
@@ -931,8 +1345,10 @@ Function JaV3BatchUnexpectedField(payload)
         If CStr(k) <> "batch" Then
             If CStr(k) <> "name" Then
                 If CStr(k) <> "params" Then
-                    JaV3BatchUnexpectedField = CStr(k)
-                    Exit Function
+                    If CStr(k) <> "uploads" Then
+                        JaV3BatchUnexpectedField = CStr(k)
+                        Exit Function
+                    End If
                 End If
             End If
         End If
@@ -956,7 +1372,7 @@ End Function
 '                     -> earlier step index for each $insertId reference)
 '   "expect_<i>"   -> expected affected count (-1 when absent)
 '   "name_<i>"     -> query name (for diagnostics)
-Function JaV3RunBatch(config, batchValue)
+Function JaV3RunBatch(config, batchValue, uploadsPresent, uploadsPaths, uploadsCount)
     Dim prepared, stepCount, i, step, nameValue, queryDef, authRes, serverParams
     Dim bindRes, paramsObj, expectVal, sqlText, expectAffected
     Dim sharedKey, connKey, conn, results, res, inTrans, failed, failStatus, failCode, failTitle, failDetail, failStep
@@ -1103,6 +1519,20 @@ Function JaV3RunBatch(config, batchValue)
         prepared("count") = i + 1
     Next
 
+    ' Upload claiming (contract B.9): resolved for the batch's shared
+    ' connection before anything runs.
+    uploadsCount = CLng(uploadsCount)
+    Dim batchUploadsTable, batchUploadsGate
+    batchUploadsTable = ""
+    If uploadsPresent Then
+        Set batchUploadsGate = JaUploadsTableForKey(config, sharedKey)
+        If Not batchUploadsGate("ok") Then
+            Set JaV3RunBatch = batchUploadsGate("problem")
+            Exit Function
+        End If
+        batchUploadsTable = CStr(batchUploadsGate("table"))
+    End If
+
     ' Idempotency (contract B.2.4): every step authorized and validated above,
     ' so a replay reaches here only for an allowed caller. No table
     ' configured for the batch's connection refuses before anything runs.
@@ -1114,12 +1544,21 @@ Function JaV3RunBatch(config, batchValue)
             Exit Function
         End If
         idemTable = JaV3IdempotencyTable(config, JaV3FindQuery(config, CStr(prepared("name_0"))))
-        fpCount = CInt(prepared("count"))
+        fpCount = CLng(prepared("count"))
         ReDim fpArray(fpCount - 1)
         Dim fpIndex
         For fpIndex = 0 To fpCount - 1
             Set fpArray(fpIndex) = prepared("fp_" & CStr(fpIndex))
         Next
+        If uploadsPresent Then
+            ' The fingerprint covers `uploads` (contract B.9): one extra
+            ' step Dictionary holding the deduplicated paths.
+            Dim uploadsFpStep
+            Set uploadsFpStep = Server.CreateObject("Scripting.Dictionary")
+            JaV3FingerprintAddUploads uploadsFpStep, uploadsPaths
+            ReDim Preserve fpArray(fpCount)
+            Set fpArray(fpCount) = uploadsFpStep
+        End If
         batchFingerprint = JaV3CanonicalText(fpArray)
     End If
 
@@ -1224,6 +1663,35 @@ Function JaV3RunBatch(config, batchValue)
         End If
         Set JaV3RunBatch = JaProblemBodyWithStep(config, failStatus, failCode, failTitle, failDetail, problemStep)
         Exit Function
+    End If
+
+    ' Claiming (contract B.9): the rows are marked claimed inside this same
+    ' transaction, after the steps. An unknown or already-claimed path rolls
+    ' the whole batch back — not tied to one step, so no step index.
+    If uploadsPresent Then
+        Dim batchClaimRes
+        Set batchClaimRes = JaV3ClaimUploads(conn, batchUploadsTable, uploadsPaths, uploadsCount)
+        If Not batchClaimRes("ok") Then
+            If inTrans Then
+                On Error Resume Next
+                conn.RollbackTrans
+                If Err.Number <> 0 Then
+                    JaLog config, "v3 batch rollback failed", Err.Description
+                    Err.Clear
+                End If
+                On Error GoTo 0
+                inTrans = False
+            End If
+            conn.Close
+            Set conn = Nothing
+            If CStr(batchClaimRes("error")) <> "" Then
+                JaLog config, "v3 batch claim failed", CStr(batchClaimRes("error"))
+                Set JaV3RunBatch = JaProblemBody(config, 500, "server_error", "Server error", CStr(batchClaimRes("error")))
+            Else
+                Set JaV3RunBatch = JaProblemBody(config, 409, "upload_unclaimed", "Upload not claimable", "an uploads path is unknown or already claimed")
+            End If
+            Exit Function
+        End If
     End If
 
     If idemPresent Then
@@ -2304,6 +2772,36 @@ Function JaV3CheckConfig(config)
                 End If
             End If
         Next
+    End If
+
+    ' Upload tracking (contract B.9.1): the configured table name must be a
+    ' plain or schema-qualified identifier (the rule JaUploadsTableFor
+    ' applies at request time), its connection must exist, and
+    ' tracking_ttl_hours must be a positive number when set. Unset tracking
+    ' is fine.
+    If JaUploadTrackingConfigured(config) Then
+        Dim trackingTable
+        trackingTable = JaUploadTrackingTable(config)
+        If Not JaV3IdempotencyTableValid(trackingTable) Then
+            JaV3AddProblem problems, "the configured uploads tracking table name is not a valid identifier."
+        End If
+        Dim trackingConnName, trackingConnStr
+        trackingConnName = JaUploadTrackingConnection(config)
+        trackingConnStr = JaUploadTrackingConnectionString(config, trackingConnName)
+        If trackingConnStr = "" Then
+            JaV3AddProblem problems, "the uploads tracking connection it names does not exist."
+        End If
+        Dim trackingTtlRaw, trackingTtlValue
+        trackingTtlRaw = JaUploadTrackingTtlHours(config)
+        On Error Resume Next
+        trackingTtlValue = CDbl(trackingTtlRaw)
+        If Err.Number <> 0 Then
+            Err.Clear
+            JaV3AddProblem problems, "the configured uploads tracking ttl_hours must be a positive number."
+        ElseIf trackingTtlValue <= 0 Then
+            JaV3AddProblem problems, "the configured uploads tracking ttl_hours must be a positive number."
+        End If
+        On Error GoTo 0
     End If
 
     ' The paging dialect (paging.dialect here and in .NET; the other
