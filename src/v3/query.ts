@@ -10,11 +10,19 @@ import type {
 } from './types';
 
 /**
+ * One named client parameter value: a scalar (`string`, `number`, `boolean`
+ * or `null`), or — for a parameter the query declares as an array parameter
+ * — an array of scalars, which the adapter expands into one bound
+ * placeholder per element (e.g. `WHERE id IN (:ids)`).
+ */
+export type QueryParamValue = string | number | boolean | null | (string | number | boolean | null)[];
+
+/**
  * Named client parameter values bound to :name placeholders. A query may also
  * declare server parameters whose values come only from the server-side auth
  * hook; those are never sent by the client (sending one is refused).
  */
-export type QueryParams = Record<string, unknown>;
+export type QueryParams = Record<string, QueryParamValue>;
 
 /** where builds one filter object for options.filter. */
 export function where(column: string, op: FilterOp, value: unknown): Filter {

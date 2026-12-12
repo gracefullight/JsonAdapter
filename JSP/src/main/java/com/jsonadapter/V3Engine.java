@@ -79,7 +79,7 @@ public final class V3Engine {
             throw problem(405, "wrong_method", "Wrong method", "query " + name + " is not a read query");
         }
 
-        Map<String, Object> params = parseParams(input.get("params"), query.params, query.serverParams, "params", serverParams);
+        Map<String, Object> params = parseParams(input.get("params"), query.params, query.arrayParams, query.serverParams, "params", serverParams);
         FilterBuild filters = parseFilters(input.get("filter"), query);
 
         String pageRaw = stringField(input.get("page"), "page");
@@ -124,7 +124,7 @@ public final class V3Engine {
             throw problem(500, "server_error", "Server error", "write query " + name + " must not contain a {filters} marker");
         }
 
-        Map<String, Object> params = parseParams(body.get("params"), query.params, query.serverParams, "params", serverParams);
+        Map<String, Object> params = parseParams(body.get("params"), query.params, query.arrayParams, query.serverParams, "params", serverParams);
         SqlBinds sql = buildSql(query, name, params, new FilterBuild("1 = 1", new ArrayList<>()));
         try (Connection conn = openConnection(connectionFor(query))) {
             return runWrite(conn, sql.sql, sql.bindings);
@@ -213,10 +213,15 @@ public final class V3Engine {
 
     // --- parameters ----------------------------------------------------------
 
-    private Map<String, Object> parseParams(Object raw, List<String> declared, List<String> serverDeclared, String label, Map<String, Object> serverValues) {
+    private Map<String, Object> parseParams(Object raw, List<String> declared, List<String> arrayDeclared, List<String> serverDeclared, String label, Map<String, Object> serverValues) {
         for (String serverName : serverDeclared) {
             if (declared.contains(serverName)) {
                 throw problem(500, "server_error", "Server error", "server parameter " + serverName + " is also declared as a client parameter");
+            }
+        }
+        for (String arrayName : arrayDeclared) {
+            if (!declared.contains(arrayName) || serverDeclared.contains(arrayName)) {
+                throw problem(500, "server_error", "Server error", "array parameter " + arrayName + " is not a declared client parameter");
             }
         }
         if (raw == null) {
@@ -254,10 +259,10 @@ public final class V3Engine {
         } else {
             throw problem(400, "bad_request", "Bad request", label + " must be a JSON object");
         }
-        return validateParams(node, declared, serverDeclared, label, serverValues);
+        return validateParams(node, declared, arrayDeclared, serverDeclared, label, serverValues);
     }
 
-    private Map<String, Object> validateParams(JsonNode node, List<String> declared, List<String> serverDeclared, String label, Map<String, Object> serverValues) {
+    private Map<String, Object> validateParams(JsonNode node, List<String> declared, List<String> arrayDeclared, List<String> serverDeclared, String label, Map<String, Object> serverValues) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             if (declared.isEmpty()) {
                 Map<String, Object> empty = new LinkedHashMap<>();
@@ -285,6 +290,27 @@ public final class V3Engine {
             }
             if (!declared.contains(key)) {
                 throw problem(400, "bad_request", "Bad request", "unknown parameter: " + key);
+            }
+            if (arrayDeclared.contains(key)) {
+                // An array parameter takes a JSON array of scalars (bounded
+                // by the same filters.maxInValues as in/notin filters);
+                // buildSql expands it into one bound placeholder per element.
+                if (!value.isArray()) {
+                    throw problem(400, "bad_request", "Bad request", "parameter " + key + " must be an array");
+                }
+                int max = Math.max(1, config.filtersMaxInValues);
+                if (value.isEmpty() || value.size() > max) {
+                    throw problem(400, "bad_request", "Bad request", "parameter " + key + " must hold 1 to " + max + " values");
+                }
+                List<Object> elements = new ArrayList<>();
+                for (JsonNode element : value) {
+                    if (!element.isValueNode()) {
+                        throw problem(400, "bad_request", "Bad request", "parameter " + key + " elements must be scalar");
+                    }
+                    elements.add(HttpSupport.toPlainValue(element));
+                }
+                values.put(key, elements);
+                continue;
             }
             if (!value.isValueNode()) {
                 throw problem(400, "bad_request", "Bad request", "parameter " + key + " must be a scalar");
@@ -444,8 +470,16 @@ public final class V3Engine {
                 if (!params.containsKey(paramName)) {
                     throw problem(500, "server_error", "Server error", "query " + name + " uses undeclared parameter :" + paramName);
                 }
-                out.append('?');
-                bindings.add(params.get(paramName));
+                Object bound = params.get(paramName);
+                if (bound instanceof List<?> elements) {
+                    // An array parameter expands into one bound placeholder
+                    // per element, at every occurrence, never concatenated.
+                    out.append(placeholders(elements.size()));
+                    bindings.addAll(elements);
+                } else {
+                    out.append('?');
+                    bindings.add(bound);
+                }
                 i = end;
                 continue;
             }

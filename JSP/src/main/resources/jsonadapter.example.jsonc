@@ -70,6 +70,9 @@
         // sql: fixed SQL with :name placeholders; {filters} marks the read
         //      filter position.
         // params: allowed client parameter names (each must be sent).
+        // array_params: optional subset of params sent as a JSON array of
+        // scalars; each :name occurrence expands into one bound placeholder
+        // per element (e.g. WHERE id IN (:ids)).
         // server_params: optional; names whose values come only from the
         // auth hook (JsonAdapterServerParams), never from the client.
         // filters: allowed filter columns (read queries only).
@@ -97,6 +100,20 @@
           "connection": "main",
           "sql": "UPDATE users SET name = :name WHERE id = :id",
           "params": ["name", "id"]
+        },
+        "v3GetUsersByIds": {
+          "kind": "read",
+          "connection": "main",
+          "sql": "SELECT id, name, age FROM users WHERE id IN (:ids)",
+          "params": ["ids"],
+          "array_params": ["ids"]
+        },
+        "v3DeactivateUsers": {
+          "kind": "write",
+          "connection": "main",
+          "sql": "UPDATE users SET age = 0 WHERE id IN (:ids)",
+          "params": ["ids"],
+          "array_params": ["ids"]
         }
       }
     }

@@ -188,6 +188,15 @@ The 3.0 API has no global filter queue: filters are passed per call. The endpoin
 is configurable at runtime (`db.configure({ endpoint })`), and errors reject
 instead of resolving through a jQuery-style deferred.
 
+A v3 query may declare an array parameter (server-side `array_params`, spelled
+`ArrayParams` in .NET configuration and `JaV3ArrayParams` in Classic ASP):
+pass a JSON array of scalars for it and the adapter expands the single
+`:name` placeholder into one bound placeholder per element — for example
+`db.query('getUsersByIds', { ids: [1, 2, 3] })` against
+`WHERE id IN (:ids)`. An empty array, more elements than the adapter's
+`filters.max_in_values` bound, or a non-scalar element is refused with
+`400 bad_request`.
+
 ## Quick start
 
 ``` js

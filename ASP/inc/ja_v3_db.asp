@@ -228,10 +228,22 @@ End Function
 ' (or supplied as a non-scalar) is refused (403, the query never runs); an
 ' overlap between the two declarations is a configuration error (500). Every
 ' declared client name must be present, and unknown keys are refused.
+'
+' A name in the query's "array_params" list (declared with JaV3ArrayParams)
+' must arrive as a JSON array of scalars; JaV3BuildCommand expands each :name
+' occurrence into one ? per element, fed from the "__array_<name>" Dictionary
+' (__count + "0".."n-1" elements) stored in bindings. An empty list, more
+' than filters.max_in_values elements, a non-scalar element, a scalar sent
+' for an array parameter, or an array sent for a scalar parameter is refused
+' (400). An array_params name outside "params" (or in "server_params") is a
+' configuration error (500); server parameters stay scalar.
+'
 ' Returns { error, status, code, title, bindings } where bindings maps
-' ":name" -> value; status/code/title are set only for the 403/500 refusals.
+' ":name" -> value (or the elements Dictionary for an array parameter);
+' status/code/title are set only for the 403/500 refusals.
 Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
-    Dim res, declared, serverDeclared, supplied, i, keyName, valueRaw, bindings, placeholderNames
+    Dim res, declared, serverDeclared, arrayDeclared, supplied, i, keyName, valueRaw, bindings, placeholderNames
+    Dim maxIn, elements
     Set res = Server.CreateObject("Scripting.Dictionary")
     res.Add "error", ""
     res.Add "status", 0
@@ -243,10 +255,24 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
     If Not IsArray(declared) Then declared = Array()
     serverDeclared = JaDictGet(queryDef, "server_params", Empty)
     If Not IsArray(serverDeclared) Then serverDeclared = Array()
+    arrayDeclared = JaDictGet(queryDef, "array_params", Empty)
+    If Not IsArray(arrayDeclared) Then arrayDeclared = Array()
 
     For i = 0 To UBound(serverDeclared)
         If JaV3NameInList(CStr(serverDeclared(i)), declared) Then
             res("error") = "server parameter " & CStr(serverDeclared(i)) & " is also declared as a client parameter"
+            res("status") = 500
+            res("code") = "server_error"
+            res("title") = "Server error"
+            res.Add "bindings", bindings
+            Set JaV3BindParams = res
+            Exit Function
+        End If
+    Next
+
+    For i = 0 To UBound(arrayDeclared)
+        If Not JaV3NameInList(CStr(arrayDeclared(i)), declared) Or JaV3NameInList(CStr(arrayDeclared(i)), serverDeclared) Then
+            res("error") = "array parameter " & CStr(arrayDeclared(i)) & " is not a declared client parameter"
             res("status") = 500
             res("code") = "server_error"
             res("title") = "Server error"
@@ -282,13 +308,47 @@ Function JaV3BindParams(config, queryDef, paramsObj, sql, serverParams)
             Exit Function
         End If
         JaAssign valueRaw, supplied(k)
-        If Not JaIsScalar(valueRaw) Then
+        If JaV3NameInList(CStr(k), arrayDeclared) Then
+            ' An array parameter: a JSON array of scalars, bounded by the
+            ' same filters.max_in_values as the in/notin filters. Stored as
+            ' an elements Dictionary; JaV3BuildCommand expands each :name
+            ' occurrence into one ? per element.
+            If Not IsArray(valueRaw) Then
+                res("error") = "parameter " & CStr(k) & " must be an array"
+                res.Add "bindings", bindings
+                Set JaV3BindParams = res
+                Exit Function
+            End If
+            Set elements = Server.CreateObject("Scripting.Dictionary")
+            elements.Add "__count", 0
+            If Not JaCollectScalarArray(valueRaw, elements) Then
+                res("error") = "parameter " & CStr(k) & " elements must be scalar"
+                res.Add "bindings", bindings
+                Set JaV3BindParams = res
+                Exit Function
+            End If
+            maxIn = 100
+            If config.Exists("filters") Then
+                If JaIsDict(config("filters")) Then
+                    maxIn = JaIntParam(JaDictGet(config("filters"), "max_in_values", 100), 100)
+                    If maxIn < 1 Then maxIn = 1
+                End If
+            End If
+            If CInt(elements("__count")) < 1 Or CInt(elements("__count")) > maxIn Then
+                res("error") = "parameter " & CStr(k) & " must hold 1 to " & maxIn & " values"
+                res.Add "bindings", bindings
+                Set JaV3BindParams = res
+                Exit Function
+            End If
+            bindings.Add "__array_" & CStr(k), elements
+        ElseIf Not JaIsScalar(valueRaw) Then
             res("error") = "parameter " & CStr(k) & " must be a scalar"
             res.Add "bindings", bindings
             Set JaV3BindParams = res
             Exit Function
+        Else
+            bindings.Add ":" & CStr(k), valueRaw
         End If
-        bindings.Add ":" & CStr(k), valueRaw
     Next
 
     For i = 0 To UBound(declared)
@@ -624,7 +684,7 @@ Function JaV3BuildCommand(conn, sql, paramBindings, filterValues, extraValues, B
         If Mid(s, i, 9) = "{filters}" Then
             If inName Then
                 JaV3AppendNamedParam cmd, paramBindings, nameBuf, res
-                finalSql = finalSql & "?"
+                finalSql = finalSql & JaV3ArrayPlaceholders(paramBindings, nameBuf)
                 nameBuf = ""
                 inName = False
             End If
@@ -643,7 +703,7 @@ Function JaV3BuildCommand(conn, sql, paramBindings, filterValues, extraValues, B
                 Else
                     ' The terminating character is consumed in the next pass.
                     JaV3AppendNamedParam cmd, paramBindings, nameBuf, res
-                    finalSql = finalSql & "?"
+                    finalSql = finalSql & JaV3ArrayPlaceholders(paramBindings, nameBuf)
                     nameBuf = ""
                     inName = False
                 End If
@@ -663,7 +723,7 @@ Function JaV3BuildCommand(conn, sql, paramBindings, filterValues, extraValues, B
     Loop
     If inName Then
         JaV3AppendNamedParam cmd, paramBindings, nameBuf, res
-        finalSql = finalSql & "?"
+        finalSql = finalSql & JaV3ArrayPlaceholders(paramBindings, nameBuf)
     End If
 
     If res("error") = "" Then
@@ -676,8 +736,18 @@ Function JaV3BuildCommand(conn, sql, paramBindings, filterValues, extraValues, B
 End Function
 
 Sub JaV3AppendNamedParam(ByVal cmd, ByVal paramBindings, ByVal nameValue, ByRef res)
-    Dim v
+    Dim v, elements, j, elem
     If res("error") <> "" Then Exit Sub
+    ' An array parameter binds from its "__array_<name>" elements Dictionary:
+    ' the caller emits one ? per element, in order, never concatenated.
+    If paramBindings.Exists("__array_" & nameValue) Then
+        Set elements = paramBindings("__array_" & nameValue)
+        For j = 0 To CInt(elements("__count")) - 1
+            JaAssign elem, elements(CStr(j))
+            cmd.Parameters.Append JaCreateParam(cmd, "p" & CStr(cmd.Parameters.Count) & "_" & nameValue & "_" & CStr(j), elem)
+        Next
+        Exit Sub
+    End If
     If Not paramBindings.Exists(":" & nameValue) Then
         res("error") = "unbound placeholder :" & nameValue
         Exit Sub
@@ -686,6 +756,23 @@ Sub JaV3AppendNamedParam(ByVal cmd, ByVal paramBindings, ByVal nameValue, ByRef 
     ' ADO parameter names must be unique even when :name occurs twice.
     cmd.Parameters.Append JaCreateParam(cmd, "p" & CStr(cmd.Parameters.Count) & "_" & nameValue, v)
 End Sub
+
+' The ? placeholders for one array-parameter occurrence: one per element,
+' comma-separated, matching the values JaV3AppendNamedParam binds in order.
+Function JaV3ArrayPlaceholders(paramBindings, nameValue)
+    Dim elements, n, j, s
+    JaV3ArrayPlaceholders = "?"
+    If Not paramBindings.Exists("__array_" & nameValue) Then Exit Function
+    Set elements = paramBindings("__array_" & nameValue)
+    n = CInt(elements("__count"))
+    If n < 1 Then Exit Function
+    s = ""
+    For j = 0 To n - 1
+        If j > 0 Then s = s & ", "
+        s = s & "?"
+    Next
+    JaV3ArrayPlaceholders = s
+End Function
 
 ' Prepares the filter values Dictionary for JaV3BuildCommand: adds the
 ' fragment text under "__fragment".

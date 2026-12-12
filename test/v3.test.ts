@@ -146,6 +146,12 @@ describe('v3 query wire format', () => {
     expect(queryOf(fetchMock.calls[0].url).get('params')).toBe(null);
   });
 
+  it('sends an array parameter as a JSON array of scalars', async () => {
+    db.query('getUsersByIds', { ids: [1, 2, 3] });
+    await tick();
+    expect(queryOf(fetchMock.calls[0].url).get('params')).toBe('{"ids":[1,2,3]}');
+  });
+
   it('resolves a plain read with the data array', async () => {
     const result = db.query<{ id: number }>('getUser');
     await tick();
@@ -235,6 +241,15 @@ describe('v3 mutate wire format', () => {
     expect(JSON.parse(String(options.body))).toEqual({
       name: 'updateUser',
       params: { name: 'Grace', id: 7 },
+    });
+  });
+
+  it('posts an array parameter as a JSON array of scalars', async () => {
+    db.mutate('deactivateUsers', { ids: [1, 2] });
+    await tick();
+    expect(JSON.parse(String(fetchMock.calls[0].options.body))).toEqual({
+      name: 'deactivateUsers',
+      params: { ids: [1, 2] },
     });
   });
 

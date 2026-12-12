@@ -1,5 +1,5 @@
 export { JsonAdapterError } from './error';
-export type { QueryParams } from './query';
+export type { QueryParams, QueryParamValue } from './query';
 export { mutate, query, where } from './query';
 export { configure } from './settings';
 export type {

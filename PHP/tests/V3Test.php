@@ -92,11 +92,32 @@ final class V3Test extends TestCase
                         'params' => ['status'],
                         'filters' => ['age'],
                     ],
+                    'getUsersByIds' => [
+                        'kind' => 'read',
+                        'connection' => 'main',
+                        'sql' => 'SELECT id, name, age, status FROM users WHERE id IN (:ids) ORDER BY id',
+                        'params' => ['ids'],
+                        'array_params' => ['ids'],
+                    ],
+                    'getUsersByIdsTwice' => [
+                        'kind' => 'read',
+                        'connection' => 'main',
+                        'sql' => 'SELECT id, name, age, status FROM users WHERE id IN (:ids) OR id IN (:ids) ORDER BY id',
+                        'params' => ['ids'],
+                        'array_params' => ['ids'],
+                    ],
                     'insertUser' => [
                         'kind' => 'write',
                         'connection' => 'main',
                         'sql' => 'INSERT INTO users (name, age, status) VALUES (:name, :age, :status)',
                         'params' => ['name', 'age', 'status'],
+                    ],
+                    'deactivateUsers' => [
+                        'kind' => 'write',
+                        'connection' => 'main',
+                        'sql' => "UPDATE users SET status = 'inactive' WHERE id IN (:ids)",
+                        'params' => ['ids'],
+                        'array_params' => ['ids'],
                     ],
                     'renameUser' => [
                         'kind' => 'write',
@@ -258,6 +279,77 @@ final class V3Test extends TestCase
         [$status, $body] = $this->read($this->config(), ['name' => 'getUser', 'params' => '{"id":[1,2]}']);
         self::assertSame(400, $status);
         self::assertSame('bad_request', $body['code']);
+    }
+
+    // -- array parameters (contract B.4) -----------------------------------
+
+    public function testArrayParameterWithOneValueRuns(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUsersByIds', 'params' => '{"ids":[2]}']);
+        self::assertSame(200, $status);
+        self::assertSame(['bob'], array_column($body['data'], 'name'));
+    }
+
+    public function testArrayParameterWithManyValuesRuns(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUsersByIds', 'params' => '{"ids":[1,3]}']);
+        self::assertSame(200, $status);
+        self::assertSame(['alice', 'carol'], array_column($body['data'], 'name'));
+    }
+
+    public function testArrayParameterNameUsedTwiceRuns(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUsersByIdsTwice', 'params' => '{"ids":[1,3]}']);
+        self::assertSame(200, $status);
+        self::assertSame(['alice', 'carol'], array_column($body['data'], 'name'));
+    }
+
+    public function testEmptyArrayParameterIs400(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUsersByIds', 'params' => '{"ids":[]}']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testOversizedArrayParameterIs400(): void
+    {
+        // The bound is the existing filters.max_in_values (default 100).
+        $values = implode(',', range(1, 101));
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUsersByIds', 'params' => '{"ids":[' . $values . ']}']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testNonScalarArrayElementIs400(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUsersByIds', 'params' => '{"ids":[[1]]}']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testScalarForAnArrayParameterIs400(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUsersByIds', 'params' => '{"ids":1}']);
+        self::assertSame(400, $status);
+        self::assertSame('bad_request', $body['code']);
+    }
+
+    public function testArrayParameterValuesStayBound(): void
+    {
+        [$status, $body] = $this->read($this->config(), ['name' => 'getUsersByIds', 'params' => '{"ids":["1) OR (1=1"]}']);
+        self::assertSame(200, $status);
+        self::assertSame([], $body['data']);
+    }
+
+    public function testWriteWithAnArrayParameterRuns(): void
+    {
+        $config = $this->config(['auth' => ['hook' => static fn (): bool => true]]);
+        [$status, $body] = $this->write($config, '{"name":"deactivateUsers","params":{"ids":[1,2]}}');
+        self::assertSame(200, $status);
+        self::assertSame(2, $body['affected']);
+
+        [, $read] = $this->read($config, ['name' => 'getUser', 'params' => '{"id":1}']);
+        self::assertSame('inactive', $read['data'][0]['status']);
     }
 
     public function testParameterInjectionStaysBound(): void

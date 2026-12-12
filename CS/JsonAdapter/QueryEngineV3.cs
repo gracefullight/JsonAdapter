@@ -204,11 +204,19 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
 
         var declared = queryDef.Params ?? [];
         var serverDeclared = queryDef.ServerParams ?? [];
+        var arrayDeclared = queryDef.ArrayParams ?? [];
         foreach (var serverName in serverDeclared)
         {
             if (declared.Contains(serverName))
             {
                 throw new JaError("server error", $"query {name} declares server parameter {serverName} also as a client parameter", 500, "server_error");
+            }
+        }
+        foreach (var arrayName in arrayDeclared)
+        {
+            if (!declared.Contains(arrayName) || serverDeclared.Contains(arrayName))
+            {
+                throw new JaError("server error", $"query {name} declares array parameter {arrayName} that is not a client parameter", 500, "server_error");
             }
         }
         foreach (var key in requestParams.Keys)
@@ -229,9 +237,32 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 throw new JaError("bad request", $"missing declared parameter {required}", 400, "bad_request");
             }
         }
-        foreach (var value in requestParams.Values)
+        // Array parameters take a JSON array of scalars (expanded per element
+        // at bind time); scalar parameters keep refusing arrays/objects.
+        var arrayValues = new Dictionary<string, List<object?>>();
+        var maxInValues = Math.Max(1, config.Filters.MaxInValues);
+        foreach (var (parameterName, value) in requestParams)
         {
-            if (value is not (null or string or long or double or bool))
+            if (arrayDeclared.Contains(parameterName))
+            {
+                if (value is not List<object?> elements)
+                {
+                    throw new JaError("bad request", $"parameter {parameterName} must be an array", 400, "bad_request");
+                }
+                if (elements.Count < 1 || elements.Count > maxInValues)
+                {
+                    throw new JaError("bad request", $"parameter {parameterName} must hold 1 to {maxInValues} values", 400, "bad_request");
+                }
+                foreach (var element in elements)
+                {
+                    if (element is not (null or string or long or double or bool))
+                    {
+                        throw new JaError("bad request", $"parameter {parameterName} elements must be scalar", 400, "bad_request");
+                    }
+                }
+                arrayValues[parameterName] = elements;
+            }
+            else if (value is not (null or string or long or double or bool))
             {
                 throw new JaError("bad request", "parameter values must be scalar", 400, "bad_request");
             }
@@ -258,7 +289,14 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
 
         var fragment = "1 = 1";
-        var bindings = new Dictionary<string, object?>(requestParams);
+        var bindings = new Dictionary<string, object?>();
+        foreach (var (parameterName, value) in requestParams)
+        {
+            if (!arrayValues.ContainsKey(parameterName))
+            {
+                bindings[parameterName] = value;
+            }
+        }
         // Server parameters bind through the same named path as client ones,
         // but only from the hook. A declared name with no hook-supplied
         // scalar is refused before the query runs; a supplied value for an
@@ -295,13 +333,13 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
 
         if (kind == "write")
         {
-            return await ExecuteWriteAsync(connection, sql, bindings, cancellationToken);
+            return await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken);
         }
         if (pageText is not null)
         {
-            return await ExecutePagedAsync(connection, sql, fragment, bindings, pageText, sizeText, cancellationToken);
+            return await ExecutePagedAsync(connection, sql, fragment, bindings, arrayValues, pageText, sizeText, cancellationToken);
         }
-        return await ExecuteReadAsync(connection, sql, fragment, bindings, cancellationToken);
+        return await ExecuteReadAsync(connection, sql, fragment, bindings, arrayValues, cancellationToken);
     }
 
     /// <summary>
@@ -394,9 +432,9 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         return values;
     }
 
-    private static async Task<JaV3Response> ExecuteWriteAsync(DbConnection connection, string sql, Dictionary<string, object?> bindings, CancellationToken cancellationToken)
+    private static async Task<JaV3Response> ExecuteWriteAsync(DbConnection connection, string sql, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, CancellationToken cancellationToken)
     {
-        await using var command = Prepare(connection, sql, bindings);
+        await using var command = Prepare(connection, sql, bindings, arrayValues);
         var affected = await command.ExecuteNonQueryAsync(cancellationToken);
         var body = new Dictionary<string, object?>
         {
@@ -410,9 +448,9 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         return new JaV3Response(200, body, IsProblem: false);
     }
 
-    private static async Task<JaV3Response> ExecuteReadAsync(DbConnection connection, string sql, string fragment, Dictionary<string, object?> bindings, CancellationToken cancellationToken)
+    private static async Task<JaV3Response> ExecuteReadAsync(DbConnection connection, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, CancellationToken cancellationToken)
     {
-        await using var command = Prepare(connection, sql.Replace("{filters}", fragment), bindings);
+        await using var command = Prepare(connection, sql.Replace("{filters}", fragment), bindings, arrayValues);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var rows = await JaDatabase.ReadRowsAsync(reader);
         return new JaV3Response(200, new Dictionary<string, object?> { ["data"] = rows }, IsProblem: false);
@@ -426,7 +464,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// the COUNT(*) over the same filtered statement. size without page never
     /// reaches this path.
     /// </summary>
-    private async Task<JaV3Response> ExecutePagedAsync(DbConnection connection, string sql, string fragment, Dictionary<string, object?> bindings, string pageText, string? sizeText, CancellationToken cancellationToken)
+    private async Task<JaV3Response> ExecutePagedAsync(DbConnection connection, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, string pageText, string? sizeText, CancellationToken cancellationToken)
     {
         var page = ParseInteger(pageText, "page");
         if (page < 1)
@@ -451,7 +489,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
 
         var withFilters = sql.Replace("{filters}", fragment);
         long total;
-        await using (var countCommand = Prepare(connection, $"SELECT COUNT(*) FROM ({withFilters}) AS ja_count", bindings))
+        await using (var countCommand = Prepare(connection, $"SELECT COUNT(*) FROM ({withFilters}) AS ja_count", bindings, arrayValues))
         {
             total = Convert.ToInt64(await countCommand.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
         }
@@ -469,7 +507,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         var pageSql = dialect == "offset_fetch"
             ? $"SELECT * FROM ({withFilters}) AS ja_page ORDER BY (SELECT NULL) OFFSET :ja_offset ROWS FETCH NEXT :ja_limit ROWS ONLY"
             : $"SELECT * FROM ({withFilters}) AS ja_page LIMIT :ja_limit OFFSET :ja_offset";
-        await using var pageCommand = Prepare(connection, pageSql, pageBindings);
+        await using var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues);
         await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
         var rows = await JaDatabase.ReadRowsAsync(reader);
 
@@ -516,12 +554,35 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// <summary>
     /// Binds by name: the rewritten @name tokens of the configured SQL match
     /// the request's named parameters, @ja_f0… the filter values and
-    /// @ja_limit/@ja_offset the paging.
+    /// @ja_limit/@ja_offset the paging. An array parameter expands at bind
+    /// time: each occurrence becomes one @ja_a{occurrence}_{position}
+    /// placeholder per element, bound like any scalar (values never
+    /// concatenated), so the same name used twice in one statement works.
     /// </summary>
-    private static DbCommand Prepare(DbConnection connection, string sql, Dictionary<string, object?> bindings)
+    private static DbCommand Prepare(DbConnection connection, string sql, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues)
     {
         var command = connection.CreateCommand();
-        command.CommandText = RewriteParameters(sql);
+        var occurrence = 0;
+        command.CommandText = NamedParameterPattern().Replace(sql, match =>
+        {
+            var name = match.Value[1..];
+            if (!arrayValues.TryGetValue(name, out var elements))
+            {
+                return ParameterPrefix + name;
+            }
+            occurrence++;
+            var placeholders = new List<string>(elements.Count);
+            for (var position = 0; position < elements.Count; position++)
+            {
+                var generated = $"ja_a{occurrence}_{position}";
+                var parameter = command.CreateParameter();
+                parameter.ParameterName = ParameterPrefix + generated;
+                parameter.Value = elements[position] ?? DBNull.Value;
+                command.Parameters.Add(parameter);
+                placeholders.Add(ParameterPrefix + generated);
+            }
+            return string.Join(", ", placeholders);
+        });
         foreach (var (parameterName, value) in bindings)
         {
             var parameter = command.CreateParameter();

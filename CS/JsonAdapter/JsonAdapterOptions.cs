@@ -139,6 +139,16 @@ public sealed class JsonAdapterV3QueryOptions
     /// <summary>The client parameter names the query accepts. A request value outside this list (a server parameter included), or a declared name the request omits, is refused with 400.</summary>
     public List<string>? Params { get; set; }
 
+    /// <summary>
+    /// The subset of Params sent as a JSON array of scalars (contract B.4).
+    /// Each :name occurrence expands into one bound placeholder per element —
+    /// for reads and writes, and when the name appears twice. An empty list,
+    /// more than Filters.MaxInValues elements, a non-scalar element, a scalar
+    /// sent here, or an array sent for a scalar parameter is refused with 400.
+    /// A name outside Params (or in ServerParams) is a 500 configuration error.
+    /// </summary>
+    public List<string>? ArrayParams { get; set; }
+
     /// <summary>Server parameter names whose values come only from the auth hook (contract B.4); a declared name overlapping Params is a 500 configuration error, and one the hook did not supply is refused with 403.</summary>
     public List<string>? ServerParams { get; set; }
 

@@ -163,7 +163,13 @@ v3 queries are declared under `v3.queries.<name>` (see
   to a query without it are refused.
 - `params` lists the allowed client parameter names. A missing declared
   parameter or an unknown one is `400 bad_request`; values are scalars bound
-  by name. `server_params` (optional) lists names whose values come only from
+  by name — except for the names listed in `array_params` (optional, a subset
+  of `params`): those take a JSON array of scalars and every `:name` in the
+  SQL expands into one bound placeholder per element (for `IN` lists), for
+  reads and writes and when the name appears twice. An empty list, more than
+  `filters.max_in_values` elements (default 100), a non-scalar element, a
+  scalar sent for an array parameter, or an array sent for a scalar parameter
+  is `400 bad_request`. `server_params` (optional) lists names whose values come only from
   the auth hook on allow — never from the client (sending one is `400`; a
   declared one the hook did not supply is `403 forbidden` and the query never
   runs).

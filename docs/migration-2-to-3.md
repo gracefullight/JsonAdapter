@@ -73,6 +73,18 @@ declared parameter names and the allowed filter columns. Reads are `GET`
 (`name`, `params`, `filter`, `page`, `size`), writes are `POST` with a JSON
 body `{ "name", "params" }`.
 
+A query may also declare array parameters: names from `params` that the
+client sends as a JSON array of scalars (for an `IN` list, for example).
+The adapter expands each `:name` occurrence into one bound placeholder per
+element — for reads and writes, and when the same name appears twice — and
+never concatenates values into SQL. An empty array, more elements than
+`filters.max_in_values` (default 100), a non-scalar element, a scalar sent
+for an array parameter, or an array sent for a scalar parameter is refused
+with `400 bad_request` in every adapter. Server parameters stay scalar.
+Each adapter spells the declaration itself (`array_params` in PHP and JSP,
+`ArrayParams` in .NET, `JaV3ArrayParams(def, names)` in Classic ASP), as
+shown in the per-adapter sections below.
+
 ### PHP (`PHP/config.example.php`)
 
 v3 queries live under `v3.queries.<name>`; `connection` names a key under
@@ -93,6 +105,13 @@ v3 queries live under `v3.queries.<name>`; `connection` names a key under
             'connection' => 'main',
             'sql' => 'UPDATE users SET name = :name WHERE id = :id',
             'params' => ['name', 'id'],
+        ],
+        'getUsersByIds' => [
+            'kind' => 'read',
+            'connection' => 'main',
+            'sql' => 'SELECT id, name FROM users WHERE id IN (:ids)',
+            'params' => ['ids'],
+            'array_params' => ['ids'],
         ],
     ],
 ],
@@ -122,6 +141,13 @@ sending one is `400 bad_request`).
       "Connection": "main",
       "Sql": "SELECT id, name FROM users WHERE id = :id",
       "Params": ["id"]
+    },
+    "getUsersByIds": {
+      "Kind": "read",
+      "Connection": "main",
+      "Sql": "SELECT id, name FROM users WHERE id IN (:ids)",
+      "Params": ["ids"],
+      "ArrayParams": ["ids"]
     }
   }
 }
@@ -148,6 +174,13 @@ A v3 query is a normal entry under `hosts.<name>.queries` that declares
   "sql": "SELECT id, name FROM users WHERE {filters} ORDER BY id",
   "params": [],
   "filters": ["id", "name"]
+},
+"v3GetUsersByIds": {
+  "kind": "read",
+  "connection": "main",
+  "sql": "SELECT id, name FROM users WHERE id IN (:ids)",
+  "params": ["ids"],
+  "array_params": ["ids"]
 }
 ```
 
@@ -168,6 +201,10 @@ queries3.Add "listUsersV3", JaV3QueryDef( _
     "read", "main", _
     "SELECT id, name FROM users WHERE {filters}", _
     Array(), Array("id", "name"))
+queries3.Add "getUsersByIdsV3", JaV3ArrayParams(JaV3QueryDef( _
+    "read", "main", _
+    "SELECT id, name FROM users WHERE id IN (:ids)", _
+    Array("ids"), Empty), Array("ids"))
 cfg.Add "queries", queries3
 ```
 
