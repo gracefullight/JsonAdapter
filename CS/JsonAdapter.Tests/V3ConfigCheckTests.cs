@@ -189,6 +189,7 @@ public sealed class V3ConfigCheckTests
                     break;
                 case "keysetBadOrder":
                     listUsers.Keyset = [new() { Column = "age", Order = "up" }];
+                    break;
                 case "timeoutZero":
                     getUser.Timeout = 0;
                     break;

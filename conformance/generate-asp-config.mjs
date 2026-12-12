@@ -115,6 +115,7 @@ for (const [name, query] of Object.entries(fixture.queries)) {
       )
       .join(', ');
     def = `JaV3Keyset(${def}, Array(${columns}))`;
+  }
   if (query.timeout !== undefined && query.timeout !== null) {
     def = `JaV3QueryTimeout(${def}, ${Number(query.timeout)})`;
   }
