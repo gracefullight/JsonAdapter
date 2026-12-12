@@ -33,10 +33,10 @@ jobs:
           extensions: pdo_sqlite, fileinfo
           coverage: none
       - name: Install dependencies
-        working-directory: PHP
+        working-directory: src/adapters/php
         run: composer install --no-progress --prefer-dist --no-interaction
       - name: Run PHPUnit
-        working-directory: PHP
+        working-directory: src/adapters/php
         run: vendor/bin/phpunit
 
   dotnet:
@@ -47,7 +47,7 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - name: Run xUnit
-        run: dotnet test CS
+        run: dotnet test src/adapters/cs
 
   openapi:
     runs-on: ubuntu-latest
@@ -66,7 +66,7 @@ jobs:
           python3 - <<'PY'
           import os, re, sys
 
-          root = 'ASP'
+          root = 'src/adapters/asp'
           bad = []
           files = []
           for base, _, names in os.walk(root):
@@ -211,4 +211,4 @@ jobs:
           distribution: temurin
           java-version: "21"
       - name: Run Maven verify
-        run: mvn -B -f JSP/pom.xml verify
+        run: mvn -B -f src/adapters/jsp/pom.xml verify

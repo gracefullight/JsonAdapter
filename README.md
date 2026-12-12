@@ -730,17 +730,17 @@ Support level carried over from 1.x:
 | Backend | Notes |
 | --- | --- |
 | PHP | full support: queries, filters, custom queries, promise sessions, upload |
-| .NET (`CS/`) | full support: queries, filters, custom queries, promise sessions, upload |
+| .NET (`src/adapters/cs/`) | full support: queries, filters, custom queries, promise sessions, upload |
 | Classic ASP | query calls and filters; the original documentation lists no promise support |
-| JSP (`JSP/`) | Jakarta Servlet 6 / Java 21 adapter: queries, filters, paging, writes, uploads (see [JSP/README.md](JSP/README.md)) |
+| JSP (`src/adapters/jsp/`) | Jakarta Servlet 6 / Java 21 adapter: queries, filters, paging, writes, uploads (see [src/adapters/jsp/README.md](src/adapters/jsp/README.md)) |
 
 The PHP and .NET adapters ship in this repository: read
 [docs/backend-contract.md](docs/backend-contract.md) for the wire format and
-the security contract every adapter follows, [PHP/README.md](PHP/README.md) to
-set the PHP one up and [CS/README.md](CS/README.md) for the .NET one. The same
+the security contract every adapter follows, [src/adapters/php/README.md](src/adapters/php/README.md) to
+set the PHP one up and [src/adapters/cs/README.md](src/adapters/cs/README.md) for the .NET one. The same
 API is described as an OpenAPI 3.1 document in
 [docs/openapi.yaml](docs/openapi.yaml), and every adapter — the PHP one and the
-.NET (`CS/`), JSP and Classic ASP ones — must conform to it. The client and its
+.NET (`src/adapters/cs/`), JSP and Classic ASP ones — must conform to it. The client and its
 wire format remain the versioned contract here.
 
 ## Browser support
@@ -763,10 +763,10 @@ only needed to work on this repository (see [Development](#development)).
 | `dist/types/index.d.ts` | TypeScript declarations for the public API, including the global `db` the IIFE build creates |
 | `json_adapter.js` | **legacy JsonAdapter 1.2**, the jQuery-based build, kept for pages that must stay on jQuery (only lint-cosmetic edits since 1.x) |
 | `test/` | vitest suite (`npm test`) |
-| `PHP/` | PHP backend adapter (`json_adapter.php`, `upload.php`, tests) |
-| `ASP/` | Classic ASP (VBScript) backend adapter for IIS (**unverified**: no automated CI/runtime test in this repo; see `ASP/README.md`) |
-| `JSP/` | Jakarta Servlet 6 / Java 21 adapter (`JsonAdapterServlet`, `UploadServlet`, tests) |
-| `CS/` | .NET backend adapter (`JsonAdapter` project, xUnit tests) |
+| `src/adapters/php/` | PHP backend adapter (`json_adapter.php`, `upload.php`, tests) |
+| `src/adapters/asp/` | Classic ASP (VBScript) backend adapter for IIS (**unverified**: no automated CI/runtime test in this repo; see `src/adapters/asp/README.md`) |
+| `src/adapters/jsp/` | Jakarta Servlet 6 / Java 21 adapter (`JsonAdapterServlet`, `UploadServlet`, tests) |
+| `src/adapters/cs/` | .NET backend adapter (`JsonAdapter` project, xUnit tests) |
 | `docs/backend-contract.md` | the wire-format and security contract the adapters implement |
 | `docs/openapi.yaml` | the OpenAPI 3.1 description of the backend adapter API, shared by every adapter |
 | `CHANGELOG.md` | release notes |

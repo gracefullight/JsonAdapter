@@ -85,7 +85,7 @@ Each adapter spells the declaration itself (`array_params` in PHP and JSP,
 `ArrayParams` in .NET, `JaV3ArrayParams(def, names)` in Classic ASP), as
 shown in the per-adapter sections below.
 
-### PHP (`PHP/config.example.php`)
+### PHP (`src/adapters/php/config.example.php`)
 
 v3 queries live under `v3.queries.<name>`; `connection` names a key under
 `hosts` (its DSN is reused):
@@ -126,7 +126,7 @@ the bare boolean supplies nothing, so such a query is refused with `403
 forbidden` until the hook supplies the values (the client never sends them;
 sending one is `400 bad_request`).
 
-### .NET (`CS/JsonAdapter/appsettings.json`)
+### .NET (`src/adapters/cs/JsonAdapter/appsettings.json`)
 
 `V3.Connections` holds the databases by name and `V3.Queries` the allowlist:
 
@@ -162,7 +162,7 @@ only from the hook: override `AuthorizeV3OutcomeAsync` and return a
 `JsonAdapterAuthOutcome` with `ServerParams` alongside `Allow`. The bare
 enum and the v2 boolean supply nothing, unchanged.
 
-### JSP (`JSP/src/main/resources/jsonadapter.example.jsonc`)
+### JSP (`src/adapters/jsp/src/main/resources/jsonadapter.example.jsonc`)
 
 A v3 query is a normal entry under `hosts.<name>.queries` that declares
 `kind`, `connection`, `params` and `filters`:
@@ -190,7 +190,7 @@ A query may declare `server_params` whose values come only from the hook:
 implement `JsonAdapterServerParams` as well and return the values after an
 `ALLOW`. Hooks without it supply nothing, unchanged.
 
-### Classic ASP (`ASP/config.example.asp`)
+### Classic ASP (`src/adapters/asp/config.example.asp`)
 
 v3 queries live in `cfg("queries")`, built with `JaV3QueryDef`, and
 `cfg("connections")` maps names to ADO connection strings:
