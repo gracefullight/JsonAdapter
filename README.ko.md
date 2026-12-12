@@ -5,6 +5,12 @@
 하나의 JavaScript 파일으로 프론트엔드에서 데이터베이스까지 조회합니다. 클라이언트와
 요청 규격은 하나이고, 백엔드 어댑터는 PHP·Classic ASP·JSP·.NET을 대상으로 합니다.
 
+- **데모 사이트:** <https://gracefullight.github.io/json-adapter/> — 모든 클라이언트 호출을
+  편집하고 실행해 볼 수 있는 예시로 보여 줍니다. 뒤에는 실제 데이터베이스가 없는
+  시뮬레이션 백엔드가 명확히 표시되어 있습니다. 소스는 [`site/`](site/)에 있습니다.
+- **빠른 시작:** [`examples/quickstart-php/`](examples/quickstart-php/) — 두 명령으로
+  실행할 수 있는 최소 PHP + SQLite 사이트입니다.
+
 - [설치](#설치)
 - [3.0 API](#30-api)
 - [2.x에서 옮기기](#2x에서-옮기기)
@@ -710,6 +716,8 @@ PHP와 .NET 어댑터는 이 저장소에 포함되어 있습니다. 요청 규�
 | `src/adapters/asp/` | IIS용 Classic ASP (VBScript) 백엔드 어댑터 (**미검증**: 이 저장소에는 Classic ASP 자동 CI/런타임 테스트가 없으므로 `src/adapters/asp/README.md` 참고) |
 | `src/adapters/jsp/` | Jakarta Servlet 6 / Java 21 어댑터 (`JsonAdapterServlet`, `UploadServlet`, 테스트) |
 | `src/adapters/cs/` | .NET backend adapter (`JsonAdapter` 프로젝트, xUnit 테스트) |
+| `examples/quickstart-php/` | 실행 가능한 PHP + SQLite 빠른 시작 (두 명령, 데이터베이스 서버 불필요) |
+| `site/` | 데모 사이트 소스 (GitHub Pages; 시뮬레이션 백엔드, 패키지에는 포함되지 않음) |
 | `docs/backend-contract.md` | 어댑터가 구현하는 요청 규격과 보안 규칙 |
 | `docs/openapi.yaml` | 백엔드 어댑터 API의 OpenAPI 3.1 문서, 모든 어댑터가 공유 |
 | `CHANGELOG.md` | 릴리스 노트 |

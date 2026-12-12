@@ -1,0 +1,162 @@
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1a1a1a;
+  --muted: #555555;
+  --border: #cccccc;
+  --code-bg: #f4f4f4;
+  --accent-bg: #fff8e1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181d;
+    --fg: #e8e8e8;
+    --muted: #a8a8a8;
+    --border: #3a3f47;
+    --code-bg: #1e2128;
+    --accent-bg: #2a2410;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.55;
+  margin: 0 auto;
+  max-width: 46rem;
+  padding: 1rem;
+}
+
+header {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.75rem;
+}
+
+.brand {
+  font-size: 1.25rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+header nav {
+  display: inline;
+  margin-left: 1rem;
+}
+
+header nav a {
+  margin-right: 0.75rem;
+}
+
+.simulated-note {
+  background: var(--accent-bg);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  padding: 0.6rem 0.8rem;
+}
+
+nav[aria-label="Pages"] ul {
+  list-style: none;
+  margin: 0.75rem 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+}
+
+nav[aria-label="Pages"] a[aria-current="page"] {
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.intro {
+  font-size: 1.1rem;
+}
+
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  overflow-x: auto;
+  padding: 0.75rem;
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+}
+
+textarea.code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  color: var(--fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9rem;
+  min-height: 9rem;
+  padding: 0.6rem;
+  width: 100%;
+}
+
+button {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  color: var(--fg);
+  cursor: pointer;
+  font: inherit;
+  padding: 0.35rem 0.8rem;
+}
+
+button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+a:focus-visible,
+button:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.example {
+  border-top: 1px solid var(--border);
+  margin-top: 1.5rem;
+  padding-top: 0.75rem;
+}
+
+.code-label {
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  margin-bottom: 0.35rem;
+}
+
+.example-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.exchange-part h4 {
+  margin-bottom: 0.25rem;
+  margin-top: 1rem;
+}
+
+footer {
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  margin-top: 2rem;
+  padding-top: 0.75rem;
+}
+
+@media (max-width: 35rem) {
+  body {
+    padding: 0.75rem;
+  }
+}

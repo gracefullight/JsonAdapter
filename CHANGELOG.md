@@ -4,6 +4,23 @@
 
 ### Added
 
+* A runnable `examples/quickstart-php/` example (PHP built-in server +
+  SQLite, two commands) using the real PHP adapter referenced in place
+  from `src/adapters/php`, with a seed script, a v3 config
+  (listUsers with filter + paging, getUser, insertUser, updateUser, and a
+  keyset list), one list/add/edit HTML page, and an auth-hook placeholder
+  with a local-use safety note. No adapter or client behaviour changes.
+* A GitHub Pages demo site under `site/` (English and Korean), built by
+  `npm run build:site` and deployed by `.github/workflows/pages.yml`.
+  The site runs the real client from `src/` in the browser against a
+  clearly labelled in-browser simulation of protocol v3 — reads with
+  filters, page and keyset paging, writes, batch writes/reads,
+  idempotency replay and upload refusals — with editable, runnable
+  snippets per task page. `test/site-examples.test.ts` runs every
+  snippet against the simulation so the examples cannot rot. The
+  simulated backend ships only in the site build, never in the npm
+  package or the library bundle.
+
 * Keyset (cursor) paging for v3 reads (contract B.6), in every adapter (PHP,
   .NET, JSP, Classic ASP) and the client. A read query may declare a `keyset`
   — an ordered list of 1 to 3 `{column, order}` entries in each adapter's

@@ -51,6 +51,7 @@
     "format": "biome check --write .",
     "test": "vitest run",
     "build": "tsup && tsc -p tsconfig.build.json && node scripts/postbuild.mjs",
+    "build:site": "node site/build.mjs",
     "prepare": "npm run build",
     "prepublishOnly": "npm run lint && npm test && npm run build"
   },
@@ -62,6 +63,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "esbuild": "^0.28.2",
     "jsdom": "^31.0.1",
     "tsup": "^9.0.0",
     "typescript": "7.0.2",
