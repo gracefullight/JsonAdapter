@@ -63,8 +63,11 @@ public final class V3Engine {
         this.auth = auth;
     }
 
-    /** A v3 answer: the success body, plus the replay flag (contract B.2.4). */
-    public record Result(Map<String, Object> body, boolean replayed) {
+    /** A v3 answer: the success body, plus the replay flag (contract B.2.4) and the request id (B.8). */
+    public record Result(Map<String, Object> body, boolean replayed, String requestId) {
+        public Result(Map<String, Object> body, boolean replayed) {
+            this(body, replayed, null);
+        }
     }
 
     public Map<String, Object> handle(HttpServletRequest request) {
@@ -73,17 +76,22 @@ public final class V3Engine {
 
     public Result handleResult(HttpServletRequest request) {
         String method = request.getMethod() == null ? "" : request.getMethod().toUpperCase(Locale.ROOT);
+        // The request id (contract B.8) is resolved once, before anything
+        // runs, and carried by the Result to the response writer; every log
+        // line and the auth hook context of this request use the same id.
+        String requestId = JaRequestId.resolveFor(request);
         if ("GET".equals(method)) {
             // Reads ignore the Idempotency-Key header entirely (contract B.2.4).
-            return new Result(read(request), false);
+            return new Result(read(request, requestId), false, requestId);
         }
         if ("POST".equals(method)) {
-            return write(request);
+            Result result = write(request, requestId);
+            return result.requestId() == null ? new Result(result.body(), result.replayed(), requestId) : result;
         }
         throw problem(405, "wrong_method", "Wrong method", "HTTP method " + method + " is not supported");
     }
 
-    private Map<String, Object> read(HttpServletRequest request) {
+    private Map<String, Object> read(HttpServletRequest request, String requestId) {
         Map<String, Object> input;
         try {
             input = HttpSupport.parseQueryPayload(request);
@@ -92,7 +100,7 @@ public final class V3Engine {
         }
 
         String name = textField(input.get("name"), "name");
-        Map<String, Object> serverParams = authorize(request, "read", name, false);
+        Map<String, Object> serverParams = authorize(request, "read", name, false, requestId);
         AdapterConfig.QueryConfig query = lookup(name);
         if (!query.isV3Read()) {
             throw problem(405, "wrong_method", "Wrong method", "query " + name + " is not a read query");
@@ -149,28 +157,29 @@ public final class V3Engine {
             }
         }
 
-        return executeRead(query, name, params, filters, page, size, wantTotal, hasAfter, afterRaw);
+        return executeRead(query, name, params, filters, page, size, wantTotal, hasAfter, afterRaw, requestId);
     }
 
     /** The shared tail of a GET read and a body read (contract B.2.5/B.2.6): build the SQL and run it, paged or not. */
-    private Map<String, Object> executeRead(AdapterConfig.QueryConfig query, String name, Map<String, Object> params, FilterBuild filters, Long page, Long size, boolean wantTotal, boolean hasAfter, String after) {
+    private Map<String, Object> executeRead(AdapterConfig.QueryConfig query, String name, Map<String, Object> params, FilterBuild filters, Long page, Long size, boolean wantTotal, boolean hasAfter, String after, String requestId) {
         SqlBinds sql = buildSql(query, name, params, filters);
+        int timeout = effectiveTimeout(query);
         try (Connection conn = openConnection(connectionFor(query))) {
             if (hasAfter) {
-                return readKeyset(conn, sql.sql, sql.bindings, query, name, after, size);
+                return readKeyset(conn, sql.sql, sql.bindings, query, name, after, size, timeout);
             }
             if (page == null) {
-                return readRows(conn, sql.sql, sql.bindings);
+                return readRows(conn, sql.sql, sql.bindings, timeout);
             }
-            return readPaged(conn, sql.sql, sql.bindings, page, size, wantTotal);
+            return readPaged(conn, sql.sql, sql.bindings, page, size, wantTotal, timeout);
         } catch (JaException e) {
             throw e;
         } catch (SQLException e) {
-            throw problem(500, "server_error", "Server error", "sql error: " + e.getMessage());
+            throw sqlProblem(e, timeout, requestId);
         }
     }
 
-    private Result write(HttpServletRequest request) {
+    private Result write(HttpServletRequest request, String requestId) {
         // Classify the body shape first (contract B.2.5): a `read`/`reads`
         // body is a read over POST and ignores the Idempotency-Key entirely,
         // exactly like a GET read — so it is dispatched before the key and
@@ -195,9 +204,9 @@ public final class V3Engine {
                 throw problem(400, "bad_request", "Bad request", "uploads applies to writes only");
             }
             if (body.has("read")) {
-                return new Result(bodyRead(request, body.get("read")), false);
+                return new Result(bodyRead(request, body.get("read"), requestId), false, requestId);
             }
-            return new Result(batchReads(request, body.get("reads")), false);
+            return new Result(batchReads(request, body.get("reads"), requestId), false, requestId);
         }
 
         // A malformed key is refused before anything runs (contract B.2.4).
@@ -232,7 +241,7 @@ public final class V3Engine {
                     throw problem(400, "bad_request", "Bad request", "unexpected body field " + key);
                 }
             }
-            return batch(request, body.get("batch"), idempotencyKey, uploadsClaim);
+            return batch(request, body.get("batch"), idempotencyKey, uploadsClaim, requestId);
         }
         var singleFields = body.fieldNames();
         while (singleFields.hasNext()) {
@@ -242,7 +251,7 @@ public final class V3Engine {
             }
         }
         String name = textField(body.has("name") ? body.get("name") : null, "name");
-        Map<String, Object> serverParams = authorize(request, "write", name, true);
+        Map<String, Object> serverParams = authorize(request, "write", name, true, requestId);
         AdapterConfig.QueryConfig query = lookup(name);
         if (!query.isV3Write()) {
             throw problem(405, "wrong_method", "Wrong method", "query " + name + " is not a write query");
@@ -266,25 +275,27 @@ public final class V3Engine {
                     ? config.defaultHost : query.connection;
             uploadsTable = UploadTracking.tableFor(config, connectionName);
         }
+        int timeout = effectiveTimeout(query);
         if (idempotencyKey == null && uploadsTable == null) {
             try (Connection conn = openConnection(host)) {
-                return new Result(runWrite(conn, sql.sql, sql.bindings), false);
+                return new Result(runWrite(conn, sql.sql, sql.bindings, timeout), false, requestId);
             } catch (JaException e) {
                 throw e;
             } catch (SQLException e) {
-                throw problem(500, "server_error", "Server error", "sql error: " + e.getMessage());
+                throw sqlProblem(e, timeout, requestId);
             }
         }
         if (idempotencyKey == null) {
             // Claiming write without a key: still transactional, so the
             // write and its claims commit or roll back together (B.9).
             try (Connection conn = openConnection(host)) {
-                return runClaimingWrite(conn, uploadsTable, uploadsClaim,
-                        () -> runWrite(conn, sql.sql, sql.bindings));
+                Result claiming = runClaimingWrite(conn, uploadsTable, uploadsClaim,
+                        () -> runWrite(conn, sql.sql, sql.bindings, timeout));
+                return new Result(claiming.body(), claiming.replayed(), requestId);
             } catch (JaException e) {
                 throw e;
             } catch (SQLException e) {
-                throw problem(500, "server_error", "Server error", "sql error: " + e.getMessage());
+                throw sqlProblem(e, timeout, requestId);
             }
         }
         // Keyed write (contract B.2.4): auth and validation already ran above,
@@ -302,18 +313,19 @@ public final class V3Engine {
         String claimTable = uploadsTable;
         List<String> claimPaths = uploadsClaim;
         try (Connection conn = openConnection(host)) {
-            return runIdempotent(conn, table, idempotencyKey, fingerprint,
+            Result keyed = runIdempotent(conn, table, idempotencyKey, fingerprint,
                     () -> {
-                        Map<String, Object> writeBody = runWrite(conn, sql.sql, sql.bindings);
+                        Map<String, Object> writeBody = runWrite(conn, sql.sql, sql.bindings, timeout);
                         if (claimTable != null) {
                             UploadTracking.claimUploads(conn, claimTable, claimPaths);
                         }
                         return writeBody;
                     });
+            return new Result(keyed.body(), keyed.replayed(), requestId);
         } catch (JaException e) {
             throw e;
         } catch (SQLException e) {
-            throw problem(500, "server_error", "Server error", "sql error: " + e.getMessage());
+            throw sqlProblem(e, timeout, requestId);
         }
     }
 
@@ -346,10 +358,10 @@ public final class V3Engine {
 
     // --- auth ----------------------------------------------------------------
 
-    private Map<String, Object> authorize(HttpServletRequest request, String operation, String name, boolean write) {
+    private Map<String, Object> authorize(HttpServletRequest request, String operation, String name, boolean write, String requestId) {
         if (auth == null) {
             if (write) {
-                HttpSupport.log(config, "auth hook is not configured; v3 " + operation + " is refused", "query " + name);
+                HttpSupport.log(config, "auth hook is not configured; v3 " + operation + " is refused", "query " + name, requestId);
                 throw problem(403, "forbidden", "Forbidden", "auth hook is not configured");
             }
             return Map.of();
@@ -362,13 +374,14 @@ public final class V3Engine {
         }
         context.put("isWrite", write);
         context.put("is_write", write);
+        context.put("requestId", requestId);
         context.put("server", Map.of());
         context.put("headers", headers(request));
         AuthResult result;
         try {
             result = auth.authorize(context, request);
         } catch (RuntimeException e) {
-            HttpSupport.log(config, "auth hook threw for v3 " + operation, e.getMessage());
+            HttpSupport.log(config, "auth hook threw for v3 " + operation, e.getMessage(), requestId);
             throw problem(403, "forbidden", "Forbidden", "auth hook threw: " + e.getMessage());
         }
         if (result == AuthResult.ALLOW) {
@@ -380,7 +393,7 @@ public final class V3Engine {
                 try {
                     supplied = supplier.serverParams(context, request);
                 } catch (RuntimeException e) {
-                    HttpSupport.log(config, "auth hook server params failed for v3 " + operation, e.getMessage());
+                    HttpSupport.log(config, "auth hook server params failed for v3 " + operation, e.getMessage(), requestId);
                     throw problem(403, "forbidden", "Forbidden", "auth hook threw: " + e.getMessage());
                 }
                 return supplied == null ? Map.of() : supplied;
@@ -717,8 +730,9 @@ public final class V3Engine {
 
     // --- execution -----------------------------------------------------------
 
-    private Map<String, Object> readRows(Connection conn, String sql, List<Object> bindings) throws SQLException {
+    private Map<String, Object> readRows(Connection conn, String sql, List<Object> bindings, int timeout) throws SQLException {
         try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            applyTimeout(stmt, timeout);
             bind(stmt, bindings);
             try (ResultSet rs = stmt.executeQuery()) {
                 Map<String, Object> out = new LinkedHashMap<>();
@@ -850,7 +864,7 @@ public final class V3Engine {
      * positional ?. No COUNT ever runs and no OFFSET grows with depth.
      */
     private Map<String, Object> readKeyset(Connection conn, String sql, List<Object> bindings,
-                                           AdapterConfig.QueryConfig query, String name, String after, Long requestedSize) throws SQLException {
+                                           AdapterConfig.QueryConfig query, String name, String after, Long requestedSize, int timeout) throws SQLException {
         List<AdapterConfig.KeysetColumn> columns = keysetColumns(query);
         List<Object> cursorValues = after == null || after.isEmpty() ? null : cursorValues(after, columns.size());
         int maxSize = Math.max(1, config.pagingMaxSize);
@@ -885,6 +899,7 @@ public final class V3Engine {
         pageBindings.add(size + 1);
         List<Map<String, Object>> data;
         try (PreparedStatement stmt = conn.prepareStatement(pageSql)) {
+            applyTimeout(stmt, timeout);
             bind(stmt, pageBindings);
             try (ResultSet rs = stmt.executeQuery()) {
                 data = rows(rs);
@@ -908,7 +923,7 @@ public final class V3Engine {
         return out;
     }
 
-    private Map<String, Object> readPaged(Connection conn, String sql, List<Object> bindings, long page, Long requestedSize, boolean wantTotal) throws SQLException {
+    private Map<String, Object> readPaged(Connection conn, String sql, List<Object> bindings, long page, Long requestedSize, boolean wantTotal, int timeout) throws SQLException {
         int maxSize = Math.max(1, config.pagingMaxSize);
         int defaultSize = Math.max(1, config.pagingDefaultSize);
         int size = requestedSize == null ? defaultSize : (int) Math.min(requestedSize, maxSize);
@@ -925,6 +940,7 @@ public final class V3Engine {
             pageBindings.add(offset);
             List<Map<String, Object>> data;
             try (PreparedStatement stmt = conn.prepareStatement(pageSql)) {
+                applyTimeout(stmt, timeout);
                 bind(stmt, pageBindings);
                 try (ResultSet rs = stmt.executeQuery()) {
                     data = rows(rs);
@@ -966,6 +982,7 @@ public final class V3Engine {
             long total;
             String countSql = "SELECT COUNT(*) FROM (" + sql + ") AS ja_count";
             try (PreparedStatement stmt = conn.prepareStatement(countSql)) {
+                applyTimeout(stmt, timeout);
                 bind(stmt, bindings);
                 try (ResultSet rs = stmt.executeQuery()) {
                     rs.next();
@@ -979,6 +996,7 @@ public final class V3Engine {
             pageBindings.add(offset);
             List<Map<String, Object>> data;
             try (PreparedStatement stmt = conn.prepareStatement(pageSql)) {
+                applyTimeout(stmt, timeout);
                 bind(stmt, pageBindings);
                 try (ResultSet rs = stmt.executeQuery()) {
                     data = rows(rs);
@@ -1059,7 +1077,7 @@ public final class V3Engine {
         return repeatableRead;
     }
 
-    private Map<String, Object> runWrite(Connection conn, String sql, List<Object> bindings) throws SQLException {
+    private Map<String, Object> runWrite(Connection conn, String sql, List<Object> bindings, int timeout) throws SQLException {
         // Some JDBC drivers return generated keys for UPDATEs too (H2 among
         // them). A write reports insertId only for INSERT/REPLACE statements
         // (contract B.2.2/B.2.3), so generated keys are read only then.
@@ -1067,6 +1085,7 @@ public final class V3Engine {
         boolean insertStatement = "insert".equals(firstKeyword) || "replace".equals(firstKeyword);
         try (PreparedStatement stmt = conn.prepareStatement(sql,
                 insertStatement ? PreparedStatement.RETURN_GENERATED_KEYS : PreparedStatement.NO_GENERATED_KEYS)) {
+            applyTimeout(stmt, timeout);
             bind(stmt, bindings);
             int affected = stmt.executeUpdate();
             Map<String, Object> out = new LinkedHashMap<>();
@@ -1165,12 +1184,12 @@ public final class V3Engine {
      * answered exactly like the same GET read. Authorization runs before the
      * value validation below, exactly as on the GET path (contract B.8).
      */
-    private Map<String, Object> bodyRead(HttpServletRequest request, JsonNode readNode) {
+    private Map<String, Object> bodyRead(HttpServletRequest request, JsonNode readNode, String requestId) {
         if (readNode == null || !readNode.isObject()) {
             throw problem(400, "bad_request", "Bad request", "read must be a JSON object");
         }
         String name = textField(readNode.has("name") ? readNode.get("name") : null, "name");
-        Map<String, Object> serverParams = authorize(request, "read", name, false);
+        Map<String, Object> serverParams = authorize(request, "read", name, false, requestId);
         AdapterConfig.QueryConfig query = lookup(name);
         if (!query.isV3Read()) {
             throw problem(405, "wrong_method", "Wrong method", "query " + name + " is not a read query");
@@ -1235,7 +1254,7 @@ public final class V3Engine {
                 throw problem(400, "bad_request", "Bad request", "query " + name + " does not declare a keyset");
             }
         }
-        return executeRead(query, name, params, filters, page, size, wantTotal, hasAfter, after);
+        return executeRead(query, name, params, filters, page, size, wantTotal, hasAfter, after, requestId);
     }
 
     /** An integer JSON number (or null when absent); a string is refused — body reads never guess types. */
@@ -1259,7 +1278,7 @@ public final class V3Engine {
      * across entries, and one entry failing does not stop the others. Only a
      * malformed envelope is a 400 for the whole request.
      */
-    private Map<String, Object> batchReads(HttpServletRequest request, JsonNode readsNode) {
+    private Map<String, Object> batchReads(HttpServletRequest request, JsonNode readsNode, String requestId) {
         if (readsNode == null || !readsNode.isArray()) {
             throw problem(400, "bad_request", "Bad request", "reads must be a JSON array");
         }
@@ -1276,7 +1295,7 @@ public final class V3Engine {
         for (JsonNode entry : readsNode) {
             Map<String, Object> result = new LinkedHashMap<>();
             try {
-                Map<String, Object> body = bodyRead(request, entry);
+                Map<String, Object> body = bodyRead(request, entry, requestId);
                 result.put("status", 200);
                 result.put("body", body);
             } catch (JaException e) {
@@ -1472,6 +1491,80 @@ public final class V3Engine {
         return JaException.v3(status, code, title, detail, step);
     }
 
+    /**
+     * The effective per-statement time limit in whole seconds for one query
+     * (contract B.3.1): the query's own timeout when positive, else the
+     * adapter-wide queryTimeout default, else 0 (no limit). An invalid
+     * configured value (the 0 sentinel) is treated as unset at request
+     * time; the configuration check reports it.
+     */
+    private int effectiveTimeout(AdapterConfig.QueryConfig query) {
+        if (query != null && query.timeout != null && query.timeout > 0) {
+            return query.timeout;
+        }
+        return config != null && config.queryTimeout != null && config.queryTimeout > 0
+                ? config.queryTimeout : 0;
+    }
+
+    /** Applies the limit with Statement.setQueryTimeout (seconds); 0 leaves the driver default. */
+    private static void applyTimeout(PreparedStatement stmt, int timeoutSeconds) throws SQLException {
+        if (timeoutSeconds > 0) {
+            stmt.setQueryTimeout(timeoutSeconds);
+        }
+    }
+
+    /**
+     * True when a JDBC failure reports a statement stopped by a query
+     * timeout (contract B.3.1) — and only these signals, nothing more:
+     * a {@link java.sql.SQLTimeoutException} anywhere in the chain (what
+     * {@code setQueryTimeout} raises on JDBC 4 drivers, including
+     * mssql-jdbc and MySQL Connector/J), SQLState {@code 57014}
+     * (PostgreSQL query_canceled / statement_timeout), SQLState
+     * {@code HYT00} or {@code HY008} (the ODBC timeout states; SQL
+     * Server's "Query timeout expired" arrives as HYT00), and vendor
+     * error {@code 3024} (MySQL MAX_EXECUTION_TIME). SQL Server error
+     * 105 is deliberately NOT one ("Unclosed quotation mark after the
+     * character string" — a syntax error). Anything else keeps the
+     * generic 500.
+     */
+    static boolean isTimeoutError(SQLException e) {
+        if (e instanceof java.sql.SQLTimeoutException) {
+            return true;
+        }
+        for (SQLException current = e; current != null; current = current.getNextException()) {
+            if (current instanceof java.sql.SQLTimeoutException) {
+                return true;
+            }
+            String state = current.getSQLState();
+            int code = current.getErrorCode();
+            if ("57014".equals(state) || "HYT00".equals(state) || "HY008".equals(state) || code == 3024) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The 504 timeout problem for a statement stopped by its limit, or null when it was not one. */
+    private static JaException timeoutProblem(SQLException e, int timeoutSeconds, Integer step) {
+        if (timeoutSeconds <= 0 || !isTimeoutError(e)) {
+            return null;
+        }
+        String detail = "sql error: " + e.getMessage() + " (query timeout after " + timeoutSeconds + "s)";
+        return step == null
+                ? problem(504, "timeout", "Query timeout", detail)
+                : problem(504, "timeout", "Query timeout", detail, step);
+    }
+
+    /** Maps a query SQLException onto the 504 timeout problem when the limit stopped it, else the existing 500. */
+    private JaException sqlProblem(SQLException e, int timeoutSeconds, String requestId) {
+        JaException timeout = timeoutProblem(e, timeoutSeconds, null);
+        if (timeout != null) {
+            HttpSupport.log(config, "v3 query timeout", timeout.getLogDetail(), requestId);
+            return timeout;
+        }
+        return problem(500, "server_error", "Server error", "sql error: " + e.getMessage());
+    }
+
     private record SqlBinds(String sql, List<Object> bindings) {
     }
 
@@ -1502,7 +1595,7 @@ public final class V3Engine {
      * expect.affected, or a missing referenced insert id rolls the whole batch
      * back; refusals carry the failing step index.
      */
-    private Result batch(HttpServletRequest request, JsonNode batchNode, String idempotencyKey, List<String> uploadsClaim) {
+    private Result batch(HttpServletRequest request, JsonNode batchNode, String idempotencyKey, List<String> uploadsClaim, String requestId) {
         if (batchNode == null || !batchNode.isArray()) {
             throw problem(400, "bad_request", "Bad request", "batch must be a JSON array");
         }
@@ -1547,7 +1640,7 @@ public final class V3Engine {
                     throw problem(400, "bad_request", "Bad request", "all batch steps must use the same connection");
                 }
 
-                Map<String, Object> serverParams = authorize(request, "write", name, true);
+                Map<String, Object> serverParams = authorize(request, "write", name, true, requestId);
                 Map<String, Integer> refs = new LinkedHashMap<>();
                 BatchParams params = validateStepParams(step.get("params"), query, serverParams, refs, index);
                 // Validate the SQL/placeholder agreement now (before anything
@@ -1635,9 +1728,14 @@ public final class V3Engine {
                     PreparedStep step = prepared.get(index);
                     SqlBinds built = bindStepAtExecution(step, results, index);
                     Map<String, Object> result;
+                    int stepTimeout = effectiveTimeout(step.query());
                     try {
-                        result = runWrite(conn, built.sql, built.bindings);
+                        result = runWrite(conn, built.sql, built.bindings, stepTimeout);
                     } catch (SQLException e) {
+                        JaException timeoutProblem = timeoutProblem(e, stepTimeout, index);
+                        if (timeoutProblem != null) {
+                            throw timeoutProblem;
+                        }
                         throw problem(500, "server_error", "Server error", "database error at step " + index + ": " + e.getMessage(), index);
                     }
                     // Some drivers return generated keys for UPDATEs too, which
@@ -1690,7 +1788,7 @@ public final class V3Engine {
             }
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("results", results);
-            return new Result(out, false);
+            return new Result(out, false, requestId);
         } catch (JaException e) {
             throw e;
         } catch (SQLException e) {

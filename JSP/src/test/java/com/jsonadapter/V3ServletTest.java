@@ -1606,4 +1606,85 @@ public class V3ServletTest {
 
         @Override public boolean isWrapperFor(Class<?> iface) { return false; }
     }
+
+    // --- query time limits and request ids (contract B.3.1/B.8) ----------
+
+    @Test
+    void timeoutErrorClassification() {
+        java.sql.SQLException pgsql = new java.sql.SQLException("canceling statement due to statement timeout", "57014", 0);
+        assertTrue(V3Engine.isTimeoutError(pgsql));
+        java.sql.SQLException mysql = new java.sql.SQLException("Query execution was interrupted", "HY000", 3024);
+        assertTrue(V3Engine.isTimeoutError(mysql));
+        java.sql.SQLException sqlserver = new java.sql.SQLException("Query timeout expired", "HYT00", 0);
+        assertTrue(V3Engine.isTimeoutError(sqlserver));
+        java.sql.SQLException hy008 = new java.sql.SQLException("connection timeout expired", "HY008", 0);
+        assertTrue(V3Engine.isTimeoutError(hy008));
+        // SQLTimeoutException is what setQueryTimeout raises (JDBC 4).
+        assertTrue(V3Engine.isTimeoutError(new java.sql.SQLTimeoutException("query timeout expired")));
+        java.sql.SQLException wrappedTimeout = new java.sql.SQLException("wrapped", "42000", 1);
+        wrappedTimeout.setNextException(new java.sql.SQLTimeoutException("inner timeout"));
+        assertTrue(V3Engine.isTimeoutError(wrappedTimeout));
+        // SQL Server error 105 is "Unclosed quotation mark" -- a syntax
+        // error, never a timeout.
+        java.sql.SQLException sql105 = new java.sql.SQLException("Unclosed quotation mark after the character string ''.", "HY000", 105);
+        assertFalse(V3Engine.isTimeoutError(sql105));
+        java.sql.SQLException other = new java.sql.SQLException("Table not found", "42S02", 1146);
+        assertFalse(V3Engine.isTimeoutError(other));
+        java.sql.SQLException linked = new java.sql.SQLException("wrapped", "42000", 1);
+        linked.setNextException(pgsql);
+        assertTrue(V3Engine.isTimeoutError(linked));
+    }
+
+    @Test
+    void requestIdIsEchoedGeneratedAndAbsentOnV2() throws Exception {
+        String qs = "name=getUser&params=" + enc("{\"id\":2}");
+        FakeServletSupport.FakeResponse echoed = invokeRaw("GET", qs, null,
+                Map.of("X-JA-Version", "3", "X-Request-Id", "jsp-req-1"));
+        assertEquals(200, echoed.getStatus());
+        assertEquals("jsp-req-1", echoed.getHeader("X-Request-Id"));
+
+        FakeServletSupport.FakeResponse generated = invokeRaw("GET", qs, null,
+                Map.of("X-JA-Version", "3", "X-Request-Id", "bad id!"));
+        assertEquals(200, generated.getStatus());
+        String id = generated.getHeader("X-Request-Id");
+        assertNotNull(id);
+        assertTrue(id.matches("^[0-9a-f]{32}$"), id);
+
+        FakeServletSupport.FakeResponse problem = invokeRaw("GET", "name=missing", null,
+                Map.of("X-JA-Version", "3", "X-Request-Id", "jsp-prob-1"));
+        assertEquals(404, problem.getStatus());
+        assertEquals("jsp-prob-1", problem.getHeader("X-Request-Id"));
+
+        FakeServletSupport.FakeResponse v2 = invokeRaw("GET",
+                "ja_host=main&ja_type=getDBFunc&ja_name=getUser&ja_param%5B%5D=2", null,
+                Map.of("X-JA-Version", "2", "X-Request-Id", "jsp-req-1"));
+        assertNull(v2.getHeader("X-Request-Id"));
+    }
+
+    @Test
+    void requestIdReachesTheAuthHookContext() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Object> seen = new java.util.concurrent.atomic.AtomicReference<>();
+        JsonAdapterServlet recording = new JsonAdapterServlet();
+        recording.initForTestAuthorizer(config, (ctx, req) -> {
+            seen.set(ctx.get("requestId"));
+            return AuthResult.ALLOW;
+        });
+        FakeServletSupport.FakeRequest req = new FakeServletSupport.FakeRequest("GET",
+                "name=getUser&params=" + enc("{\"id\":2}"), null)
+                .header("X-JA-Version", "3")
+                .header("X-Request-Id", "jsp-ctx-1");
+        FakeServletSupport.FakeResponse resp = new FakeServletSupport.FakeResponse();
+        recording.service(req, resp);
+        assertEquals(200, resp.getStatus());
+        assertEquals("jsp-ctx-1", seen.get());
+    }
+
+    @Test
+    void configuredTimeoutStillRunsOnH2() throws Exception {
+        config.hosts.get("main").queries.get("getUser").timeout = 30;
+        config.queryTimeout = 30;
+        JsonNode body = invoke("GET", "name=getUser&params=" + enc("{\"id\":2}"), null);
+        assertEquals(1, body.get("data").size());
+        assertEquals("bob", field(body.get("data").get(0), "name").asText());
+    }
 }

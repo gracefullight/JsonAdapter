@@ -24,6 +24,12 @@ public final class AdapterConfig {
     public String authHookClass;
     public int pagingDefaultSize = 20;
     public int pagingMaxSize = 100;
+    // Default per-statement time limit in whole seconds for every v3 query
+    // (contract B.3.1), applied with Statement.setQueryTimeout. A query's
+    // own timeout overrides it; null (unset) means no limit. An invalid
+    // configured value is reported by the configuration check and treated
+    // as unset at request time.
+    public Integer queryTimeout;
     public int filtersMaxInValues = 100;
     public final Map<String, HostConfig> hosts = new LinkedHashMap<>();
     public final Map<String, UploadFolder> uploadFolders = new LinkedHashMap<>();
@@ -73,6 +79,10 @@ public final class AdapterConfig {
         // and together identify a row uniquely — end with a unique key.
         public final List<KeysetColumn> keyset = new ArrayList<>();
         public boolean hasKeyset;
+        // v3 per-statement time limit in whole seconds (contract B.3.1);
+        // null falls back to the adapter-wide queryTimeout, both unset
+        // means no limit.
+        public Integer timeout;
 
         public boolean isV3() {
             return kind != null && !kind.isBlank();
@@ -152,6 +162,7 @@ public final class AdapterConfig {
         cfg.pagingDefaultSize = Math.max(1, root.path("paging").path("defaultSize").asInt(20));
         cfg.pagingMaxSize = Math.max(1, root.path("paging").path("maxSize").asInt(100));
         cfg.filtersMaxInValues = Math.max(1, root.path("filters").path("maxInValues").asInt(100));
+        cfg.queryTimeout = intOrNull(root.get("queryTimeout"));
 
         JsonNode hosts = root.path("hosts");
         if (hosts.isObject()) {
@@ -196,6 +207,7 @@ public final class AdapterConfig {
                                 }
                             }
                         }
+                        qc.timeout = intOrNull(q.get("timeout"));
                         host.queries.put(qName, qc);
                     });
                 }
@@ -247,6 +259,7 @@ public final class AdapterConfig {
         cfg.pagingDefaultSize = Integer.parseInt(props.getProperty("paging.defaultSize", "20"));
         cfg.pagingMaxSize = Integer.parseInt(props.getProperty("paging.maxSize", "100"));
         cfg.filtersMaxInValues = Integer.parseInt(props.getProperty("filters.maxInValues", "100"));
+        cfg.queryTimeout = parseIntOrNull(props.getProperty("queryTimeout"));
         String hostName = props.getProperty("host.name", cfg.defaultHost);
         HostConfig host = new HostConfig();
         host.dsn = props.getProperty("host.dsn", "");
@@ -292,6 +305,7 @@ public final class AdapterConfig {
                     qc.keyset.add(column);
                 }
             }
+            qc.timeout = parseIntOrNull(props.getProperty("query." + name + ".timeout"));
             host.queries.put(name, qc);
         }
         cfg.hosts.put(hostName, host);
@@ -349,6 +363,27 @@ public final class AdapterConfig {
             if (!v.isEmpty()) {
                 target.add(v);
             }
+        }
+    }
+
+    // A present timeout that is not a whole number keeps the 0 sentinel:
+    // the configuration check reports it, and the request path treats it
+    // as unset (never enforced).
+    private static Integer intOrNull(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+        return node.isIntegralNumber() ? node.intValue() : 0;
+    }
+
+    private static Integer parseIntOrNull(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 

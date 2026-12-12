@@ -55,8 +55,9 @@ app.Map("/json_adapter", async (
     }
     if (version != "2")
     {
-        jaLog.Event(config, ip, "refused: unsupported X-JA-Version", version);
-        await JaProblem.WriteAsync(http, 400, JaProblem.Body(400, "bad_request", $"X-JA-Version {version}", config.Debug), cancellationToken);
+        var requestId = JaRequestId.ResolveFor(http);
+        jaLog.Event(config, ip, "refused: unsupported X-JA-Version", version, requestId);
+        await JaProblem.WriteAsync(http, 400, JaProblem.Body(400, "bad_request", $"X-JA-Version {version}", config.Debug), cancellationToken, requestId);
         return;
     }
 
@@ -102,8 +103,9 @@ app.Map("/upload", async (
     }
     if (version != "2")
     {
-        jaLog.Event(config, ip, "refused: unsupported X-JA-Version", version);
-        await JaProblem.WriteAsync(http, 400, JaProblem.Body(400, "bad_request", $"X-JA-Version {version}", config.Debug), cancellationToken);
+        var requestId = JaRequestId.ResolveFor(http);
+        jaLog.Event(config, ip, "refused: unsupported X-JA-Version", version, requestId);
+        await JaProblem.WriteAsync(http, 400, JaProblem.Body(400, "bad_request", $"X-JA-Version {version}", config.Debug), cancellationToken, requestId);
         return;
     }
 

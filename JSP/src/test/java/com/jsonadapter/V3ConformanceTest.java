@@ -165,8 +165,17 @@ public class V3ConformanceTest {
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> header = fields.next();
                 String name = header.getKey();
-                String expected = header.getValue().asText();
+                JsonNode expectedNode = header.getValue();
                 String actual = headerActual(resp, name);
+                if (expectedNode.isObject() && "requestId".equals(expectedNode.path("$matcher").asText())) {
+                    // The generated request id (contract B.8): present and
+                    // matching the documented shape, never an exact value.
+                    if (actual == null || !actual.matches("^[A-Za-z0-9._-]{1,64}$")) {
+                        failures.add(prefix + ": header " + name + " '" + actual + "', expected a generated request id");
+                    }
+                    continue;
+                }
+                String expected = expectedNode.asText();
                 if (!expected.equals(actual)) {
                     failures.add(prefix + ": header " + name + " '" + actual + "', expected '" + expected + "'");
                 }
@@ -481,6 +490,7 @@ public class V3ConformanceTest {
                     }
                 }
             }
+            qc.timeout = q.hasNonNull("timeout") ? q.get("timeout").intValue() : null;
             cfg.hosts.get(connection).queries.put(name, qc);
         }
 

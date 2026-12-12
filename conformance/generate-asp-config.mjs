@@ -116,6 +116,9 @@ for (const [name, query] of Object.entries(fixture.queries)) {
       .join(', ');
     def = `JaV3Keyset(${def}, Array(${columns}))`;
   }
+  if (query.timeout !== undefined && query.timeout !== null) {
+    def = `JaV3QueryTimeout(${def}, ${Number(query.timeout)})`;
+  }
   lines.push(`    queries3.Add ${aspString(name)}, ${def}`);
 }
 lines.push('    cfg.Add "queries", queries3');
@@ -221,6 +224,14 @@ lines.push(
       '    c.Add "connection_string", CStr(connectionString)',
       '    c.Add "idempotency_table", CStr(idempotencyTable)',
       '    Set JaV3ConnectionDef = c',
+      'End Function',
+      '',
+      'Function JaV3QueryTimeout(queryDef, timeoutSeconds)',
+      '    If JaIsDict(queryDef) Then',
+      '        If queryDef.Exists("timeout") Then queryDef.Remove "timeout"',
+      '        queryDef.Add "timeout", timeoutSeconds',
+      '    End If',
+      '    Set JaV3QueryTimeout = queryDef',
       'End Function',
       '',
       'Function JaV3ArrayParams(queryDef, arrayParams)',

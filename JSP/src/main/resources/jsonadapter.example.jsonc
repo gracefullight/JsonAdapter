@@ -17,6 +17,10 @@
     "defaultSize": 20,
     "maxSize": 100
   },
+  // Default per-statement time limit in whole seconds for every v3 query
+  // (contract B.3.1), applied with Statement.setQueryTimeout; a query's own
+  // "timeout" overrides it. Null (unset) means no limit.
+  "queryTimeout": null,
   "filters": {
     "maxInValues": 100
   },
@@ -92,7 +96,8 @@
           "kind": "read",
           "connection": "main",
           "sql": "SELECT id, name, age FROM users WHERE id = :id",
-          "params": ["id"]
+          "params": ["id"],
+          "timeout": null
         },
         "v3ListUsers": {
           "kind": "read",

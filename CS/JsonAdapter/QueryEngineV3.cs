@@ -63,25 +63,34 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     public async Task<JaV3Response> HandleAsync(HttpContext http, string method, CancellationToken cancellationToken)
     {
         var ip = http.Connection.RemoteIpAddress?.ToString();
+        // The request id (contract B.8) is resolved once, before anything
+        // runs: a valid client id is echoed, anything else generates a
+        // fresh one. It rides the response header, every log line and the
+        // auth hook context below.
+        var requestId = JaRequestId.ResolveFor(http);
         try
         {
-            return await RunAsync(http, method, cancellationToken);
+            var response = await RunAsync(http, method, cancellationToken, requestId);
+            return responseRequestId(response, requestId);
         }
         catch (JaError e)
         {
             var (status, code) = JaProblem.OfError(e);
-            logger.Event(config, ip, "query refused: " + code, e.LogDetail);
-            return new JaV3Response(status, JaProblem.Body(status, code, e.LogDetail, config.Debug, e.Step), IsProblem: true);
+            logger.Event(config, ip, "query refused: " + code, e.LogDetail, requestId);
+            return new JaV3Response(status, JaProblem.Body(status, code, e.LogDetail, config.Debug, e.Step), IsProblem: true) { RequestId = requestId };
         }
         catch (Exception e)
         {
             var detail = e.GetType().Name + ": " + e.Message;
-            logger.Event(config, ip, "query failed", detail);
-            return new JaV3Response(500, JaProblem.Body(500, "server_error", detail, config.Debug), IsProblem: true);
+            logger.Event(config, ip, "query failed", detail, requestId);
+            return new JaV3Response(500, JaProblem.Body(500, "server_error", detail, config.Debug), IsProblem: true) { RequestId = requestId };
         }
     }
 
-    private async Task<JaV3Response> RunAsync(HttpContext http, string method, CancellationToken cancellationToken)
+    private static JaV3Response responseRequestId(JaV3Response response, string requestId) =>
+        response.RequestId is null ? response with { RequestId = requestId } : response;
+
+    private async Task<JaV3Response> RunAsync(HttpContext http, string method, CancellationToken cancellationToken, string requestId)
     {
         if (method is not ("GET" or "POST"))
         {
@@ -137,9 +146,9 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 }
                 if (parsedPostBody.ContainsKey("read"))
                 {
-                    return await RunBodyReadAsync(http, parsedPostBody["read"], cancellationToken);
+                    return await RunBodyReadAsync(http, parsedPostBody["read"], cancellationToken, requestId);
                 }
-                return await RunBatchReadsAsync(http, parsedPostBody["reads"], cancellationToken);
+                return await RunBatchReadsAsync(http, parsedPostBody["reads"], cancellationToken, requestId);
             }
         }
 
@@ -234,7 +243,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                         throw new JaError("bad request", $"unexpected body field {key}", 400, "bad_request");
                     }
                 }
-                return await RunBatchAsync(http, method, body["batch"], idempotencyKey, uploadsClaim, cancellationToken);
+                return await RunBatchAsync(http, method, body["batch"], idempotencyKey, uploadsClaim, cancellationToken, requestId);
             }
             foreach (var key in body.Keys)
             {
@@ -259,7 +268,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             }
         }
 
-        return await ExecuteSingleAsync(http, method, name, requestParams, rawFilters, pageText, sizeText, totalText, idempotencyKey, cancellationToken, null, false, hasAfter, afterText, uploadsClaim);
+        return await ExecuteSingleAsync(http, method, name, requestParams, rawFilters, pageText, sizeText, totalText, idempotencyKey, cancellationToken, requestId, null, false, hasAfter, afterText, uploadsClaim);
     }
 
     /// <summary>
@@ -274,7 +283,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         HttpContext http, string method, string name,
         Dictionary<string, object?> requestParams, List<object?>? rawFilters,
         string? pageText, string? sizeText, string? totalText,
-        string? idempotencyKey, CancellationToken cancellationToken,
+        string? idempotencyKey, CancellationToken cancellationToken, string requestId,
         Func<(Dictionary<string, object?> Params, List<object?>? Filters, bool Paged, long? Page, long? Size, bool? WantTotal, bool HasAfter, string? After, bool HasTotal)>? deferredParse = null,
         bool isBodyRead = false,
         bool hasAfter = false,
@@ -306,7 +315,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         // Auth runs before connection and parameter work so refusals leak
         // nothing (contract B.8). The batch path authorizes every step through
         // the same helper.
-        var serverParams = await AuthorizeAsync(http, method, kind, name, cancellationToken);
+        var serverParams = await AuthorizeAsync(http, method, kind, name, cancellationToken, requestId);
 
         // A body read's shape/type validation runs after the hook decides,
         // exactly like a GET read's parameter validation (contract B.8): a
@@ -356,6 +365,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             throw new JaError("server error", $"query {name} names no configured connection", 500, "server_error");
         }
         await using var connection = JaDatabase.OpenConnection(connectionOptions.Provider, connectionOptions.ConnectionString);
+        var timeoutSeconds = EffectiveTimeout(queryDef);
 
         var sql = queryDef.Sql;
         var fragment = "1 = 1";
@@ -412,7 +422,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             }
             if (idempotencyKey is null && uploadsTable is null)
             {
-                return await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken);
+                return await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken, timeoutSeconds: timeoutSeconds);
             }
             if (idempotencyKey is null)
             {
@@ -422,7 +432,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 var committed = false;
                 try
                 {
-                    var response = await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken, transaction);
+                    var response = await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken, transaction, timeoutSeconds);
                     await ClaimUploadsAsync(connection, transaction, uploadsTable!, uploadsClaim!, cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                     committed = true;
@@ -459,7 +469,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 connection, table, idempotencyKey, fingerprint,
                 async transaction =>
                 {
-                    var response = await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken, transaction);
+                    var response = await ExecuteWriteAsync(connection, sql, bindings, arrayValues, cancellationToken, transaction, timeoutSeconds);
                     if (uploadsTable is not null)
                     {
                         await ClaimUploadsAsync(connection, transaction, uploadsTable, uploadsClaim!, cancellationToken);
@@ -483,17 +493,17 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                     throw new JaError("bad request", "size is below 1", 400, "bad_request");
                 }
             }
-            return await ExecuteKeysetAsync(connection, connectionOptions.Provider, sql, fragment, bindings, arrayValues, queryDef, afterText, keysetSize, cancellationToken);
+            return await ExecuteKeysetAsync(connection, connectionOptions.Provider, sql, fragment, bindings, arrayValues, queryDef, afterText, keysetSize, cancellationToken, timeoutSeconds);
         }
         if (pageText is not null)
         {
-            return await ExecutePagedAsync(connection, connectionOptions.Provider, sql, fragment, bindings, arrayValues, pageText, sizeText, totalText, cancellationToken);
+            return await ExecutePagedAsync(connection, connectionOptions.Provider, sql, fragment, bindings, arrayValues, pageText, sizeText, totalText, cancellationToken, timeoutSeconds);
         }
         if (bodyPaged)
         {
-            return await ExecutePagedAsync(connection, connectionOptions.Provider, sql, fragment, bindings, arrayValues, pageValue!.Value, sizeValue, wantTotalValue ?? true, cancellationToken);
+            return await ExecutePagedAsync(connection, connectionOptions.Provider, sql, fragment, bindings, arrayValues, pageValue!.Value, sizeValue, wantTotalValue ?? true, cancellationToken, timeoutSeconds);
         }
-        return await ExecuteReadAsync(connection, sql, fragment, bindings, arrayValues, cancellationToken);
+        return await ExecuteReadAsync(connection, sql, fragment, bindings, arrayValues, cancellationToken, timeoutSeconds);
     }
 
     /// <summary>
@@ -504,7 +514,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// the paged executor. Without page, size/total are ignored exactly as
     /// on GET, types included.
     /// </summary>
-    private async Task<JaV3Response> RunBodyReadAsync(HttpContext http, object? readValue, CancellationToken cancellationToken)
+    private async Task<JaV3Response> RunBodyReadAsync(HttpContext http, object? readValue, CancellationToken cancellationToken, string requestId)
     {
         if (readValue is not Dictionary<string, object?> read)
         {
@@ -590,7 +600,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         }
 
         return await ExecuteSingleAsync(http, "POST", name, [], null,
-            null, null, null, null, cancellationToken, Parse, isBodyRead: true);
+            null, null, null, null, cancellationToken, requestId, Parse, isBodyRead: true);
     }
 
     /// <summary>An integer JSON number passes through; anything else (a string included) is refused — body reads never guess types.</summary>
@@ -608,7 +618,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// response is 200 with one {status, body} result per entry; only a
     /// malformed envelope is a whole-request 400.
     /// </summary>
-    private async Task<JaV3Response> RunBatchReadsAsync(HttpContext http, object? readsValue, CancellationToken cancellationToken)
+    private async Task<JaV3Response> RunBatchReadsAsync(HttpContext http, object? readsValue, CancellationToken cancellationToken, string requestId)
     {
         if (readsValue is not List<object?> entries)
         {
@@ -632,12 +642,12 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             JaV3Response response;
             try
             {
-                response = await RunBodyReadAsync(http, entry, cancellationToken);
+                response = await RunBodyReadAsync(http, entry, cancellationToken, requestId);
             }
             catch (JaError e)
             {
                 var (status, code) = JaProblem.OfError(e);
-                logger.Event(config, http.Connection.RemoteIpAddress?.ToString(), "batch-read entry refused: " + code, e.LogDetail);
+                logger.Event(config, http.Connection.RemoteIpAddress?.ToString(), "batch-read entry refused: " + code, e.LogDetail, requestId);
                 response = new JaV3Response(status, JaProblem.Body(status, code, e.LogDetail, config.Debug, e.Step), IsProblem: true);
             }
             results.Add(new Dictionary<string, object?>
@@ -739,9 +749,9 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         return values;
     }
 
-    private static async Task<JaV3Response> ExecuteWriteAsync(DbConnection connection, string sql, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, CancellationToken cancellationToken, DbTransaction? transaction = null)
+    private static async Task<JaV3Response> ExecuteWriteAsync(DbConnection connection, string sql, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, CancellationToken cancellationToken, DbTransaction? transaction = null, int? timeoutSeconds = null)
     {
-        await using var command = Prepare(connection, sql, bindings, arrayValues, transaction);
+        await using var command = Prepare(connection, sql, bindings, arrayValues, transaction, timeoutSeconds);
         var affected = await command.ExecuteNonQueryAsync(cancellationToken);
         var body = new Dictionary<string, object?>
         {
@@ -763,9 +773,9 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         return new JaV3Response(200, body, IsProblem: false);
     }
 
-    private static async Task<JaV3Response> ExecuteReadAsync(DbConnection connection, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, CancellationToken cancellationToken)
+    private static async Task<JaV3Response> ExecuteReadAsync(DbConnection connection, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, CancellationToken cancellationToken, int? timeoutSeconds = null)
     {
-        await using var command = Prepare(connection, sql.Replace("{filters}", fragment), bindings, arrayValues);
+        await using var command = Prepare(connection, sql.Replace("{filters}", fragment), bindings, arrayValues, timeoutSeconds: timeoutSeconds);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var rows = await JaDatabase.ReadRowsAsync(reader);
         return new JaV3Response(200, new Dictionary<string, object?> { ["data"] = rows }, IsProblem: false);
@@ -910,7 +920,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// dialect. All cursor values are bound. No COUNT ever runs and no
     /// OFFSET grows with depth.
     /// </summary>
-    private async Task<JaV3Response> ExecuteKeysetAsync(DbConnection connection, string provider, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, JsonAdapterV3QueryOptions queryDef, string? afterText, long? sizeValue, CancellationToken cancellationToken)
+    private async Task<JaV3Response> ExecuteKeysetAsync(DbConnection connection, string provider, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, JsonAdapterV3QueryOptions queryDef, string? afterText, long? sizeValue, CancellationToken cancellationToken, int? timeoutSeconds = null)
     {
         var columns = KeysetColumns(queryDef);
         var cursorValues = string.IsNullOrEmpty(afterText) ? null : CursorValues(afterText, columns.Count);
@@ -950,7 +960,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             ? $"ORDER BY {orderBy} OFFSET 0 ROWS FETCH NEXT @ja_limit ROWS ONLY"
             : $"ORDER BY {orderBy} LIMIT @ja_limit";
         var pageSql = $"SELECT * FROM ({withFilters}) AS ja_page{condition} {limitSql}";
-        await using var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues);
+        await using var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues, timeoutSeconds: timeoutSeconds);
         await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
         var fetched = await JaDatabase.ReadRowsAsync(reader);
         var hasMore = fetched.Count > size;
@@ -992,7 +1002,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// total=false no COUNT runs: size + 1 rows are fetched, at most size
     /// returned, and the envelope carries hasMore instead of total.
     /// </summary>
-    private async Task<JaV3Response> ExecutePagedAsync(DbConnection connection, string provider, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, string pageText, string? sizeText, string? totalText, CancellationToken cancellationToken)
+    private async Task<JaV3Response> ExecutePagedAsync(DbConnection connection, string provider, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, string pageText, string? sizeText, string? totalText, CancellationToken cancellationToken, int? timeoutSeconds = null)
     {
         var page = ParseInteger(pageText, "page");
         if (page < 1)
@@ -1027,7 +1037,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 throw new JaError("bad request", "total must be true or false", 400, "bad_request");
             }
         }
-        return await ExecutePagedAsync(connection, provider, sql, fragment, bindings, arrayValues, page, size, wantTotal, cancellationToken);
+        return await ExecutePagedAsync(connection, provider, sql, fragment, bindings, arrayValues, page, size, wantTotal, cancellationToken, timeoutSeconds);
     }
 
     /// <summary>
@@ -1035,7 +1045,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// values (contract B.2.5): page/size already parsed and range-checked by
     /// the caller; the default size and the clamps apply here in both cases.
     /// </summary>
-    private async Task<JaV3Response> ExecutePagedAsync(DbConnection connection, string provider, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, long page, long? sizeValue, bool wantTotal, CancellationToken cancellationToken)
+    private async Task<JaV3Response> ExecutePagedAsync(DbConnection connection, string provider, string sql, string fragment, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, long page, long? sizeValue, bool wantTotal, CancellationToken cancellationToken, int? timeoutSeconds = null)
     {
         page = Math.Min(page, MaxPage);
         var size = sizeValue is null
@@ -1059,7 +1069,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             var pageSql = dialect == "offset_fetch"
                 ? $"SELECT * FROM ({withFilters}) AS ja_page ORDER BY (SELECT NULL) OFFSET :ja_offset ROWS FETCH NEXT :ja_limit ROWS ONLY"
                 : $"SELECT * FROM ({withFilters}) AS ja_page LIMIT :ja_limit OFFSET :ja_offset";
-            await using var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues);
+            await using var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues, timeoutSeconds: timeoutSeconds);
             await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
             var fetched = await JaDatabase.ReadRowsAsync(reader);
             var hasMore = fetched.Count > size;
@@ -1083,7 +1093,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         try
         {
             long total;
-            await using (var countCommand = Prepare(connection, $"SELECT COUNT(*) FROM ({withFilters}) AS ja_count", bindings, arrayValues, transaction))
+            await using (var countCommand = Prepare(connection, $"SELECT COUNT(*) FROM ({withFilters}) AS ja_count", bindings, arrayValues, transaction, timeoutSeconds))
             {
                 total = Convert.ToInt64(await countCommand.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
             }
@@ -1097,7 +1107,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 ? $"SELECT * FROM ({withFilters}) AS ja_page ORDER BY (SELECT NULL) OFFSET :ja_offset ROWS FETCH NEXT :ja_limit ROWS ONLY"
                 : $"SELECT * FROM ({withFilters}) AS ja_page LIMIT :ja_limit OFFSET :ja_offset";
             List<Dictionary<string, object?>> rows;
-            await using (var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues, transaction))
+            await using (var pageCommand = Prepare(connection, pageSql, pageBindings, arrayValues, transaction, timeoutSeconds))
             {
                 await using var reader = await pageCommand.ExecuteReaderAsync(cancellationToken);
                 rows = await JaDatabase.ReadRowsAsync(reader);
@@ -1188,12 +1198,20 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// placeholder per element, bound like any scalar (values never
     /// concatenated), so the same name used twice in one statement works.
     /// </summary>
-    private static DbCommand Prepare(DbConnection connection, string sql, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, DbTransaction? transaction = null)
+    private static DbCommand Prepare(DbConnection connection, string sql, Dictionary<string, object?> bindings, Dictionary<string, List<object?>> arrayValues, DbTransaction? transaction = null, int? timeoutSeconds = null)
     {
         var command = connection.CreateCommand();
         if (transaction is not null)
         {
             command.Transaction = transaction;
+        }
+        if (timeoutSeconds is > 0)
+        {
+            // The per-statement time limit (contract B.3.1): DbCommand's
+            // CommandTimeout is in whole seconds, exactly the configured
+            // shape. Bookkeeping commands never come through Prepare, so
+            // they never carry a limit.
+            command.CommandTimeout = timeoutSeconds.Value;
         }
         var occurrence = 0;
         command.CommandText = NamedParameterPattern().Replace(sql, match =>
@@ -1280,7 +1298,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// throwing hook is 403; deny is 403; unauthenticated is 401. On allow the
     /// hook's supplied server parameter values are returned.
     /// </summary>
-    private async Task<IReadOnlyDictionary<string, object?>> AuthorizeAsync(HttpContext http, string method, string kind, string name, CancellationToken cancellationToken)
+    private async Task<IReadOnlyDictionary<string, object?>> AuthorizeAsync(HttpContext http, string method, string kind, string name, CancellationToken cancellationToken, string? requestId = null)
     {
         if (auth is null)
         {
@@ -1300,6 +1318,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 Http = http,
                 Operation = kind,
                 Name = name,
+                RequestId = requestId,
             }, cancellationToken);
         }
         catch (Exception e)
@@ -1316,6 +1335,72 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             throw new JaError("forbidden", "auth hook denied the request", 403, "forbidden");
         }
         return outcome.ServerParams ?? new Dictionary<string, object?>();
+    }
+
+    /// <summary>
+    /// The effective per-statement time limit in whole seconds for one
+    /// query (contract B.3.1): the query's own Timeout when positive, else
+    /// the adapter-wide V3.QueryTimeout default, else null (no limit). An
+    /// invalid configured value is treated as unset at request time; the
+    /// configuration check reports it.
+    /// </summary>
+    private int? EffectiveTimeout(JsonAdapterV3QueryOptions queryDef) =>
+        PositiveTimeout(queryDef.Timeout) ?? PositiveTimeout(config.V3.QueryTimeout);
+
+    private static int? PositiveTimeout(int? value) => value is > 0 ? value : null;
+
+    /// <summary>
+    /// True when a provider failure reports a command stopped by its
+    /// CommandTimeout (contract B.3.1) — and only these signals, nothing
+    /// more:
+    /// <list type="bullet">
+    /// <item>a <see cref="TimeoutException"/> anywhere in the inner-exception
+    /// chain (Npgsql reports a command timeout as an NpgsqlException
+    /// wrapping a TimeoutException; SqlClient surfaces its timeout
+    /// exceptions the same way);</item>
+    /// <item>a provider exception whose type name contains "TimeoutExpired"
+    /// (matched by name so no provider reference is needed: SqlClient's
+    /// query-timeout exception and Npgsql's CommandTimeoutExpired);</item>
+    /// <item>provider error number -2 (SqlClient's timeout-expired number)
+    /// or 3024 (MySqlException.Number for MAX_EXECUTION_TIME expiry),
+    /// read by reflection without a provider reference.</item>
+    /// </list>
+    /// SQL Server error 105 is deliberately NOT one ("Unclosed quotation
+    /// mark after the character string" — a syntax error). Anything else
+    /// keeps the generic 500.
+    /// </summary>
+    internal static bool IsTimeoutError(Exception e)
+    {
+        for (var current = e; current is not null; current = current.InnerException)
+        {
+            if (current is TimeoutException)
+            {
+                return true;
+            }
+            var typeName = current.GetType().Name;
+            if (typeName.Contains("TimeoutExpired", StringComparison.OrdinalIgnoreCase)
+                || typeName is "DbTimeoutException" or "SqlTimeoutException")
+            {
+                return true;
+            }
+            // Provider error numbers, read without a provider reference:
+            // MySqlException.Number, SqlException.Number (both int).
+            foreach (var propertyName in (string[])["Number", "ErrorCode"])
+            {
+                var property = current.GetType().GetProperty(propertyName);
+                if (property?.PropertyType == typeof(int)
+                    && property.GetValue(current) is int number
+                    && number is 3024 or -2)
+                {
+                    return true;
+                }
+            }
+            // A 57014 (PostgreSQL query_canceled) is deliberately not
+            // matched here: it is a SQLSTATE, not these error numbers, and
+            // SQLite surfaces SQLITE_INTERRUPT (9) for aborts -- neither
+            // names this contract's limit.
+        }
+        return false;
     }
 
     /// <summary>One step's validated parameter bindings, ready to execute.</summary>
@@ -1475,6 +1560,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// <summary>One prepared batch step: everything needed to execute it in the transaction.</summary>
     private sealed record PreparedBatchStep(
         string Sql,
+        int? TimeoutSeconds,
         Dictionary<string, object?> Bindings,
         Dictionary<string, List<object?>> ArrayValues,
         Dictionary<string, int> InsertIdRefs,
@@ -1491,7 +1577,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// failed expect.affected, or a missing referenced insert id rolls the
     /// whole batch back; refusals carry the failing step index.
     /// </summary>
-    private async Task<JaV3Response> RunBatchAsync(HttpContext http, string method, object? batchValue, string? idempotencyKey, List<string>? uploadsClaim, CancellationToken cancellationToken)
+    private async Task<JaV3Response> RunBatchAsync(HttpContext http, string method, object? batchValue, string? idempotencyKey, List<string>? uploadsClaim, CancellationToken cancellationToken, string requestId)
     {
         if (batchValue is not List<object?> steps)
         {
@@ -1511,7 +1597,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
         {
             try
             {
-                var preparedStep = await PrepareBatchStepAsync(http, method, steps[index], index, connectionName, cancellationToken);
+                var preparedStep = await PrepareBatchStepAsync(http, method, steps[index], index, connectionName, cancellationToken, requestId);
                 prepared.Add(preparedStep.Step);
                 connectionName = preparedStep.ConnectionName;
                 connectionOptions = preparedStep.ConnectionOptions;
@@ -1586,7 +1672,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 Dictionary<string, object?> result;
                 try
                 {
-                    await using var command = Prepare(connection, step.Sql, bindings, step.ArrayValues, transaction);
+                    await using var command = Prepare(connection, step.Sql, bindings, step.ArrayValues, transaction, step.TimeoutSeconds);
                     var affected = await command.ExecuteNonQueryAsync(cancellationToken);
                     result = new Dictionary<string, object?> { ["affected"] = affected };
                     // The insert id is connection-scoped on these drivers
@@ -1610,6 +1696,13 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
                 }
                 catch (Exception e)
                 {
+                    // A step stopped by its time limit (contract B.3.1)
+                    // answers 504 timeout with its step index; any other
+                    // database failure keeps the generic 500.
+                    if (step.TimeoutSeconds is > 0 && IsTimeoutError(e))
+                    {
+                        throw new JaError("query timeout", $"database error at step {index}: {e.GetType().Name}: {e.Message} (query timeout after {step.TimeoutSeconds.Value}s)", 504, "timeout", 504, index);
+                    }
                     throw new JaError("server error", $"database error at step {index}: {e.GetType().Name}: {e.Message}", 500, "server_error", 500, index);
                 }
                 if (step.ExpectedAffected is not null && Convert.ToInt64(result["affected"], CultureInfo.InvariantCulture) != step.ExpectedAffected.Value)
@@ -1649,7 +1742,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
     /// prepared step plus the batch's shared connection name/options (resolved
     /// from the first step, then enforced for every later one).
     /// </summary>
-    private async Task<(PreparedBatchStep Step, string ConnectionName, JsonAdapterConnectionOptions? ConnectionOptions)> PrepareBatchStepAsync(HttpContext http, string method, object? stepValue, int index, string? sharedConnectionName, CancellationToken cancellationToken)
+    private async Task<(PreparedBatchStep Step, string ConnectionName, JsonAdapterConnectionOptions? ConnectionOptions)> PrepareBatchStepAsync(HttpContext http, string method, object? stepValue, int index, string? sharedConnectionName, CancellationToken cancellationToken, string requestId)
     {
         if (stepValue is not Dictionary<string, object?> step)
         {
@@ -1699,7 +1792,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             throw new JaError("server error", $"query {name} names no configured connection", 500, "server_error");
         }
 
-        var serverParams = await AuthorizeAsync(http, method, "write", name, cancellationToken);
+        var serverParams = await AuthorizeAsync(http, method, "write", name, cancellationToken, requestId);
 
         Dictionary<string, object?> requestParams = [];
         if (step.TryGetValue("params", out var paramsValue))
@@ -1733,7 +1826,7 @@ public sealed partial class QueryEngineV3(JsonAdapterOptions config, IJsonAdapte
             ["expect"] = step.TryGetValue("expect", out var expectForFingerprint) ? expectForFingerprint : null,
             ["server"] = BoundServerValues(queryDef, serverParams),
         };
-        var preparedStep = new PreparedBatchStep(queryDef.Sql, validated.Bindings, validated.ArrayValues, validated.InsertIdRefs, expectedAffected, fingerprintStep);
+        var preparedStep = new PreparedBatchStep(queryDef.Sql, EffectiveTimeout(queryDef), validated.Bindings, validated.ArrayValues, validated.InsertIdRefs, expectedAffected, fingerprintStep);
         return (preparedStep, connectionName, connectionOptions);
     }
 

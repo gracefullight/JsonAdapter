@@ -37,6 +37,7 @@ public final class V3ConfigCheck {
     private static final Pattern PLACEHOLDER_PATTERN = Pattern.compile("(?<!:):([A-Za-z_][A-Za-z0-9_]*)");
     private static final Pattern JA_F_PATTERN = Pattern.compile("^ja_f\\d+([ab]|_\\d+)?$");
     private static final Pattern JA_A_PATTERN = Pattern.compile("^ja_a\\d+_\\d+$");
+    private static final Pattern JA_K_PATTERN = Pattern.compile("^ja_k\\d+_\\d+$");
 
     private V3ConfigCheck() {
     }
@@ -92,7 +93,8 @@ public final class V3ConfigCheck {
         if ("ja_limit".equals(name) || "ja_offset".equals(name)) {
             return true;
         }
-        return JA_F_PATTERN.matcher(name).matches() || JA_A_PATTERN.matcher(name).matches();
+        return JA_F_PATTERN.matcher(name).matches() || JA_A_PATTERN.matcher(name).matches()
+                || JA_K_PATTERN.matcher(name).matches();
     }
 
     /**
@@ -137,6 +139,14 @@ public final class V3ConfigCheck {
             }
         }
 
+        // Query time limits (contract B.3.1): the adapter-wide default and
+        // every per-query timeout must be positive integers in whole
+        // seconds when set (the 0 sentinel marks a present-but-invalid
+        // value). Unset means no limit.
+        if (config.queryTimeout != null && config.queryTimeout <= 0) {
+            problems.add("the configured default query timeout (queryTimeout) must be a positive integer in whole seconds.");
+        }
+
         // JSP pages with LIMIT/OFFSET only and has no paging dialect setting;
         // the rule is still written out for adapters that carry one (.NET
         // Paging.Dialect, Classic ASP paging.dialect) — see the other
@@ -164,6 +174,9 @@ public final class V3ConfigCheck {
         boolean write = query.isV3Write();
         if (!read && !write) {
             problems.add(name + ": kind must be read or write.");
+        }
+        if (query.timeout != null && query.timeout <= 0) {
+            problems.add(name + ": timeout must be a positive integer in whole seconds.");
         }
         String sql = query.sql == null ? "" : query.sql;
         boolean hasSql = !sql.isBlank();

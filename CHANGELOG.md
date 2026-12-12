@@ -34,6 +34,43 @@
   forms, the refusals, malformed cursors, the size clamp) run in every
   harness; Classic ASP is covered by the same cases on IIS via the HTTP
   runner and by `scripts/check-asp.py` statically.
+* Per-query execution time limits and request ids (contract B.3.1/B.8), in
+  every adapter (PHP, .NET, JSP, Classic ASP) and the client. A v3 query may
+  declare `timeout` (whole seconds; PHP/JSP `timeout`, .NET `Timeout`,
+  Classic ASP `JaV3QueryTimeout(def, seconds)`), and each adapter may declare
+  one default for all v3 queries (PHP `v3.query_timeout`, .NET
+  `V3.QueryTimeout`, JSP top-level `queryTimeout`, Classic ASP top-level
+  `query_timeout`); unset means no limit, exactly as before, and the
+  configuration check reports a value that is not a positive integer.
+  Enforcement is per statement with what the platform offers — JDBC
+  `Statement.setQueryTimeout`, ADO.NET `DbCommand.CommandTimeout`, ADO
+  `Command.CommandTimeout`; PHP/PDO has no portable timeout, so it applies
+  the database's own mechanism per driver (pgsql `SET LOCAL
+  statement_timeout` inside a transaction, mysql `MAX_EXECUTION_TIME` for
+  SELECTs, the sqlsrv query-timeout attribute) and enforces nothing on
+  sqlite and other drivers, which the configuration check and the PHP README
+  say plainly. A paged read's COUNT and page query each get the limit; a
+  statement the driver reports as stopped answers the new `504 timeout`
+  (title `Query timeout`) — a batch rolls back and carries its `step`, a
+  batch-read entry fails alone — recognised only by each adapter's signals
+  (JDBC: `SQLTimeoutException`, SQLState 57014/HYT00/HY008, MySQL 3024;
+  ADO.NET: `TimeoutException` in the chain, `*TimeoutExpired*` types,
+  errors -2/3024; ADO: error -2 or the timeout wording; PHP: SQLSTATE
+  57014, MySQL 3024, SQLSTATE HYT00; SQL Server error 105 is a syntax
+  error and never matches) — and stays `500 server_error` otherwise. No timed-out statement leaves a transaction
+  open. Every v3 response (success, problem, upload, replay) now carries
+  `X-Request-Id`: a request header of 1 to 64 characters from
+  `A-Z a-z 0-9 . _ -` is echoed, anything else generates a random id
+  (Classic ASP reuses `JaRandomHex`), and the same id appears in every log
+  line for the request and in the auth hook context (`requestId`; PHP/ASP
+  `request_id`). Bodies gain no field and v2 responses are untouched. The
+  client (`src/v3`) exposes `requestId` on results and `JsonAdapterError`
+  and accepts a caller-supplied `requestId` option on every call; a
+  cross-origin site must expose the header
+  (`Access-Control-Expose-Headers: X-Request-Id`) and allow it on requests.
+  Shared conformance cases 131–137 cover the response header on a read, a
+  write, a problem, an upload and a replay, a valid id echoed, an invalid
+  one replaced, and the generated shape.
 * Reads in the request body and batch reads (contract B.2.5/B.2.6), in every
   adapter (PHP, .NET, JSP, Classic ASP) and the client. A v3 read may travel
   as `POST { "read": { name, params?, filter?, page?, size?, total? } }` with

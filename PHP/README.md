@@ -199,6 +199,27 @@ v3 queries are declared under `v3.queries.<name>` (see
 - `filters` lists the allowed filter columns. Each filter is
   `{column, op, value}` with `op` one of `eq`, `ne`, `lt`, `lte`, `gt`,
   `gte`, `in`, `notin`, `between`, `like`.
+- `timeout` (optional, whole seconds) bounds each statement the query runs;
+  `v3.query_timeout` sets one default for all v3 queries and a query's own
+  `timeout` overrides it. Unset means no limit. PDO has no portable timeout,
+  so enforcement is per driver: **pgsql** (`SET LOCAL statement_timeout`
+  inside a transaction), **mysql** (`MAX_EXECUTION_TIME`, `SELECT`
+  statements only) and **sqlsrv** (the query-timeout attribute) enforce it;
+  **sqlite and every other driver do not** — the configuration check
+  reports a limit configured for such a driver as not enforced. A statement
+  stopped by the limit answers `504 timeout` (title `Query timeout`) only
+  for these signals: pgsql SQLSTATE `57014`, MySQL driver code `3024`, or
+  sqlsrv SQLSTATE `HYT00` (SQL Server error 105 is a syntax error and never
+  matches); everything else stays `500 server_error`.
+  A paged read's COUNT and page query each get the limit; a batch step
+  stopped by it rolls the whole batch back and carries its `step`.
+- Every v3 response carries `X-Request-Id`: a request header of 1 to 64
+  characters from `A-Z a-z 0-9 . _ -` is echoed, anything else generates a
+  random id. The same id appears in every log line (as `request_id=`) and in
+  the auth hook context (`request_id`); bodies gain no field and v2 is
+  untouched. Cross-origin, expose it through
+  `Access-Control-Expose-Headers: X-Request-Id` and allow the request
+  header through `Access-Control-Allow-Headers`.
 
 ### Requests
 

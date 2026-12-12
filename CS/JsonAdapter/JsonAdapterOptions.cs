@@ -108,6 +108,15 @@ public sealed class JsonAdapterV3Options
 
     /// <summary>The v3 query allowlist, keyed by the query name the client sends.</summary>
     public Dictionary<string, JsonAdapterV3QueryOptions> Queries { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The default per-statement time limit in whole seconds for every v3
+    /// query (contract B.3.1), applied as DbCommand.CommandTimeout. A
+    /// query's own Timeout overrides it; null means no limit. A
+    /// non-positive value is reported by the configuration check and
+    /// treated as unset at request time.
+    /// </summary>
+    public int? QueryTimeout { get; set; }
 }
 
 /// <summary>One v3 database connection.</summary>
@@ -170,6 +179,16 @@ public sealed class JsonAdapterV3QueryOptions
     /// unset: a read carrying `after` is refused with 400.
     /// </summary>
     public List<JsonAdapterKeysetColumnOptions>? Keyset { get; set; }
+
+    /// <summary>
+    /// The per-statement time limit in whole seconds for this query
+    /// (contract B.3.1), applied as DbCommand.CommandTimeout on every
+    /// statement the query runs (a paged read's COUNT and page query each
+    /// get it). Null falls back to V3.QueryTimeout; both unset means no
+    /// limit. A non-positive value is reported by the configuration check
+    /// and treated as unset at request time.
+    /// </summary>
+    public int? Timeout { get; set; }
 }
 
 /// <summary>One keyset column with its sort direction (contract B.6).</summary>

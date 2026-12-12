@@ -49,7 +49,8 @@
       "kind": "read",
       "connection": "main",
       "sql": "SELECT id, name, age, status FROM users WHERE id = :id",
-      "params": ["id"]
+      "params": ["id"],
+      "timeout": 30
     },
     "listUsers": {
       "kind": "read",
@@ -112,7 +113,8 @@
       "kind": "write",
       "connection": "main",
       "sql": "INSERT INTO users (name, age, status) VALUES (:name, :age, :status)",
-      "params": ["name", "age", "status"]
+      "params": ["name", "age", "status"],
+      "timeout": 30
     },
     "insertUserOther": {
       "kind": "write",

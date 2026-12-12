@@ -1,0 +1,17 @@
+{
+  "name": "131-request-id-read",
+  "description": "A v3 read answers with X-Request-Id echoing a valid client id (contract B.8).",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-Request-Id": "conf-req-131" },
+    "query": { "name": "getUser", "params": { "id": 2 } }
+  },
+  "expect": {
+    "status": 200,
+    "headers": { "x-request-id": "conf-req-131" },
+    "body": {
+      "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+    }
+  }
+}

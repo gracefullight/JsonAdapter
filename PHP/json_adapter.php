@@ -21,7 +21,7 @@ ja_run_endpoint(static function (array $config): array {
     if ($version === 'v3') {
         if ($method === 'GET') {
             parse_str($_SERVER['QUERY_STRING'] ?? '', $query);
-            return ja_handle_query_v3($config, $method, $query);
+            return ja_handle_query_v3($config, $method, $query, null, null, null, ja_request_header_value($headers, 'X-Request-Id'));
         }
         $rawBody = file_get_contents('php://input');
         return ja_handle_query_v3(
@@ -31,6 +31,7 @@ ja_run_endpoint(static function (array $config): array {
             $rawBody === false ? '' : $rawBody,
             ja_request_header_value($headers, 'Content-Type'),
             ja_request_header_value($headers, 'Idempotency-Key'),
+            ja_request_header_value($headers, 'X-Request-Id'),
         );
     }
     return ja_handle_query($config, $method, ja_request_payload($method));

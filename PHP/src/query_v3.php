@@ -46,22 +46,46 @@ const JA_V3_COLUMN_PATTERN = '/^[A-Za-z_][A-Za-z0-9_.]*$/';
  * @param string|null $rawBody the raw POST body
  * @param string|null $contentType the request Content-Type header
  */
-function ja_handle_query_v3(array $config, string $method, array $query, ?string $rawBody = null, ?string $contentType = null, ?string $idempotencyKey = null): array
+function ja_handle_query_v3(array $config, string $method, array $query, ?string $rawBody = null, ?string $contentType = null, ?string $idempotencyKey = null, ?string $requestIdHeader = null): array
 {
+    // The request id (contract B.8) is resolved once, before anything runs:
+    // a valid client id is echoed, anything else generates a fresh one. It
+    // rides the response header (ja_send_json), every log line and the auth
+    // hook context; bodies never carry it.
+    ja_set_request_id(ja_resolve_request_id($requestIdHeader));
     try {
-        return ja_run_query_v3($config, $method, $query, $rawBody, $contentType, $idempotencyKey);
+        return ja_v3_with_request_id(ja_run_query_v3($config, $method, $query, $rawBody, $contentType, $idempotencyKey));
     } catch (JaV3Problem $e) {
         ja_log($config, 'v3 refused: ' . $e->errorCode, $e->getMessage());
-        return [
+        return ja_v3_with_request_id([
             $e->status,
             ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage(), $e->step),
             'application/problem+json; charset=utf-8',
-        ];
+        ]);
     } catch (Throwable $e) {
         $detail = get_class($e) . ': ' . $e->getMessage();
         ja_log($config, 'v3 request failed', $detail);
-        return [500, ja_v3_error_body($config, 'Server error', 500, 'server_error', $detail), 'application/problem+json; charset=utf-8'];
+        return ja_v3_with_request_id([500, ja_v3_error_body($config, 'Server error', 500, 'server_error', $detail), 'application/problem+json; charset=utf-8']);
+    } finally {
+        // One id per request: the next in-process request resolves its own,
+        // and a following v2 request must see none.
+        ja_clear_request_id();
     }
+}
+
+/**
+ * Adds the current request id as the X-Request-Id extra header (contract
+ * B.8) so in-process dispatchers see the same header the endpoint sends.
+ */
+function ja_v3_with_request_id(array $result): array
+{
+    $requestId = ja_current_request_id();
+    if ($requestId !== null) {
+        $extra = is_array($result[3] ?? null) ? $result[3] : [];
+        $extra['X-Request-Id'] = $requestId;
+        $result[3] = $extra;
+    }
+    return $result;
 }
 
 function ja_run_query_v3(array $config, string $method, array $query, ?string $rawBody, ?string $contentType, ?string $idempotencyKey = null): array
@@ -179,19 +203,26 @@ function ja_v3_run_read(array $config, string $name, callable $parse, string $me
     [$sql, $bindings] = ja_v3_bind_params($config, $queryDef, $params, $serverParams);
     [$sql, $filterBindings] = ja_v3_build_filters($config, $queryDef, $sql, $filters);
     $bindings = array_merge($bindings, $filterBindings);
+    $timeout = ja_v3_query_timeout($config, $queryDef);
 
     $pdo = ja_open_database($host);
     if ($keyset !== null) {
-        return ja_v3_run_keyset($config, $pdo, $sql, $bindings, $queryDef, $keyset[0], $keyset[1]);
+        return ja_v3_run_keyset($config, $pdo, $sql, $bindings, $queryDef, $keyset[0], $keyset[1], $timeout);
     }
     if ($paging === null) {
-        $statement = $pdo->prepare($sql);
-        ja_v3_execute($statement, $bindings);
-        return [200, ['data' => $statement->fetchAll(PDO::FETCH_ASSOC)]];
+        $statement = ja_v3_prepare($pdo, $sql, $timeout);
+        ja_v3_execute($statement, $bindings, $timeout);
+        $data = $statement->fetchAll(PDO::FETCH_ASSOC);
+        // pgsql SET LOCAL opened a transaction to take effect (B.3.1); end
+        // it here so the connection is never left in a transaction.
+        if ($pdo->inTransaction()) {
+            $pdo->commit();
+        }
+        return [200, ['data' => $data]];
     }
 
     [$page, $size, $wantTotal] = $paging;
-    return ja_v3_run_paged($pdo, $sql, $bindings, $page, $size, $wantTotal);
+    return ja_v3_run_paged($pdo, $sql, $bindings, $page, $size, $wantTotal, $timeout);
 }
 
 /**
@@ -444,18 +475,23 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType, ?str
         $uploadsTable = ja_v3_uploads_table_for($config, $connection);
     }
 
+    $timeout = ja_v3_query_timeout($config, $queryDef);
     if ($idempotencyKey === null && $uploadsTable === null) {
-        $statement = $pdo->prepare($sql);
-        ja_v3_execute($statement, $bindings);
-        return [200, ja_v3_write_result($pdo, $statement, $sql)];
+        $statement = ja_v3_prepare($pdo, $sql, $timeout);
+        ja_v3_execute($statement, $bindings, $timeout);
+        $result = ja_v3_write_result($pdo, $statement, $sql);
+        if ($pdo->inTransaction()) {
+            $pdo->commit();
+        }
+        return [200, $result];
     }
 
     if ($idempotencyKey === null) {
         // Claiming write without a key: still transactional, so the write
         // and its claims commit or roll back together (contract B.9).
-        return ja_v3_claiming_execute($pdo, $uploadsTable, $uploadsClaim, static function () use ($pdo, $sql, $bindings): array {
-            $statement = $pdo->prepare($sql);
-            ja_v3_execute($statement, $bindings);
+        return ja_v3_claiming_execute($pdo, $uploadsTable, $uploadsClaim, static function () use ($pdo, $sql, $bindings, $timeout): array {
+            $statement = ja_v3_prepare($pdo, $sql, $timeout);
+            ja_v3_execute($statement, $bindings, $timeout);
             return ja_v3_write_result($pdo, $statement, $sql);
         });
     }
@@ -480,9 +516,9 @@ function ja_v3_write(array $config, ?string $rawBody, ?string $contentType, ?str
         $table,
         $idempotencyKey,
         $fingerprint,
-        static function () use ($pdo, $uploadsTable, $uploadsClaim, $sql, $bindings): array {
-            $statement = $pdo->prepare($sql);
-            ja_v3_execute($statement, $bindings);
+        static function () use ($pdo, $uploadsTable, $uploadsClaim, $sql, $bindings, $timeout): array {
+            $statement = ja_v3_prepare($pdo, $sql, $timeout);
+            ja_v3_execute($statement, $bindings, $timeout);
             $body = ja_v3_write_result($pdo, $statement, $sql);
             if ($uploadsTable !== null) {
                 ja_v3_claim_uploads($pdo, $uploadsTable, $uploadsClaim);
@@ -671,6 +707,7 @@ function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey 
             $prepared[] = [
                 'sql' => $sql,
                 'bindings' => $bindings,
+                'timeout' => ja_v3_query_timeout($config, $queryDef),
                 'references' => $references,
                 'expect' => $expect,
                 // Fingerprint input only (contract B.2.4): the client's own
@@ -746,8 +783,8 @@ function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey 
                     }
                     $bindings[$paramName] = $results[$refIndex]['insertId'];
                 }
-                $statement = $pdo->prepare($step['sql']);
-                ja_v3_execute($statement, $bindings);
+                $statement = ja_v3_prepare($pdo, $step['sql'], $step['timeout'] ?? null);
+                ja_v3_execute($statement, $bindings, $step['timeout'] ?? null);
                 $result = ja_v3_write_result($pdo, $statement, $step['sql']);
             } catch (JaV3Problem $e) {
                 throw new JaV3Problem($e->title, $e->status, $e->errorCode, $e->getMessage(), $e->step ?? $index);
@@ -778,6 +815,11 @@ function ja_v3_batch_write(array $config, mixed $batch, ?string $idempotencyKey 
             }
         }
         if ($e instanceof JaV3Problem) {
+            // A timed-out step (contract B.3.1) keeps its 504 code and its
+            // step index through the rollback, like every other failure.
+            if ($e->errorCode === 'timeout' && $e->step === null && $results !== []) {
+                $e = new JaV3Problem($e->title, $e->status, $e->errorCode, $e->getMessage(), $e->step ?? count($results));
+            }
             // A database failure mid-batch keeps the step index like every
             // other batch failure; a begin/commit failure has no step.
             if ($e->errorCode === 'server_error' && $e->step === null && $results !== []) {
@@ -1620,7 +1662,7 @@ function ja_v3_mint_cursor(array $columns, array $row): string
  * ORDER BY, and a `size + 1` LIMIT. All cursor values are bound. No COUNT
  * ever runs and no OFFSET grows with depth.
  */
-function ja_v3_run_keyset(array $config, PDO $pdo, string $sql, array $bindings, array $queryDef, ?string $after, ?int $sizeValue): array
+function ja_v3_run_keyset(array $config, PDO $pdo, string $sql, array $bindings, array $queryDef, ?string $after, ?int $sizeValue, ?int $timeout = null): array
 {
     $columns = ja_v3_keyset_columns($queryDef);
     $cursorValues = $after === null ? null : ja_v3_cursor_values($after, $columns);
@@ -1651,11 +1693,13 @@ function ja_v3_run_keyset(array $config, PDO $pdo, string $sql, array $bindings,
         $columns,
     ));
     $allBindings = $bindings + $keysetBindings + ['ja_limit' => $size + 1];
-    $statement = $pdo->prepare(
-        'SELECT * FROM (' . $sql . ') AS ja_page' . $condition . ' ORDER BY ' . $orderBy . ' LIMIT :ja_limit'
-    );
-    ja_v3_execute($statement, $allBindings);
+    $statement = ja_v3_prepare($pdo,
+        'SELECT * FROM (' . $sql . ') AS ja_page' . $condition . ' ORDER BY ' . $orderBy . ' LIMIT :ja_limit', $timeout);
+    ja_v3_execute($statement, $allBindings, $timeout);
     $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+    if ($pdo->inTransaction()) {
+        $pdo->commit();
+    }
     $hasMore = count($rows) > $size;
     if ($hasMore) {
         $rows = array_slice($rows, 0, $size);
@@ -1686,14 +1730,17 @@ function ja_v3_run_keyset(array $config, PDO $pdo, string $sql, array $bindings,
  * With total=false no COUNT runs at all: size + 1 rows are fetched, at most
  * size returned, and the envelope carries hasMore instead of total.
  */
-function ja_v3_run_paged(PDO $pdo, string $sql, array $bindings, int $page, int $size, bool $wantTotal = true): array
+function ja_v3_run_paged(PDO $pdo, string $sql, array $bindings, int $page, int $size, bool $wantTotal = true, ?int $timeout = null): array
 {
     $offset = ($page - 1) * $size;
     if (!$wantTotal) {
         $pageBindings = $bindings + ['ja_limit' => $size + 1, 'ja_offset' => $offset];
-        $statement = $pdo->prepare('SELECT * FROM (' . $sql . ') AS ja_page LIMIT :ja_limit OFFSET :ja_offset');
-        ja_v3_execute($statement, $pageBindings);
+        $statement = ja_v3_prepare($pdo, 'SELECT * FROM (' . $sql . ') AS ja_page LIMIT :ja_limit OFFSET :ja_offset', $timeout);
+        ja_v3_execute($statement, $pageBindings, $timeout);
         $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+        if ($pdo->inTransaction()) {
+            $pdo->commit();
+        }
         $hasMore = count($rows) > $size;
         if ($hasMore) {
             $rows = array_slice($rows, 0, $size);
@@ -1722,13 +1769,13 @@ function ja_v3_run_paged(PDO $pdo, string $sql, array $bindings, int $page, int 
             $pdo->exec($isolationStatement);
         }
 
-        $count = $pdo->prepare('SELECT COUNT(*) FROM (' . $sql . ') AS ja_count');
-        ja_v3_execute($count, $bindings);
+        $count = ja_v3_prepare($pdo, 'SELECT COUNT(*) FROM (' . $sql . ') AS ja_count', $timeout);
+        ja_v3_execute($count, $bindings, $timeout);
         $total = (int) $count->fetchColumn();
 
         $pageBindings = $bindings + ['ja_limit' => $size, 'ja_offset' => $offset];
-        $statement = $pdo->prepare('SELECT * FROM (' . $sql . ') AS ja_page LIMIT :ja_limit OFFSET :ja_offset');
-        ja_v3_execute($statement, $pageBindings);
+        $statement = ja_v3_prepare($pdo, 'SELECT * FROM (' . $sql . ') AS ja_page LIMIT :ja_limit OFFSET :ja_offset', $timeout);
+        ja_v3_execute($statement, $pageBindings, $timeout);
         $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
 
         $pdo->commit();
@@ -1785,7 +1832,7 @@ function ja_v3_paging_isolation_statement(string $driver): ?string
  *
  * @param array<string, scalar|null> $bindings
  */
-function ja_v3_execute(PDOStatement $statement, array $bindings): void
+function ja_v3_execute(PDOStatement $statement, array $bindings, ?int $timeout = null): void
 {
     foreach ($bindings as $name => $value) {
         $type = match (true) {
@@ -1799,8 +1846,160 @@ function ja_v3_execute(PDOStatement $statement, array $bindings): void
     try {
         $statement->execute();
     } catch (PDOException $e) {
+        if ($timeout !== null && $timeout > 0 && ja_v3_is_timeout_error($e)) {
+            throw ja_v3_timeout_problem($e, $timeout);
+        }
         throw new JaV3Problem('Server error', 500, 'server_error', 'database error: ' . $e->getMessage());
     }
+}
+
+/**
+ * The effective time limit in whole seconds for one query (contract
+ * B.3.1): the query's own `timeout` when it is a positive integer, else the
+ * adapter-wide `v3.query_timeout` default under the same rule, else null
+ * (no limit, exactly as before). An invalid configured value is treated as
+ * unset at request time; the configuration check reports it.
+ */
+function ja_v3_query_timeout(array $config, array $queryDef): ?int
+{
+    $own = ja_v3_timeout_value($queryDef['timeout'] ?? null);
+    if ($own !== null) {
+        return $own;
+    }
+    $v3 = is_array($config['v3'] ?? null) ? $config['v3'] : [];
+    return ja_v3_timeout_value($v3['query_timeout'] ?? null);
+}
+
+/** A configured timeout as a positive whole-second integer, or null when unset/invalid. */
+function ja_v3_timeout_value(mixed $value): ?int
+{
+    if (is_int($value)) {
+        return $value > 0 ? $value : null;
+    }
+    if (is_string($value) && preg_match('/^\d+$/', $value) === 1) {
+        $seconds = (int) $value;
+        return $seconds > 0 ? $seconds : null;
+    }
+    return null;
+}
+
+/**
+ * The PDO driver name of a connection, lowercased, or '' when unreadable.
+ */
+function ja_v3_pdo_driver(PDO $pdo): string
+{
+    try {
+        return strtolower(trim((string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME)));
+    } catch (Throwable) {
+        return '';
+    }
+}
+
+/**
+ * True when this driver has a mechanism the adapter can bound a statement
+ * with (contract B.3.1): pgsql (`statement_timeout`), mysql
+ * (`MAX_EXECUTION_TIME`, SELECTs only) and sqlsrv (the query-timeout
+ * attribute). sqlite and every other driver enforce nothing.
+ */
+function ja_v3_timeout_supported_driver(string $driver): bool
+{
+    return in_array(strtolower(trim($driver)), ['pgsql', 'mysql', 'sqlsrv'], true);
+}
+
+/**
+ * Prepares a query statement, applying its time limit first where the
+ * driver offers a mechanism (contract B.3.1). PDO has no portable timeout,
+ * so per driver: sqlsrv gets its query-timeout connection attribute;
+ * pgsql gets SET LOCAL statement_timeout (beginning a transaction when the
+ * caller has none — the caller ends it); mysql gets SET SESSION
+ * MAX_EXECUTION_TIME before a SELECT. Bookkeeping statements never come
+ * through here, so they never carry a limit.
+ */
+function ja_v3_prepare(PDO $pdo, string $sql, ?int $timeout): PDOStatement
+{
+    if ($timeout !== null && $timeout > 0) {
+        $driver = ja_v3_pdo_driver($pdo);
+        if ($driver === 'sqlsrv') {
+            try {
+                $pdo->setAttribute(PDO::SQLSRV_ATTR_QUERY_TIMEOUT, $timeout);
+            } catch (Throwable) {
+                // An unsupported attribute must not fail the query; the
+                // limit simply is not enforced on this build.
+            }
+        } else {
+            $statement = ja_v3_timeout_statement($driver, $timeout, ja_v3_sql_first_keyword($sql));
+            if ($statement !== null) {
+                if ($driver === 'pgsql' && !$pdo->inTransaction()) {
+                    $pdo->beginTransaction();
+                }
+                $pdo->exec($statement);
+            }
+        }
+    }
+    return $pdo->prepare($sql);
+}
+
+/**
+ * The exact per-driver statement that applies a time limit (contract
+ * B.3.1), or null when the driver has no SQL-level mechanism. Pure: the
+ * PDO driver name, the whole-second limit and the statement's first SQL
+ * keyword in, the statement out — so every branch is unit-testable
+ * without a live database, exactly like the paging isolation statement.
+ *
+ * - pgsql: `SET LOCAL statement_timeout = <milliseconds>` — a bare
+ *   integer in milliseconds, which PostgreSQL reads as milliseconds with
+ *   no quoting (an unquoted unit suffix such as `30s` is a syntax error;
+ *   only a quoted string may carry one). SET LOCAL needs a transaction:
+ *   ja_v3_prepare begins one when the caller has none.
+ * - mysql: `SET SESSION MAX_EXECUTION_TIME = <milliseconds>` — MySQL
+ *   bounds SELECT statements only, so a non-SELECT gets no statement.
+ * - sqlsrv: no SQL statement — the limit rides the PDO query-timeout
+ *   connection attribute in ja_v3_prepare, so this returns null.
+ * - sqlite and every other driver: null (nothing is enforced).
+ */
+function ja_v3_timeout_statement(string $driver, int $timeoutSeconds, string $firstKeyword): ?string
+{
+    $milliseconds = $timeoutSeconds * 1000;
+    return match (strtolower(trim($driver))) {
+        'pgsql' => 'SET LOCAL statement_timeout = ' . $milliseconds,
+        'mysql' => strtolower(trim($firstKeyword)) === 'select'
+            ? 'SET SESSION MAX_EXECUTION_TIME = ' . $milliseconds
+            : null,
+        default => null,
+    };
+}
+
+/**
+ * True when a PDO failure reports a statement stopped by a time limit
+ * (contract B.3.1) — exactly three signals, nothing more:
+ * - pgsql `statement_timeout`: SQLSTATE `57014`;
+ * - mysql `MAX_EXECUTION_TIME` expiry: driver error code `3024`;
+ * - sqlsrv "Query timeout expired": SQLSTATE `HYT00`.
+ * SQL Server error 105 is deliberately NOT one ("Unclosed quotation mark
+ * after the character string" — a syntax error). Anything else keeps the
+ * generic 500.
+ */
+function ja_v3_is_timeout_error(PDOException $e): bool
+{
+    $info = $e->errorInfo;
+    $sqlState = is_array($info) && isset($info[0]) ? (string) $info[0] : (string) $e->getCode();
+    $driverCode = is_array($info) && isset($info[1]) ? (int) $info[1] : 0;
+    if ($sqlState === '57014' || $sqlState === 'HYT00') {
+        return true;
+    }
+    return $driverCode === 3024;
+}
+
+/** The 504 timeout problem for a statement stopped by its limit (contract B.3.1/B.7). */
+function ja_v3_timeout_problem(PDOException $e, ?int $timeout): JaV3Problem
+{
+    $seconds = $timeout !== null && $timeout > 0 ? $timeout : 0;
+    return new JaV3Problem(
+        'Query timeout',
+        504,
+        'timeout',
+        'database error: ' . $e->getMessage() . " (query timeout after {$seconds}s)",
+    );
 }
 
 function ja_v3_is_json_content_type(?string $contentType): bool

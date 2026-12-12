@@ -142,6 +142,35 @@ info:
       writes/uploads -> 403 (logged), reads run as in v2 unless the query
       declares server params, which then refuse with 403 forbidden.
     - Every response includes X-Content-Type-Options: nosniff and Cache-Control: no-store.
+    - Every v3 response (success, problem, upload, replay) carries an
+      `X-Request-Id` header: a request `X-Request-Id` of 1 to 64 characters
+      from `A-Z a-z 0-9 . _ -` is echoed verbatim, any other value is ignored and
+      a generated random id (32 lowercase hex) is sent instead. The same id
+      appears in every server log line for the request and in the auth hook
+      context (`requestId`; PHP/ASP `request_id`). Bodies gain no field; v2
+      responses are untouched. A cross-origin browser caller reads it when the
+      site exposes it through `Access-Control-Expose-Headers: X-Request-Id`
+      and allows the request header through `Access-Control-Allow-Headers`.
+    - Query time limits (B.3.1): a query definition may declare `timeout`
+      (whole seconds, one statement each; a paged read's COUNT and page query
+      each get it, every batch step its own) and the adapter configuration may
+      declare one default for all v3 queries; unset means no limit, exactly
+      as before. A statement the driver reports as stopped by the limit
+      answers `504 timeout` (title `Query timeout`; a batch failure carries
+      its step, a batch-read entry fails alone); where no such signal exists
+      the failure stays `500 server_error`. Enforcement is JDBC
+      setQueryTimeout / ADO.NET CommandTimeout / ADO CommandTimeout; PHP/PDO
+      uses the database's own mechanism per driver (pgsql statement_timeout
+      inside a transaction, mysql MAX_EXECUTION_TIME for SELECTs, the sqlsrv
+      query-timeout attribute) and enforces nothing on sqlite and other
+      drivers — the configuration check and the README say so there. The
+      signals each adapter recognises as a timeout (and only these):
+      JDBC `java.sql.SQLTimeoutException` in the chain, SQLState 57014,
+      HYT00 or HY008, or MySQL error 3024; ADO.NET a `TimeoutException` in
+      the inner chain, a `*TimeoutExpired*` provider type, or error -2 /
+      3024; ADO error -2 or the "timeout expired" / "execution timeout"
+      wording (SQL Server error 105 is a syntax error and never matches);
+      PHP SQLSTATE 57014, MySQL driver code 3024, or SQLSTATE HYT00.
 
   contact:
     name: JsonAdapter
@@ -293,6 +322,8 @@ paths:
           headers:
             X-Content-Type-Options:
               $ref: "#/components/headers/XContentTypeOptions"
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
             Cache-Control:
               $ref: "#/components/headers/CacheControl"
           content:
@@ -314,6 +345,8 @@ paths:
           $ref: "#/components/responses/V3WrongMethod"
         "500":
           $ref: "#/components/responses/V3ServerError"
+        "504":
+          $ref: "#/components/responses/V3QueryTimeout"
     post:
       tags:
         - queries
@@ -364,6 +397,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/XJaVersionOptional"
         - $ref: "#/components/parameters/IdempotencyKeyOptional"
+        - $ref: "#/components/parameters/XRequestIdOptional"
       requestBody:
         required: true
         content:
@@ -383,6 +417,8 @@ paths:
           headers:
             X-Content-Type-Options:
               $ref: "#/components/headers/XContentTypeOptions"
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
             Cache-Control:
               $ref: "#/components/headers/CacheControl"
           content:
@@ -444,6 +480,8 @@ paths:
           $ref: "#/components/responses/V3UnsupportedType"
         "500":
           $ref: "#/components/responses/V3ServerError"
+        "504":
+          $ref: "#/components/responses/V3QueryTimeout"
 
   /upload:
     description: |
@@ -470,6 +508,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/XJaVersionOptional"
         - $ref: "#/components/parameters/IdempotencyKeyOptional"
+        - $ref: "#/components/parameters/XRequestIdOptional"
       requestBody:
         required: true
         content:
@@ -496,6 +535,8 @@ paths:
           headers:
             X-Content-Type-Options:
               $ref: "#/components/headers/XContentTypeOptions"
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
             Cache-Control:
               $ref: "#/components/headers/CacheControl"
           content:
@@ -514,6 +555,8 @@ paths:
           $ref: "#/components/responses/V3UnsupportedType"
         "500":
           $ref: "#/components/responses/V3ServerError"
+        "504":
+          $ref: "#/components/responses/V3QueryTimeout"
 components:
   parameters:
     XJaVersionOptional:
@@ -546,6 +589,25 @@ components:
         minLength: 1
         maxLength: 128
         pattern: "^[!-~]+$"
+    XRequestIdOptional:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: |
+        Optional request id (docs/backend-contract.md B.8). A value of 1 to
+        64 characters from `A-Z a-z 0-9 . _ -` is echoed in the v3
+        response's `X-Request-Id` header and recorded in every log line for
+        the request; any other value is ignored and a generated id is used
+        instead. Never refuses a request. Cross-origin browser calls must
+        allow this header in `Access-Control-Allow-Headers` wherever
+        `X-JA-Version` is allowed, and expose the response header through
+        `Access-Control-Expose-Headers: X-Request-Id` so browser code can
+        read it.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: "^[A-Za-z0-9._-]+$"
 
   headers:
     XContentTypeOptions:
@@ -554,6 +616,20 @@ components:
         type: string
         enum:
           - nosniff
+    XRequestId:
+      description: |
+        The request id of this v3 request (docs/backend-contract.md B.8):
+        the request's `X-Request-Id` header echoed verbatim when it is 1 to
+        64 characters from `A-Z a-z 0-9 . _ -`, otherwise a generated random
+        id (32 lowercase hex characters). Present on every v3 response —
+        success, problem, upload and replay alike; absent on v2 responses.
+        Cross-origin browser code reads it when the deploying site exposes
+        it through `Access-Control-Expose-Headers: X-Request-Id`.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: "^[A-Za-z0-9._-]+$"
     CacheControl:
       description: Set to `no-store` on every response.
       schema:
@@ -689,6 +765,24 @@ components:
                 title: Unsupported type
                 status: 415
                 code: unsupported_type
+    V3QueryTimeout:
+      description: |
+        Query timeout (504). A statement was stopped by the query's time
+        limit (docs/backend-contract.md B.3.1) and the driver reported it
+        distinguishably; a batch failure carries its zero-based step index.
+        Where no timeout can be told apart the failure stays 500
+        server_error.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/V3ProblemDetails"
+          examples:
+            queryTimeout:
+              value:
+                type: about:blank
+                title: Query timeout
+                status: 504
+                code: timeout
     V3ServerError:
       description: |
         Internal server error (500). Includes a broken keyset declaration on
@@ -732,6 +826,7 @@ components:
             - idempotency_mismatch
             - idempotency_in_progress
             - upload_unclaimed
+            - timeout
             - too_large
             - unsupported_type
             - server_error

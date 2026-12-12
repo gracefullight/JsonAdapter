@@ -85,6 +85,7 @@ public sealed class V3ConfigCheckTests
     [InlineData("reservedLimit", "getUser: parameter ja_limit collides with a name the engine generates.")]
     [InlineData("reservedOffset", "getUser: parameter ja_offset collides with a name the engine generates.")]
     [InlineData("reservedA", "getUser: parameter ja_a1_0 collides with a name the engine generates.")]
+    [InlineData("reservedK", "getUser: parameter ja_k0_1 collides with a name the engine generates.")]
     [InlineData("badTable", "connection main: the configured idempotency table name is not a valid identifier.")]
     [InlineData("badDialect", "the configured paging dialect \"nonsense\" is not valid; use \"limit\" or \"offset_fetch\".")]
     [InlineData("keysetWrite", "insertUser: a write query must not declare a keyset.")]
@@ -92,6 +93,9 @@ public sealed class V3ConfigCheckTests
     [InlineData("keysetBadColumn", "listUsers: a keyset column is not a valid identifier.")]
     [InlineData("keysetRepeated", "listUsers: keyset column age is repeated.")]
     [InlineData("keysetBadOrder", "listUsers: keyset column age must declare order asc or desc.")]
+    [InlineData("timeoutZero", "getUser: timeout must be a positive integer in whole seconds.")]
+    [InlineData("timeoutNegative", "getUser: timeout must be a positive integer in whole seconds.")]
+    [InlineData("defaultTimeout", "the configured default query timeout (V3.QueryTimeout) must be a positive integer in whole seconds.")]
     public void OneProblemPerRule(string rule, string expected)
     {
         var problems = Problems(options =>
@@ -156,6 +160,10 @@ public sealed class V3ConfigCheckTests
                     getUser.Sql = "SELECT id FROM users WHERE id = :ja_a1_0";
                     getUser.Params = ["ja_a1_0"];
                     break;
+                case "reservedK":
+                    getUser.Sql = "SELECT id FROM users WHERE id = :ja_k0_1";
+                    getUser.Params = ["ja_k0_1"];
+                    break;
                 case "badTable":
                     options.V3.Connections["main"].IdempotencyTable = "keys; DROP TABLE users";
                     break;
@@ -186,6 +194,15 @@ public sealed class V3ConfigCheckTests
                     break;
                 case "keysetBadOrder":
                     listUsers.Keyset = [new() { Column = "age", Order = "up" }];
+                    break;
+                case "timeoutZero":
+                    getUser.Timeout = 0;
+                    break;
+                case "timeoutNegative":
+                    getUser.Timeout = -5;
+                    break;
+                case "defaultTimeout":
+                    options.V3.QueryTimeout = 0;
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(rule), rule, null);

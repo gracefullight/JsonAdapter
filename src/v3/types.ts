@@ -45,12 +45,22 @@ export interface Page {
 export interface Paged<T> {
   data: T[];
   page: Page;
+  /** The X-Request-Id the server answered with (contract B.8); see MutateResult.requestId. */
+  requestId?: string;
 }
 
 /** The write result. */
 export interface MutateResult {
   affected: number;
   insertId?: number | string;
+  /**
+   * The X-Request-Id the server answered with (contract B.8), read from the
+   * response header. Undefined when the header is not readable — a
+   * cross-origin response must expose it
+   * (`Access-Control-Expose-Headers: X-Request-Id`) for browser code to
+   * read it.
+   */
+  requestId?: string;
   /**
    * True when this result came from a stored idempotency replay: the write
    * did not run again. Present only when the call carried an
@@ -62,6 +72,8 @@ export interface MutateResult {
 /** The upload result. */
 export interface UploadResult {
   file: string;
+  /** The X-Request-Id the server answered with (contract B.8); see MutateResult.requestId. */
+  requestId?: string;
   folder: string;
   size: number;
   url?: string;
@@ -106,6 +118,14 @@ export interface RequestOptions {
   signal?: AbortSignal;
   /** overrides the configured timeout for this call */
   timeout?: number;
+  /**
+   * Request id sent as the `X-Request-Id` header (contract B.8): 1 to 64
+   * characters from `A-Z a-z 0-9 . _ -`. The server echoes a valid value in
+   * the response header (and logs it); any other value is ignored there and
+   * a generated id is used instead. The resolved value is exposed on the
+   * result and on JsonAdapterError as `requestId`.
+   */
+  requestId?: string;
 }
 
 /** Options for a read. */
@@ -169,6 +189,8 @@ export interface UploadOptions {
   /** configured rule group hint */
   type?: string;
   signal?: AbortSignal;
+  /** request id sent as the `X-Request-Id` header (see RequestOptions.requestId) */
+  requestId?: string;
   /** receives loaded/total byte counts when given */
   onProgress?: (progress: {
     loaded: number;

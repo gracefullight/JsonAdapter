@@ -200,10 +200,20 @@ snapshot 격리 수준; SQL Server 등 다른 데이터베이스에서는 기본
 엔드포인트를 설정해야 하며, 그렇지 않으면 `query`, `mutate`, `batch`, `upload`가 이를 설명하는
 `JsonAdapterError`로 reject합니다.
 
-`JsonAdapterError`는 `status`, `code`, `title`, `detail`, `response`를 가집니다.
-non-2xx 응답이면 RFC 9457 problem details 본문에서 이 값들을 채우고, 전송 실패는
-`status` `0`에 `network_error`, `timeout`, `aborted`, `bad_response` 중 하나의
-`code`를 사용합니다.
+`JsonAdapterError`는 `status`, `code`, `title`, `detail`, `requestId`, `response`를
+가집니다. non-2xx 응답이면 RFC 9457 problem details 본문에서 이 값들을 채우고,
+전송 실패는 `status` `0`에 `network_error`, `timeout`, `aborted`, `bad_response`
+중 하나의 `code`를 사용합니다.
+
+모든 v3 응답은 `X-Request-Id` 헤더를 포함하고, 결과와 오류는 이를
+`requestId`로 노출합니다(일반 조회에서는 행 배열에 붙습니다). 어느 호출의
+옵션에든 `requestId`를 넘기면 자신의 값을 보낼 수 있습니다(1~64자,
+`A-Z a-z 0-9 . _ -`): 서버는 유효한 값을 응답 헤더와 해당 요청의 모든 서버
+로그 라인에 그대로 에코하므로 실패한 요청을 로그 줄과 id만으로 매칭할 수
+있고, 그 외 값은 무시하고 생성된 id를 답합니다. 헤더를 읽을 수 없으면
+`requestId`는 `undefined`입니다. 다른 origin인 경우 응답 헤더를
+`Access-Control-Expose-Headers: X-Request-Id`로 노출하고 `X-Request-Id`도
+`X-JA-Version`과 함께 `Access-Control-Allow-Headers`에 허용해야 합니다.
 
 `mutate`/`batch`의 `idempotencyKey` 옵션은 `Idempotency-Key` 헤더를 보냅니다:
 서버가 이미 커밋한 뒤 클라이언트가 시간 초과로 실패했다면, 호출자가 같은 키로
@@ -745,7 +755,9 @@ npm 패키지에는 `dist/`, legacy `json_adapter.js`, `README.md`,
 6. `x-ja-callfrom`, `x-ja-calltime` header 때문에 어댑터가 다른 origin에 있으면
    `Access-Control-Allow-Headers`에 허용되어 있어야 합니다. v3 요청의
    `X-JA-Version`도 마찬가지이며, 다른 origin으로 보내는 키가 있는 쓰기의
-   `Idempotency-Key`도 마찬가지입니다.
+   `Idempotency-Key`도, 자신의 request id를 보낼 때의 `X-Request-Id`도
+   마찬가지입니다. 브라우저 코드에서 응답의 `X-Request-Id`를 읽으려면 사이트가
+   `Access-Control-Expose-Headers: X-Request-Id`로 노출해야 합니다.
 
 7. IE11은 지원하지 않습니다.
 

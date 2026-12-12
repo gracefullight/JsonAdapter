@@ -1,0 +1,40 @@
+{
+  "name": "135-request-id-replay",
+  "description": "An idempotency replay answers with the new request's X-Request-Id (contract B.8), echoing the valid client id of the repeat request.",
+  "state": "seed",
+  "request": {
+    "method": "POST",
+    "headers": {
+      "Idempotency-Key": "conf-order-135",
+      "X-Request-Id": "conf-first-135"
+    },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "repeat": {
+    "method": "POST",
+    "headers": {
+      "Idempotency-Key": "conf-order-135",
+      "X-Request-Id": "conf-replay-135"
+    },
+    "body": {
+      "name": "insertUser",
+      "params": { "name": "eve", "age": 22, "status": "active" }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": { "x-request-id": "conf-first-135" },
+    "body": { "affected": 1, "insertId": 5 }
+  },
+  "expect_repeat": {
+    "status": 200,
+    "headers": {
+      "idempotency-replayed": "true",
+      "x-request-id": "conf-replay-135"
+    },
+    "body": { "affected": 1, "insertId": 5 }
+  }
+}

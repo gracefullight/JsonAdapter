@@ -40,10 +40,22 @@ public final class HttpSupport {
     }
 
     public static void writeJson(HttpServletResponse response, int status, Map<String, Object> body) throws IOException {
+        writeJson(response, status, body, null);
+    }
+
+    /**
+     * Writes a v3 success response. When {@code requestId} is set it rides
+     * the X-Request-Id response header (contract B.8); the v2 writer never
+     * passes one, so v2 responses stay untouched.
+     */
+    public static void writeJson(HttpServletResponse response, int status, Map<String, Object> body, String requestId) throws IOException {
         response.setStatus(status);
         response.setContentType("application/json; charset=utf-8");
         response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("Cache-Control", "no-store");
+        if (requestId != null && !requestId.isBlank()) {
+            response.setHeader("X-Request-Id", requestId);
+        }
         try (PrintWriter writer = response.getWriter()) {
             writer.write(MAPPER.writeValueAsString(body));
         }
@@ -54,10 +66,18 @@ public final class HttpSupport {
     }
 
     public static void writeProblem(HttpServletResponse response, int status, String code, String title, String detail, Integer step) throws IOException {
+        writeProblem(response, status, code, title, detail, step, null);
+    }
+
+    /** A v3 problem response; {@code requestId} (contract B.8) rides the X-Request-Id header when set. */
+    public static void writeProblem(HttpServletResponse response, int status, String code, String title, String detail, Integer step, String requestId) throws IOException {
         response.setStatus(status);
         response.setContentType("application/problem+json; charset=utf-8");
         response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("Cache-Control", "no-store");
+        if (requestId != null && !requestId.isBlank()) {
+            response.setHeader("X-Request-Id", requestId);
+        }
         Map<String, Object> body = problemBody(code, title, status, detail, step);
         try (PrintWriter writer = response.getWriter()) {
             writer.write(MAPPER.writeValueAsString(body));
@@ -95,10 +115,19 @@ public final class HttpSupport {
     }
 
     public static void log(AdapterConfig config, String message, String detail) {
+        log(config, message, detail, null);
+    }
+
+    /**
+     * Logs with the v3 request id (contract B.8) when one is set, so a
+     * failed client request matches its server log lines by the id alone.
+     */
+    public static void log(AdapterConfig config, String message, String detail, String requestId) {
+        String prefix = requestId == null || requestId.isBlank() ? "" : "request_id=" + requestId + " ";
         if (detail == null || detail.isBlank()) {
-            LOG.warning(message);
+            LOG.warning(prefix + message);
         } else {
-            LOG.log(Level.WARNING, message + " :: " + detail);
+            LOG.log(Level.WARNING, prefix + message + " :: " + detail);
         }
     }
 

@@ -38,8 +38,11 @@ function ja_handle_upload(array $config, array $files, array $post, bool $realUp
  *
  * @return array{0: int, 1: array, 2?: string}
  */
-function ja_handle_upload_v3(array $config, array $files, array $post, bool $realUpload = true, ?string $idempotencyKey = null): array
+function ja_handle_upload_v3(array $config, array $files, array $post, bool $realUpload = true, ?string $idempotencyKey = null, ?string $requestIdHeader = null): array
 {
+    // The request id (contract B.8): resolved once, before anything runs,
+    // and carried by every response header and log line of this request.
+    ja_set_request_id(ja_resolve_request_id($requestIdHeader));
     try {
         // Idempotency is supported for writes and batches only (contract
         // B.2.4): an upload carrying the header is refused before auth runs.
@@ -56,19 +59,21 @@ function ja_handle_upload_v3(array $config, array $files, array $post, bool $rea
             ja_v3_record_upload($config, $tracking, $data, $post);
             ja_v3_sweep_uploads($config, $tracking);
         }
-        return [201, $data];
+        return ja_v3_with_request_id([201, $data]);
     } catch (JaV3Problem $e) {
         ja_log($config, 'v3 upload refused: ' . $e->errorCode, $e->getMessage());
-        return [$e->status, ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage()), 'application/problem+json; charset=utf-8'];
+        return ja_v3_with_request_id([$e->status, ja_v3_error_body($config, $e->title, $e->status, $e->errorCode, $e->getMessage()), 'application/problem+json; charset=utf-8']);
     } catch (JaError $e) {
         ja_log($config, 'v3 upload refused: ' . $e->clientMessage, $e->logDetail);
         [$status, $code, $title] = ja_v3_upload_error($e);
-        return [$status, ja_v3_error_body($config, $title, $status, $code, $e->logDetail), 'application/problem+json; charset=utf-8'];
+        return ja_v3_with_request_id([$status, ja_v3_error_body($config, $title, $status, $code, $e->logDetail), 'application/problem+json; charset=utf-8']);
     } catch (Throwable $e) {
         $detail = get_class($e) . ': ' . $e->getMessage();
         ja_log($config, 'v3 upload failed', $detail);
         $body = ja_v3_error_body($config, 'Server error', 500, 'server_error', $detail);
-        return [500, $body, 'application/problem+json; charset=utf-8'];
+        return ja_v3_with_request_id([500, $body, 'application/problem+json; charset=utf-8']);
+    } finally {
+        ja_clear_request_id();
     }
 }
 

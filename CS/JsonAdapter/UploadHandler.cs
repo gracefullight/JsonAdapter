@@ -41,26 +41,28 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
     public async Task<JaV3Response> HandleV3Async(HttpContext http, CancellationToken cancellationToken)
     {
         var ip = http.Connection.RemoteIpAddress?.ToString();
+        // The request id (contract B.8): resolved once, before anything runs.
+        var requestId = JaRequestId.ResolveFor(http);
         try
         {
-            var data = await RunAsync(http, isV3: true, cancellationToken);
-            return new JaV3Response(201, data, IsProblem: false);
+            var data = await RunAsync(http, isV3: true, cancellationToken, requestId);
+            return new JaV3Response(201, data, IsProblem: false) { RequestId = requestId };
         }
         catch (JaError e)
         {
-            logger.Event(config, ip, "upload refused: " + e.ClientMessage, e.LogDetail);
+            logger.Event(config, ip, "upload refused: " + e.ClientMessage, e.LogDetail, requestId);
             var (status, code) = JaProblem.OfError(e);
-            return new JaV3Response(status, JaProblem.Body(status, code, e.LogDetail, config.Debug), IsProblem: true);
+            return new JaV3Response(status, JaProblem.Body(status, code, e.LogDetail, config.Debug), IsProblem: true) { RequestId = requestId };
         }
         catch (Exception e)
         {
             var detail = e.GetType().Name + ": " + e.Message;
-            logger.Event(config, ip, "upload failed", detail);
-            return new JaV3Response(500, JaProblem.Body(500, "server_error", detail, config.Debug), IsProblem: true);
+            logger.Event(config, ip, "upload failed", detail, requestId);
+            return new JaV3Response(500, JaProblem.Body(500, "server_error", detail, config.Debug), IsProblem: true) { RequestId = requestId };
         }
     }
 
-    private async Task<Dictionary<string, object?>> RunAsync(HttpContext http, bool isV3, CancellationToken cancellationToken)
+    private async Task<Dictionary<string, object?>> RunAsync(HttpContext http, bool isV3, CancellationToken cancellationToken, string? requestId = null)
     {
         // Idempotency is supported for writes and batches only (contract
         // B.2.4): a v3 upload carrying the header is refused before auth runs.
@@ -87,7 +89,7 @@ public sealed class UploadHandler(JsonAdapterOptions config, IJsonAdapterAuth? a
                 // Go through the outcome form (which wraps AuthorizeV3Async
                 // by default) so a hook supplying server values is honoured
                 // here too, exactly as on the query paths.
-                var outcome = await auth.AuthorizeV3OutcomeAsync(new JsonAdapterAuthContext { Method = "POST", IsWrite = true, Http = http, Operation = "upload" }, cancellationToken);
+                var outcome = await auth.AuthorizeV3OutcomeAsync(new JsonAdapterAuthContext { Method = "POST", IsWrite = true, Http = http, Operation = "upload", RequestId = requestId }, cancellationToken);
                 verdict = outcome.Result;
             }
             catch (Exception e)

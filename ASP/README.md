@@ -188,6 +188,25 @@ same clock, e.g. deleting rows older than seven local days. Cross-origin,
 allow the header in `Access-Control-Allow-Headers` wherever
 `X-JA-Version` is allowed. See contract B.2.4.
 
+- Query time limits (contract B.3.1): wrap a query definition in
+  `JaV3QueryTimeout(def, seconds)` to bound each of its statements, or set
+  the top-level `query_timeout` config entry for one default; a query's own
+  value wins and unset means no limit. The limit is applied per statement as
+  ADO `Command.CommandTimeout` (a paged read's COUNT and page query each get
+  it; bookkeeping statements never carry it). A statement ADO reports as
+  stopped answers `504 timeout` (title `Query timeout`; a batch timeout
+  rolls back and carries `step`, a batch-read timeout fails only that
+  entry). Recognised signals (ADO): error `-2`, or the "timeout expired" /
+  "execution timeout" wording; SQL Server error 105 is a syntax error and
+  never matches. Anything else stays `500`. The
+  configuration check requires positive whole seconds.
+- Every v3 response carries `X-Request-Id` (contract B.8): a request header
+  of 1 to 64 characters from `A-Z a-z 0-9 . _ -` is echoed, anything else
+  generates a random id. The same id appears in every log line and in the
+  auth hook context (`request_id`); bodies gain no field and v2 is untouched.
+  Cross-origin, expose it through `Access-Control-Expose-Headers:
+  X-Request-Id` and allow the request header through
+  `Access-Control-Allow-Headers`.
 Upload tracking (contract B.9) is opt-in: set `tracking_connection`,
 `tracking_table` (and optionally `tracking_ttl_hours`) on the uploads
 dictionary (or a `tracking` sub-dictionary with `connection`, `table`,

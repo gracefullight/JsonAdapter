@@ -205,6 +205,25 @@ POST /upload.php            (multipart/form-data, X-JA-Version: 3)
 - Method/kind mismatches are `405`, unknown names `404`, non-JSON write bodies `415`.
 - A `{ "batch": [ step, ... ] }` POST body runs 1 to 50 write steps in ONE JDBC transaction on one connection (`setAutoCommit(false)`, commit or rollback on every path): the auth hook runs for every step and every step's parameters are validated before the transaction starts. A step may declare `expect: { "affected": n }` (a mismatch rolls the batch back with `409 batch_failed`), and a parameter value may be `{ "$insertId": k }` to bind an earlier step's insert id (the only object allowed as a parameter value, and only inside a batch). Every batch failure tied to one step carries its zero-based index in a `step` field; success answers `{ "results": [ { "affected": 1, ... }, ... ] }`. Statements that commit implicitly (for example MySQL DDL) cannot be rolled back. See contract B.2.3.
 - A write or batch `POST` may carry an `Idempotency-Key: <key>` header (1 to 128 visible ASCII characters; anything else is `400 bad_request`). Name the host's idempotency table in that host's config (`idempotency_table` on the host entry; a properties config uses `host.idempotency_table`) — the site creates the table (key primary key, request fingerprint, stored response body, created-at; see contract B.2.4 for the CREATE TABLE examples and a cleanup statement to schedule), and the adapter never creates or cleans it. The key row commits or rolls back with the write on the same connection: a repeat with the same fingerprint answers the stored body with `Idempotency-Replayed: true` and runs nothing (auth still runs first), a different fingerprint is `409 idempotency_mismatch`, a key whose first request is still running is `409 idempotency_in_progress`, and a keyed request whose connection names no table is `400 bad_request`. Reads ignore the header; uploads carrying it are `400 bad_request`. Cross-origin, allow the header in `Access-Control-Allow-Headers` wherever `X-JA-Version` is allowed. See contract B.2.4.
+- Query time limits (contract B.3.1): a query may declare `timeout` (whole
+  seconds) and the top-level `queryTimeout` sets one default for all v3
+  queries; a query's own value wins and unset means no limit. The limit is
+  applied per statement as `Statement.setQueryTimeout` (a paged read's COUNT and page
+  query each get it; bookkeeping statements never carry it). A statement the
+  driver reports as stopped answers `504 timeout` (title `Query timeout`;
+  a batch timeout rolls back and carries `step`, a batch-read timeout fails
+  only that entry). Recognised signals (JDBC): `java.sql.SQLTimeoutException`
+  anywhere in the chain, SQLState `57014`, `HYT00` or `HY008`, or MySQL
+  vendor error `3024`; SQL Server error 105 is a syntax error and never
+  matches. Anything else stays `500`. The configuration check requires
+  positive integers.
+- Every v3 response carries `X-Request-Id` (contract B.8): a request header
+  of 1 to 64 characters from `A-Z a-z 0-9 . _ -` is echoed, anything else
+  generates a random id. The same id appears in every log line and in the
+  auth hook context (`requestId`); bodies gain no field and v2 is untouched.
+  Cross-origin, expose it through `Access-Control-Expose-Headers:
+  X-Request-Id` and allow the request header through
+  `Access-Control-Allow-Headers`.
 - Upload tracking (contract B.9) is opt-in: set `uploads.tracking` (`connection`, `table`, optional `ttl_hours`; a properties config uses `uploads.tracking.connection` / `.table` / `.ttl_hours`) — the site creates the table (path primary key, `claimed` as an integer 0/1 flag, created-at; see contract B.9.1 for the CREATE TABLE examples) and the adapter never creates it. A tracked v3 upload inserts its row before answering `201` (a failed insert deletes the file and answers `500`) and the body gains `path` (`<folder>/<file>`); a write or batch body `"uploads": ["<path>", ...]` (1 to 50) claims those rows inside its transaction — an unknown or already-claimed path rolls everything back with `409 upload_unclaimed`, and `uploads` without tracking for the write's connection is `400 bad_request`. Each v3 upload also sweeps unclaimed files older than the TTL (24 hours by default; at most once per hour via a static, at most 100 per sweep) without ever failing the upload. Without `uploads.tracking` nothing changes.
 
 Errors are RFC 9457 problem details with `Content-Type: application/problem+json; charset=utf-8` and a stable `code` (`bad_request`, `unauthenticated`, `forbidden`, `unknown_query`, `wrong_method`, `batch_failed`, `too_large`, `unsupported_type`, `server_error`). The `detail` field is present only when `debug` is on. Every response carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.

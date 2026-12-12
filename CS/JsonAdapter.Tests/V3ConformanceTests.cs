@@ -164,6 +164,18 @@ public sealed class V3ConformanceTests
             {
                 foreach (var (name, value) in expectedHeaders)
                 {
+                    // A {"$matcher":"requestId"} expectation (contract B.8):
+                    // the generated id is present and matches the documented
+                    // shape, never an exact value.
+                    if (value is JsonObject matcher && (string?)matcher["$matcher"] == "requestId")
+                    {
+                        string? generated = response.Headers.TryGetValues(name, out var gv) ? gv.FirstOrDefault() : null;
+                        if (generated is null || !System.Text.RegularExpressions.Regex.IsMatch(generated, "^[A-Za-z0-9._-]{1,64}$"))
+                        {
+                            failures.Add($"{fileName} ({label}): header {name} '{generated}', expected a generated request id");
+                        }
+                        continue;
+                    }
                     string? actual = name.Equals("content-type", StringComparison.OrdinalIgnoreCase)
                         ? response.Content.Headers.ContentType?.ToString()
                         : name.Equals("cache-control", StringComparison.OrdinalIgnoreCase)
@@ -403,6 +415,10 @@ public sealed class V3ConformanceTests
                     config[$"{prefix}:Keyset:{i}:Column"] = (string?)entry["column"];
                     config[$"{prefix}:Keyset:{i}:Order"] = (string?)entry["order"];
                 }
+            }
+            if (q["timeout"] is not null)
+            {
+                config[$"{prefix}:Timeout"] = q["timeout"]!.ToString();
             }
         }
 

@@ -1,5 +1,10 @@
 import type { ProblemDetails } from './error';
-import { errorResponse, problemError, transportError } from './error';
+import {
+  errorResponse,
+  problemError,
+  responseRequestId,
+  transportError,
+} from './error';
 import {
   credentialsMode,
   defaultTimeout,
@@ -10,6 +15,23 @@ import {
 /** Every v3 request carries this header. */
 export const VERSION_HEADER = { 'X-JA-Version': '3' };
 
+/** The request-id header name, both directions (contract B.8). */
+export const REQUEST_ID_HEADER = 'X-Request-Id';
+
+/**
+ * The X-Request-Id header for a caller-supplied request id, or undefined
+ * when the call carries none. The server validates the shape (1 to 64
+ * characters from `A-Z a-z 0-9 . _ -`): anything else is ignored there and
+ * a generated id answers instead (contract B.8).
+ */
+export function requestIdHeaders(
+  requestId: string | undefined,
+): Record<string, string> | undefined {
+  return requestId === undefined
+    ? undefined
+    : { [REQUEST_ID_HEADER]: requestId };
+}
+
 /**
  * sendWithReplay result: the parsed body plus whether the response was an
  * idempotency replay (the `Idempotency-Replayed: true` response header,
@@ -18,6 +40,11 @@ export const VERSION_HEADER = { 'X-JA-Version': '3' };
 export interface SendResult<T> {
   body: T;
   replayed: boolean;
+  /**
+   * The X-Request-Id the server answered with (contract B.8), read from the
+   * response header; undefined when the header is not readable.
+   */
+  requestId?: string;
 }
 
 interface TransportOptions {
@@ -29,6 +56,8 @@ interface TransportOptions {
   timeout?: number;
   /** extra per-request headers (e.g. upload-specific ones) */
   headers?: Record<string, string>;
+  /** caller-supplied request id (contract B.8), sent as X-Request-Id */
+  requestId?: string;
 }
 
 /**
@@ -54,6 +83,7 @@ export async function sendWithReplay<T>(
     ...VERSION_HEADER,
     ...(await resolveHeaders()),
     ...(options.headers || {}),
+    ...requestIdHeaders(options.requestId),
   };
   if (options.contentType) {
     headers['Content-Type'] = options.contentType;
@@ -138,7 +168,11 @@ export async function sendWithReplay<T>(
 
   const replayed = response.headers?.get('Idempotency-Replayed') === 'true';
   try {
-    return { body: (await response.json()) as T, replayed };
+    return {
+      body: (await response.json()) as T,
+      replayed,
+      requestId: responseRequestId(response),
+    };
   } catch (error) {
     if (timedOut) {
       throw timeoutError(error);

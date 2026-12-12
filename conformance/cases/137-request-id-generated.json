@@ -1,0 +1,16 @@
+{
+  "name": "137-request-id-generated",
+  "description": "Without an X-Request-Id header the server generates one matching the documented shape (contract B.8).",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "query": { "name": "getUser", "params": { "id": 2 } }
+  },
+  "expect": {
+    "status": 200,
+    "headers": { "x-request-id": { "$matcher": "requestId" } },
+    "body": {
+      "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+    }
+  }
+}

@@ -203,6 +203,9 @@ final class V3ConformanceTest extends TestCase
             if (!empty($query['keyset'])) {
                 $def['keyset'] = $query['keyset'];
             }
+            if (isset($query['timeout'])) {
+                $def['timeout'] = $query['timeout'];
+            }
             $queries[$name] = $def;
         }
 
@@ -306,6 +309,13 @@ final class V3ConformanceTest extends TestCase
                 if ($name === 'x-content-type-options') {
                     $actual = 'nosniff';
                 }
+                if (is_array($value) && ($value['$matcher'] ?? '') === 'requestId') {
+                    // The generated request id (contract B.8): present and
+                    // matching the documented shape, never an exact value.
+                    self::assertIsString($actual, $label . ': header ' . $name);
+                    self::assertMatchesRegularExpression('/^[A-Za-z0-9._-]{1,64}$/', $actual, $label . ': header ' . $name);
+                    continue;
+                }
                 self::assertSame($value, $actual, $label . ': header ' . $name);
             }
         }
@@ -358,15 +368,16 @@ final class V3ConformanceTest extends TestCase
             }
 
             $key = $headers['Idempotency-Key'] ?? null;
+            $requestId = $headers['X-Request-Id'] ?? null;
             if ($method === 'GET') {
                 $query = $this->buildQuery($request);
-                [$status, $body, $contentType, $extra] = ja_handle_query_v3($config, $method, $query) + [2 => 'application/json; charset=utf-8', 3 => []];
+                [$status, $body, $contentType, $extra] = ja_handle_query_v3($config, $method, $query, null, null, null, $requestId !== null ? (string) $requestId : null) + [2 => 'application/json; charset=utf-8', 3 => []];
                 return [$status, $body, $contentType, $this->lowercaseHeaders($extra)];
             }
 
             $rawBody = json_encode($request['body'] ?? new stdClass());
             $contentType = $headers['Content-Type'] ?? 'application/json; charset=utf-8';
-            [$status, $body, $responseType, $extra] = ja_handle_query_v3($config, $method, [], $rawBody, $contentType, $key !== null ? (string) $key : null) + [2 => 'application/json; charset=utf-8', 3 => []];
+            [$status, $body, $responseType, $extra] = ja_handle_query_v3($config, $method, [], $rawBody, $contentType, $key !== null ? (string) $key : null, $requestId !== null ? (string) $requestId : null) + [2 => 'application/json; charset=utf-8', 3 => []];
             return [$status, $body, $responseType, $this->lowercaseHeaders($extra)];
         } finally {
             if ($previousHeaders === null) {
@@ -445,8 +456,9 @@ final class V3ConformanceTest extends TestCase
             }
             [$files, $tmpFiles] = $this->uploadFiles($upload['file'] ?? null);
             if ($version === 'v3') {
-                [$status, $body, $contentType] = ja_handle_upload_v3($config, $files, $post, false, $key !== null ? (string) $key : null) + [2 => 'application/json; charset=utf-8'];
-                return [$status, $body, $contentType, []];
+                $requestId = $headers['X-Request-Id'] ?? null;
+                [$status, $body, $contentType, $extra] = ja_handle_upload_v3($config, $files, $post, false, $key !== null ? (string) $key : null, $requestId !== null ? (string) $requestId : null) + [2 => 'application/json; charset=utf-8', 3 => []];
+                return [$status, $body, $contentType, $this->lowercaseHeaders($extra)];
             }
             [$status, $body] = ja_handle_upload($config, $files, $post, false);
             return [$status, $body, 'application/json; charset=utf-8', []];

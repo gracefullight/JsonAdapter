@@ -1,0 +1,17 @@
+{
+  "name": "136-request-id-invalid",
+  "description": "An invalid X-Request-Id header value is ignored and replaced by a generated id matching the documented shape (contract B.8).",
+  "state": "seed",
+  "request": {
+    "method": "GET",
+    "headers": { "X-Request-Id": "not a valid id/with spaces!" },
+    "query": { "name": "getUser", "params": { "id": 2 } }
+  },
+  "expect": {
+    "status": 200,
+    "headers": { "x-request-id": { "$matcher": "requestId" } },
+    "body": {
+      "data": [{ "id": 2, "name": "bob", "age": 40, "status": "active" }]
+    }
+  }
+}

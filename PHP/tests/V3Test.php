@@ -1789,6 +1789,115 @@ final class V3Test extends TestCase
         self::assertSame(400, $status);
         self::assertSame('bad_request', $body['code']);
     }
+
+    // -- query time limits and request ids (contract B.3.1/B.8) -------------
+
+    public function testTimeoutErrorClassification(): void
+    {
+        // pgsql statement_timeout: SQLSTATE 57014.
+        $pgsql = new PDOException('canceling statement due to statement timeout');
+        $pgsql->errorInfo = ['57014', 0, 'canceling statement due to statement timeout'];
+        self::assertTrue(ja_v3_is_timeout_error($pgsql));
+
+        // MySQL MAX_EXECUTION_TIME expiry: error 3024 / HY000.
+        $mysql = new PDOException('Query execution was interrupted, maximum statement execution time exceeded');
+        $mysql->errorInfo = ['HY000', 3024, 'Query execution was interrupted'];
+        self::assertTrue(ja_v3_is_timeout_error($mysql));
+
+        // sqlsrv "Query timeout expired": SQLSTATE HYT00.
+        $sqlsrv = new PDOException('Query timeout expired');
+        $sqlsrv->errorInfo = ['HYT00', 0, 'Query timeout expired'];
+        self::assertTrue(ja_v3_is_timeout_error($sqlsrv));
+
+        // SQL Server error 105 is "Unclosed quotation mark" -- a syntax
+        // error, never a timeout.
+        $sql105 = new PDOException('Unclosed quotation mark after the character string');
+        $sql105->errorInfo = ['HY000', 105, "Unclosed quotation mark after the character string ''."];
+        self::assertFalse(ja_v3_is_timeout_error($sql105));
+
+        // An ordinary failure is never a timeout.
+        $other = new PDOException('no such table: users');
+        $other->errorInfo = ['42S02', 1146, 'Table does not exist'];
+        self::assertFalse(ja_v3_is_timeout_error($other));
+
+        self::assertTrue(ja_v3_timeout_supported_driver('pgsql'));
+        self::assertTrue(ja_v3_timeout_supported_driver('MySQL'));
+        self::assertTrue(ja_v3_timeout_supported_driver('sqlsrv'));
+        self::assertFalse(ja_v3_timeout_supported_driver('sqlite'));
+        self::assertFalse(ja_v3_timeout_supported_driver('oci'));
+    }
+
+    public function testTimeoutStatementText(): void
+    {
+        // pgsql: bare milliseconds, no quoting (an unquoted unit suffix
+        // such as 30s is a syntax error in PostgreSQL).
+        self::assertSame('SET LOCAL statement_timeout = 30000', ja_v3_timeout_statement('pgsql', 30, 'select'));
+        self::assertSame('SET LOCAL statement_timeout = 1000', ja_v3_timeout_statement('PgSQL', 1, 'update'));
+        // mysql: SELECTs only, milliseconds.
+        self::assertSame('SET SESSION MAX_EXECUTION_TIME = 30000', ja_v3_timeout_statement('mysql', 30, 'select'));
+        self::assertNull(ja_v3_timeout_statement('mysql', 30, 'update'));
+        self::assertNull(ja_v3_timeout_statement('mysql', 30, ''));
+        // sqlsrv: no SQL statement (the query-timeout attribute carries it).
+        self::assertNull(ja_v3_timeout_statement('sqlsrv', 30, 'select'));
+        // sqlite and unknown drivers: nothing is enforced.
+        self::assertNull(ja_v3_timeout_statement('sqlite', 30, 'select'));
+        self::assertNull(ja_v3_timeout_statement('oci', 30, 'select'));
+        self::assertNull(ja_v3_timeout_statement('', 30, 'select'));
+    }
+
+    public function testTimeoutResolution(): void
+    {
+        $queryDef = ['timeout' => 7];
+        self::assertSame(7, ja_v3_query_timeout($this->config(), $queryDef));
+
+        $config = $this->config();
+        $config['v3']['query_timeout'] = 30;
+        self::assertSame(30, ja_v3_query_timeout($config, []));
+        self::assertSame(7, ja_v3_query_timeout($config, $queryDef));
+
+        // Invalid configured values are treated as unset at request time.
+        self::assertNull(ja_v3_query_timeout($this->config(), ['timeout' => 0]));
+        self::assertNull(ja_v3_query_timeout($this->config(), ['timeout' => -1]));
+        self::assertNull(ja_v3_query_timeout($this->config(), ['timeout' => 'soon']));
+        self::assertSame(5, ja_v3_query_timeout($this->config(), ['timeout' => '5']));
+    }
+
+    public function testQueryWithTimeoutStillRuns(): void
+    {
+        // sqlite enforces nothing (documented), so a configured limit must
+        // not change the answer.
+        $config = $this->config();
+        $config['v3']['queries']['getUser']['timeout'] = 30;
+        [$status, $body, , $extra] = ja_handle_query_v3($config, 'GET', ['name' => 'getUser', 'params' => '{"id":2}'], null, null, null, 'php-timeout-1');
+        self::assertSame(200, $status);
+        self::assertSame('bob', $body['data'][0]['name']);
+        self::assertSame('php-timeout-1', $extra['X-Request-Id']);
+    }
+
+    public function testRequestIdEchoAndGeneration(): void
+    {
+        $config = $this->config();
+        [, , , $extra] = ja_handle_query_v3($config, 'GET', ['name' => 'getUser', 'params' => '{"id":2}'], null, null, null, 'valid.id_1-2');
+        self::assertSame('valid.id_1-2', $extra['X-Request-Id']);
+
+        [, , , $extra] = ja_handle_query_v3($config, 'GET', ['name' => 'getUser', 'params' => '{"id":2}'], null, null, null, 'has spaces!');
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $extra['X-Request-Id']);
+
+        [, , , $extra] = ja_handle_query_v3($config, 'GET', ['name' => 'getUser', 'params' => '{"id":2}']);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $extra['X-Request-Id']);
+    }
+
+    public function testRequestIdReachesTheAuthHookContext(): void
+    {
+        $seen = null;
+        $config = $this->config();
+        $config['auth'] = ['hook' => static function (array $context) use (&$seen): bool {
+            $seen = $context['request_id'] ?? null;
+            return true;
+        }];
+        ja_handle_query_v3($config, 'GET', ['name' => 'getUser', 'params' => '{"id":2}'], null, null, null, 'hook-ctx-1');
+        self::assertSame('hook-ctx-1', $seen);
+    }
 }
 
 /**
