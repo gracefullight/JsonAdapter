@@ -245,10 +245,13 @@ Function JaV3FingerprintStep(nameValue, paramsObj, serverParams, queryDef, expec
     If paramsObj Is Nothing Then
         step.Add "params", Server.CreateObject("Scripting.Dictionary")
     Else
-        JaAssign step("params"), paramsObj
+        ' JaDictSet, not JaAssign: a Dictionary item passed ByRef is a
+        ' temporary copy, so the assignment would be lost and every
+        ' fingerprint would encode Empty (contract B.2.4).
+        JaDictSet step, "params", paramsObj
     End If
     If hasExpect Then
-        JaAssign step("expect"), expectObj
+        JaDictSet step, "expect", expectObj
     Else
         step.Add "expect", Null
     End If
@@ -261,7 +264,7 @@ Function JaV3FingerprintStep(nameValue, paramsObj, serverParams, queryDef, expec
                 For i = 0 To UBound(declared)
                     serverName = CStr(declared(i))
                     If serverParams.Exists(serverName) Then
-                        JaAssign serverNames(serverName), serverParams(serverName)
+                        JaDictSet serverNames, serverName, serverParams(serverName)
                     End If
                 Next
             End If
@@ -375,18 +378,26 @@ Function JaV3CanonicalText(stepsArray)
     JaV3CanonicalText = text
 End Function
 
-' The created_at value for a new key row: UTC text. Sites whose database
-' parses the configured column type handle the same text (see B.2.4).
+' The created_at value for a new key row: "YYYY-MM-DD HH:MM:SS" text, the
+' same shape the other adapters write. Classic ASP has no reliable UTC
+' clock (Now() is the server's local time), so this is LOCAL time; sites
+' must compare cleanup windows against the same clock (see ASP/README.md).
 Function JaV3IdempotencyCreatedAt()
-    JaV3IdempotencyCreatedAt = JaIsoNowUtc()
+    Dim d
+    d = Now()
+    JaV3IdempotencyCreatedAt = Year(d) & "-" & Right("0" & Month(d), 2) & "-" & Right("0" & Day(d), 2) & _
+        " " & Right("0" & Hour(d), 2) & ":" & Right("0" & Minute(d), 2) & ":" & Right("0" & Second(d), 2)
 End Function
 
 ' Inserts the key row (body NULL) on conn, inside the caller's transaction.
-' Returns True on success; on failure Err is left set for the caller and
-' False is returned (the caller rolls back and looks the key up).
-Function JaV3InsertIdempotencyKey(conn, tableValue, keyValue, fingerprint)
+' Returns True on success. On failure it returns False and sets errorText
+' to the insert's own error: the caller rolls back (which has an error of
+' its own, usually empty) before resolving by lookup, so the text must be
+' captured here, before any RollbackTrans can shadow it.
+Function JaV3InsertIdempotencyKey(conn, tableValue, keyValue, fingerprint, ByRef errorText)
     Dim cmd
     JaV3InsertIdempotencyKey = False
+    errorText = ""
     Set cmd = Server.CreateObject("ADODB.Command")
     cmd.ActiveConnection = conn
     cmd.CommandType = 1 ' adCmdText
@@ -397,6 +408,7 @@ Function JaV3InsertIdempotencyKey(conn, tableValue, keyValue, fingerprint)
     On Error Resume Next
     cmd.Execute
     If Err.Number <> 0 Then
+        errorText = Err.Description
         Err.Clear
         Set cmd = Nothing
         On Error GoTo 0
@@ -632,15 +644,14 @@ Function JaV3RunWrite(config, name, paramsObj)
     On Error GoTo 0
     inTrans = True
 
-    If Not JaV3InsertIdempotencyKey(conn, idemTable, JaIdempotencyKey(), fingerprint) Then
+    Dim insertErrText
+    If Not JaV3InsertIdempotencyKey(conn, idemTable, JaIdempotencyKey(), fingerprint, insertErrText) Then
         On Error Resume Next
         conn.RollbackTrans
-        Dim insertErr
-        insertErr = CStr(Err.Description)
         Err.Clear
         On Error GoTo 0
         inTrans = False
-        Set resolveRes = JaV3ResolveIdempotency(conn, idemTable, JaIdempotencyKey(), fingerprint, insertErr)
+        Set resolveRes = JaV3ResolveIdempotency(conn, idemTable, JaIdempotencyKey(), fingerprint, insertErrText)
         conn.Close
         Set conn = Nothing
         If CStr(resolveRes("kind")) = "replay" Then
@@ -946,15 +957,14 @@ Function JaV3RunBatch(config, batchValue)
     Dim batchResolve
     If Not failed Then
         If idemPresent Then
-            If Not JaV3InsertIdempotencyKey(conn, idemTable, JaIdempotencyKey(), batchFingerprint) Then
+            Dim batchInsertErrText
+            If Not JaV3InsertIdempotencyKey(conn, idemTable, JaIdempotencyKey(), batchFingerprint, batchInsertErrText) Then
                 On Error Resume Next
                 conn.RollbackTrans
-                Dim batchInsertErr
-                batchInsertErr = CStr(Err.Description)
                 Err.Clear
                 On Error GoTo 0
                 inTrans = False
-                Set batchResolve = JaV3ResolveIdempotency(conn, idemTable, JaIdempotencyKey(), batchFingerprint, batchInsertErr)
+                Set batchResolve = JaV3ResolveIdempotency(conn, idemTable, JaIdempotencyKey(), batchFingerprint, batchInsertErrText)
                 conn.Close
                 Set conn = Nothing
                 If CStr(batchResolve("kind")) = "replay" Then

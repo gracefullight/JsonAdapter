@@ -197,6 +197,79 @@ if "JaIdempotencyKeyPresent" not in upload_v3_text:
 check(config_path, "Function JaV3ConnectionDef", "JaV3ConnectionDef config helper")
 check(config_path, "ja_idempotency_keys", "example idempotency table")
 
+# JaAssign takes its target ByRef, so passing a Dictionary item
+# (dict("key")) through it assigns into a temporary copy and the write is
+# lost (the read only auto-creates the key with Empty): a JaAssign into a
+# Dictionary silently drops the value. Array-element writes (arr(i)) are
+# fine -- an array variable IS the collection, so items(i) is a true
+# reference -- but they are allowlisted explicitly below so a new one is a
+# deliberate act. Writing into a Dictionary must use JaDictSet (or a direct
+# Set d(k) = obj / d(k) = value), which assigns into the Dictionary itself.
+JAASSIGN_ARRAY_ALLOWLIST = {
+    ("inc/ja_json.asp", "JaAssign items(count), val"),
+    ("inc/ja_db_helpers.asp", "JaAssign arr(i), dict(CStr(i))"),
+    ("inc/ja_request.asp", "JaAssign arr(i), value(CStr(i))"),
+}
+for base, _, names in os.walk(ROOT):
+    for name in sorted(names):
+        if not name.endswith(".asp"):
+            continue
+        path = os.path.join(base, name)
+        rel = os.path.relpath(path, ROOT)
+        for lineno, line in enumerate(read_text(path).splitlines(), 1):
+            code = re.sub(r'"(?:[^"]|"")*"', '""', line)
+            code = code.split("'", 1)[0]
+            match = re.search(r"\bJaAssign\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", code, re.I)
+            if not match:
+                continue
+            if (rel, line.strip()) in JAASSIGN_ARRAY_ALLOWLIST:
+                continue
+            BAD.append(
+                path + ":" + str(lineno) + ": JaAssign into " + match.group(1)
+                + "(...) passes a snapshot, not a reference; assign into the "
+                "Dictionary directly (JaDictSet), or allowlist an array-element write"
+            )
+
+http_path = os.path.join(ROOT, "inc", "ja_http.asp")
+check(http_path, "Sub JaDictSet", "JaDictSet helper for Dictionary writes")
+for fn in ("JaV3FingerprintStep",):
+    fp_match = re.search(r"(?:Function|Sub) " + fn + r".*?End (?:Function|Sub)", v3_text, re.S)
+    if not fp_match:
+        BAD.append(v3_path + ": " + fn + " not found")
+    else:
+        fp_body = fp_match.group(0)
+        for needle, why in (
+            ('JaDictSet step, "params"', "the fingerprint must store the client parameters (ByRef Dictionary writes are lost)"),
+            ('JaDictSet step, "expect"', "the fingerprint must store the expectation"),
+            ("JaDictSet serverNames, serverName", "the fingerprint must store the bound server values"),
+        ):
+            if needle not in fp_body:
+                BAD.append(v3_path + ": " + fn + ": " + why + ": " + needle)
+# The canonical encoding must keep params, expect and server values visible:
+# two steps differing only in those fields must produce different text. This
+# is expressed statically: the scalar branches tag and length-prefix values,
+# the string branch embeds the value, and the object branch recurses into
+# every entry -- so a params/expect/server difference cannot collapse.
+for needle, why in (
+    ('outText = outText & "s:" & CStr(Len(text)) & ":" & text & ";"', "string values must be length-prefixed with their content (a params difference must change the text)"),
+    ('outText = outText & "d:"', "numbers must be tagged (a params difference must change the text)"),
+    ("JaV3CanonicalAppend entryVal, outText", "object entries must recurse into the canonical text"),
+    ('step.Add "expect", Null', "an absent expect must still be encoded"),
+):
+    if needle not in v3_text:
+        BAD.append(v3_path + ": canonical fingerprint: " + why + ": " + needle)
+# created_at is written as "YYYY-MM-DD HH:MM:SS" local time (no reliable UTC
+# clock in Classic ASP) -- never the log line's ISO "T" shape.
+created_match = re.search(r"Function JaV3IdempotencyCreatedAt.*?End Function", v3_text, re.S)
+if not created_match:
+    BAD.append(v3_path + ": JaV3IdempotencyCreatedAt not found")
+else:
+    created_body = created_match.group(0)
+    if "JaIsoNowUtc" in created_body or '"T"' in created_body:
+        BAD.append(v3_path + ": JaV3IdempotencyCreatedAt must write \"YYYY-MM-DD HH:MM:SS\", not the ISO \"T\" shape")
+    if '" "' not in created_body and "' '" not in created_body:
+        BAD.append(v3_path + ": JaV3IdempotencyCreatedAt must separate date and time with a space")
+
 # Batch writes (contract B.2.3): every BeginTrans must have a matching
 # CommitTrans and RollbackTrans in the SAME function, and the batch engine
 # must refuse pre-execution (auth/validation), roll back on a step failure,
@@ -272,4 +345,4 @@ check(v3_path, "Function JaV3SqlFirstKeyword", "first-keyword helper for the bat
 if BAD:
     print("\n".join(BAD))
     sys.exit(1)
-print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup")
+print("ASP checks passed: SCOPE_IDENTITY() runs in the write batch; @@IDENTITY stays legacy-only; closed recordsets are skipped; SQL Server detection is DBMS-name first; no JaIsDict/member-call And-Or conditions; array parameters validate and expand per element; idempotency keys insert/store inside the write transaction and resolve by lookup; no JaAssign into Dictionary items (fingerprint params/expect/server values are really stored)")

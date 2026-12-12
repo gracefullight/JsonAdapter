@@ -143,9 +143,16 @@ request is still running is `409 idempotency_in_progress`, and a keyed
 request whose connection names no table is `400 bad_request`. Reads ignore
 the header; uploads carrying it are `400 bad_request`. The fingerprint is
 the canonical request text (Classic ASP has no reliably available hash
-function), stored verbatim. Cross-origin, allow the header in
-`Access-Control-Allow-Headers` wherever `X-JA-Version` is allowed. See
-contract B.2.4.
+function), stored verbatim — it grows with the request, so the
+`fingerprint` column must be a long text type (`NVARCHAR(MAX)` /
+`MEDIUMTEXT` / `TEXT`): a short or fixed-length (padded) column truncates
+or pads the text, every repeat then fingerprints differently, and replays
+answer `409 idempotency_mismatch` instead. `created_at` is written as
+`"YYYY-MM-DD HH:MM:SS"` **local** server time — Classic ASP has no
+reliable UTC clock (`Now()` is local) — so schedule cleanup against the
+same clock, e.g. deleting rows older than seven local days. Cross-origin,
+allow the header in `Access-Control-Allow-Headers` wherever
+`X-JA-Version` is allowed. See contract B.2.4.
 
 ### v3 responses
 
@@ -239,6 +246,9 @@ Run these against a deployed `config.asp` pointing at a disposable test database
 - [ ] Batch step with `"params"` omitted works for a query without declared parameters (same as a single write).
 - [ ] Batch refusals before anything runs: mixed connections, a read query in a batch, one step denied by the hook, more than 50 steps, and a body carrying both `batch` and `name`/`params` — each tied failure carries its `step` index.
 - [ ] Batch steps bind server and array parameters per step exactly as single writes do.
+- [ ] Idempotency: a keyed write stores its key row and answers normally; the same key + same parameters replays the stored body with `Idempotency-Replayed: true` and inserts no second row; the same key with different parameters (or a different query name) is `409 idempotency_mismatch` and never returns the stored body; a second user sending the same key for the same query (different server-supplied value) is `409 idempotency_mismatch`, never the first user's response.
+- [ ] Idempotency: a failed keyed write leaves no key row (and the same key can be retried); a keyed request with no table configured for its connection is `400 bad_request` and nothing runs; a malformed key is `400`; a denied caller gets `403` even for a stored key; a batch with a key replays the whole `results` array; reads ignore the header and an upload carrying it is `400`.
+- [ ] Idempotency table created with a long-text `fingerprint` column: check the stored fingerprint is the full canonical text (untruncated) and repeats replay instead of mismatching.
 - [ ] GET cannot run a write type / write-marked query.
 - [ ] POST/PUT/DELETE cannot run a read query.
 - [ ] Unsupported method is refused (HTTP 405, JSON error body).

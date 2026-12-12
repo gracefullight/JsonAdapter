@@ -277,6 +277,20 @@ Sub JaAddHeader(dict, name, value)
     End If
 End Sub
 
+' Assigns a value into a Dictionary, creating the key when absent.
+' JaAssign cannot do this: it takes its target ByRef, and a Dictionary item
+' access (dict("key")) is a property read, so the Sub would receive a
+' temporary copy and its assignment would be lost (the read only
+' auto-creates the key with Empty). Objects need Set; everything else is
+' assigned directly.
+Sub JaDictSet(dict, key, value)
+    If IsObject(value) Then
+        Set dict(key) = value
+    Else
+        dict(key) = value
+    End If
+End Sub
+
 Function JaDictGet(dict, key, defaultValue)
     If dict Is Nothing Then
         JaAssign JaDictGet, defaultValue

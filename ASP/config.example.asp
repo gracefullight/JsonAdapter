@@ -111,8 +111,17 @@ Function JaConfig()
     '       idempotency_key NVARCHAR(128) NOT NULL PRIMARY KEY,
     '       fingerprint NVARCHAR(MAX) NOT NULL,
     '       response_body NVARCHAR(MAX) NULL,
-    '       created_at DATETIME2 NOT NULL
+    '       created_at VARCHAR(19) NOT NULL
     '     );
+    ' ASP stores the canonical fingerprint TEXT (there is no reliable hash
+    ' function in Classic ASP), which grows with the request -- the column
+    ' must hold it whole. A short or fixed-length (padded) fingerprint
+    ' column truncates or pads the text, so every repeat fingerprints
+    ' differently and answers 409 idempotency_mismatch instead of replaying.
+    ' created_at is "YYYY-MM-DD HH:MM:SS" LOCAL server time (Classic ASP has
+    ' no reliable UTC clock); compare cleanup windows against the same
+    ' clock, e.g. DELETE FROM ja_idempotency_keys
+    ' WHERE created_at < DateAdd('d', -7, Now()) formatted the same way.
     Set connections = Server.CreateObject("Scripting.Dictionary")
     connections.Add "main", "Provider=SQLOLEDB;Data Source=localhost;Initial Catalog=app;User ID=app;Password=change-me;"
     ' connections.Add "main", JaV3ConnectionDef("Provider=SQLOLEDB;Data Source=localhost;Initial Catalog=app;User ID=app;Password=change-me;", "ja_idempotency_keys")
